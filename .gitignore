@@ -1,0 +1,6 @@
+# build
+/target/
+
+# local, not part of the project
+*.lnk
+design-document-navegador.md

@@ -1,0 +1,186 @@
+{
+ "theme": "glass",
+ "format": "webm",
+ "formats": [
+  "webm"
+ ],
+ "sounds": [
+  {
+   "name": "pop",
+   "file": "pop.webm",
+   "files": [
+    "pop.webm"
+   ],
+   "sound": "pop/soft",
+   "dur_s": 0.442,
+   "lufs_max": -27.0,
+   "loop": false,
+   "ok": true
+  },
+  {
+   "name": "close",
+   "file": "close.webm",
+   "files": [
+    "close.webm"
+   ],
+   "sound": "click/soft",
+   "dur_s": 0.116,
+   "lufs_max": -29.0,
+   "loop": false,
+   "ok": true
+  },
+  {
+   "name": "tick",
+   "file": "tick.webm",
+   "files": [
+    "tick.webm"
+   ],
+   "sound": "hover/tone",
+   "dur_s": 0.12,
+   "lufs_max": -28.0,
+   "loop": false,
+   "ok": true,
+   "pitch": "D6"
+  },
+  {
+   "name": "click",
+   "file": "click.webm",
+   "files": [
+    "click.webm"
+   ],
+   "sound": "glass/tap",
+   "dur_s": 0.415,
+   "lufs_max": -30.0,
+   "loop": false,
+   "ok": true,
+   "pitch": "D7",
+   "member": {
+    "n": 1,
+    "of": 1,
+    "recording": "recording 1 of 1"
+   }
+  },
+  {
+   "name": "open",
+   "file": "open.webm",
+   "files": [
+    "open.webm"
+   ],
+   "sound": "rise/reverse",
+   "dur_s": 0.258,
+   "lufs_max": -23.0,
+   "loop": false,
+   "ok": true,
+   "member": {
+    "n": 1,
+    "of": 4,
+    "recording": "recording 1 of 4"
+   }
+  },
+  {
+   "name": "shut",
+   "file": "shut.webm",
+   "files": [
+    "shut.webm"
+   ],
+   "sound": "flick/thin",
+   "dur_s": 0.246,
+   "lufs_max": -25.0,
+   "loop": false,
+   "ok": true,
+   "member": {
+    "n": 1,
+    "of": 5,
+    "recording": "recording 1 of 5"
+   }
+  },
+  {
+   "name": "switch",
+   "file": "switch.webm",
+   "files": [
+    "switch.webm"
+   ],
+   "sound": "flick/thin",
+   "dur_s": 0.148,
+   "lufs_max": -25.0,
+   "loop": false,
+   "ok": true,
+   "member": {
+    "n": 2,
+    "of": 5,
+    "recording": "recording 2 of 5"
+   }
+  },
+  {
+   "name": "star",
+   "file": "star.webm",
+   "files": [
+    "star.webm"
+   ],
+   "sound": "like/twinkle",
+   "dur_s": 0.45,
+   "lufs_max": -22.0,
+   "loop": false,
+   "ok": true,
+   "pitch": "D6"
+  },
+  {
+   "name": "unstar",
+   "file": "unstar.webm",
+   "files": [
+    "unstar.webm"
+   ],
+   "sound": "delete/snip",
+   "dur_s": 0.788,
+   "lufs_max": -29.0,
+   "loop": false,
+   "ok": true
+  },
+  {
+   "name": "toggle",
+   "file": "toggle.webm",
+   "files": [
+    "toggle.webm"
+   ],
+   "sound": "switch/small",
+   "dur_s": 0.364,
+   "lufs_max": -29.0,
+   "loop": false,
+   "ok": true,
+   "member": {
+    "n": 2,
+    "of": 2,
+    "recording": "recording 2 of 2"
+   }
+  },
+  {
+   "name": "error",
+   "file": "error.webm",
+   "files": [
+    "error.webm"
+   ],
+   "sound": "error/knock",
+   "dur_s": 0.68,
+   "lufs_max": -21.0,
+   "loop": false,
+   "ok": true
+  },
+  {
+   "name": "whoosh",
+   "file": "whoosh.webm",
+   "files": [
+    "whoosh.webm"
+   ],
+   "sound": "whoosh/soft",
+   "dur_s": 0.301,
+   "lufs_max": -25.0,
+   "loop": false,
+   "ok": true,
+   "member": {
+    "n": 1,
+    "of": 3,
+    "recording": "recording 1 of 3"
+   }
+  }
+ ]
+}

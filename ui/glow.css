@@ -1,0 +1,66 @@
+/* ═══════════════════════════ Solas — camada de brilho ═══════════════════════════
+ *
+ * Glows sutis na cor de destaque. Tudo deriva de --accent: quando vierem os temas
+ * de cor, os brilhos acompanham sozinhos. Ajuste a intensidade só aqui:
+ *   --glow        brilho principal (estado ligado / foco)
+ *   --glow-soft   halo difuso
+ *   --glow-faint  anel quase imperceptível
+ */
+
+:root, .dark {
+  --glow: color-mix(in srgb, var(--accent) 42%, transparent);
+  --glow-soft: color-mix(in srgb, var(--accent) 20%, transparent);
+  --glow-faint: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+/* no claro o destaque é tinta escura: o "brilho" vira uma sombra macia e leve */
+.light {
+  --glow: color-mix(in srgb, var(--accent) 20%, transparent);
+  --glow-soft: color-mix(in srgb, var(--accent) 10%, transparent);
+  --glow-faint: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+
+
+/* ── interruptor ── */
+.tg { transition: background-color .2s var(--ease), box-shadow .3s var(--ease); }
+.tg.on { box-shadow: 0 0 0 1px var(--glow-faint), 0 0 14px -2px var(--glow), 0 0 28px -6px var(--glow-soft); }
+.tg.on:hover { box-shadow: 0 0 0 1px var(--glow-soft), 0 0 18px -2px var(--glow), 0 0 34px -6px var(--glow-soft); }
+
+/* ── botões ── */
+.btn { transition: background-color .15s var(--ease), transform .12s var(--ease), box-shadow .25s var(--ease), border-color .2s; }
+.btn:not(.primary):not(.danger):hover { box-shadow: 0 0 18px -8px var(--glow-soft); border-color: var(--line-strong); }
+.btn.primary { box-shadow: 0 0 18px -6px var(--glow), inset 0 1px 0 rgba(255, 255, 255, .22); }
+.btn.primary:hover { filter: brightness(1.04); box-shadow: 0 0 0 4px var(--glow-faint), 0 0 26px -4px var(--glow), inset 0 1px 0 rgba(255, 255, 255, .22); }
+.btn.primary:active { box-shadow: 0 0 12px -4px var(--glow); }
+
+/* ── barra de endereço ── */
+#omni.editing {
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  box-shadow: 0 0 0 3px var(--glow-faint), 0 0 22px -6px var(--glow), inset 0 0 14px -10px var(--glow-soft);
+}
+#progress { filter: drop-shadow(0 0 4px var(--glow)); }
+.badge { box-shadow: 0 0 8px -1px var(--glow); }
+
+/* ── abas e espaços: indicadores acesos ── */
+.tab.active::after, .vtab.active::after { box-shadow: 0 0 8px var(--glow), 0 0 2px var(--glow); }
+.ws::before { box-shadow: 0 0 8px var(--glow), 0 0 2px var(--glow); }
+.ws.active { box-shadow: inset 0 1px 0 var(--glass-hi), 0 0 16px -8px var(--glow-soft); }
+.tab.audible .t-audio, .vtab.audible .t-audio { color: var(--text); filter: drop-shadow(0 0 4px var(--glow-soft)); }
+
+/* ── controles do kit ── */
+.seg-thumb { box-shadow: 0 1px 2px rgba(0, 0, 0, .22), inset 0 0 0 1px var(--glass-hi), 0 0 14px -5px var(--glow-soft); }
+.select.open, .field:focus-within { box-shadow: var(--ring), 0 0 20px -6px var(--glow); }
+.dd-o.cur .dd-k svg { filter: drop-shadow(0 0 4px var(--glow)); }
+.range::-webkit-slider-runnable-track { box-shadow: 0 0 10px -3px var(--glow-soft); }
+.range::-webkit-slider-thumb { box-shadow: 0 1px 4px rgba(0, 0, 0, .3), 0 0 10px var(--glow-soft); }
+.range:hover::-webkit-slider-thumb { box-shadow: 0 1px 4px rgba(0, 0, 0, .3), 0 0 0 6px var(--glow-faint), 0 0 14px var(--glow); }
+.badge-k.accent { box-shadow: 0 0 10px -3px var(--glow-soft); }
+
+/* ── paleta, trocador e menus ── */
+.sg.sel { box-shadow: inset 0 0 0 1px var(--glow-faint), 0 0 18px -10px var(--glow); }
+.sw.sel { box-shadow: 0 0 22px -8px var(--glow-soft); }
+.emoji-grid button.on { box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 16px -4px var(--glow); }
+
+/* ── página inicial ── */
+.h-clock { text-shadow: 0 0 40px var(--glow-faint); }
+.h-search:hover { box-shadow: var(--shadow), 0 0 0 3px var(--glow-faint), 0 0 30px -8px var(--glow-soft); }
+.h-tile:hover .ti { box-shadow: 0 10px 22px -10px rgba(0, 0, 0, .6), inset 0 0 0 1px var(--line-strong), inset 0 1px 0 var(--glass-hi), 0 0 22px -8px var(--glow-soft); }

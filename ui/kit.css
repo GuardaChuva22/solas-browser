@@ -1,0 +1,133 @@
+/* ═══════════════════════════ Solas — kit de componentes ═══════════════════════════
+ * Usa só os tokens do tema (app.css): --accent, --text*, --hover, --press, --line*,
+ * --field, --glass, --r-ctl, --ease, --spring. Claro e escuro saem de graça.
+ */
+
+:root { --ctl-h: 32px; --ring: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent); }
+
+/* foco de teclado consistente em tudo */
+.btn:focus-visible, .ib:focus-visible, .tg:focus-visible, .select:focus-visible,
+.seg button:focus-visible, .range:focus-visible, .chip button:focus-visible { outline: none; box-shadow: var(--ring); }
+
+/* ── botões ── */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  height: var(--ctl-h); padding: 0 14px; font-weight: 500; white-space: nowrap;
+}
+.btn svg { width: 16px; height: 16px; flex: none; }
+.btn.sm { height: 26px; padding: 0 10px; font-size: 12px; border-radius: 7px; }
+.btn.ghost { background: transparent; border-color: transparent; color: var(--text2); }
+.btn.ghost:hover { background: var(--hover); color: var(--text); }
+.btn.danger:hover { background: color-mix(in srgb, var(--danger) 14%, transparent); border-color: color-mix(in srgb, var(--danger) 30%, transparent); }
+.btn:disabled { opacity: .4; pointer-events: none; }
+.ib.on { background: var(--press); color: var(--text); }
+
+/* ── interruptor ── */
+.tg { cursor: default; }
+.tg:hover::after { box-shadow: 0 0 0 5px color-mix(in srgb, var(--text) 7%, transparent); }
+.tg:active::after { width: 20px; }
+.tg.on:active::after { transform: translateX(12px); }
+
+/* ── segmentado ── */
+.seg { position: relative; isolation: isolate; gap: 0; }
+.seg button { position: relative; z-index: 1; height: 26px; font-size: 12.5px; transition: color .2s var(--ease); }
+.seg button:hover:not(.on) { color: var(--text); }
+.seg button.on { background: transparent; box-shadow: none; }
+.seg-thumb {
+  position: absolute; z-index: 0; left: 2px; top: 2px; bottom: 2px; width: 0; border-radius: 6px;
+  background: var(--tab-active); box-shadow: 0 1px 2px rgba(0, 0, 0, .22), inset 0 0 0 1px var(--glass-hi);
+  opacity: 0; transition: transform .32s var(--spring), width .32s var(--spring), opacity .15s;
+}
+.seg-thumb.on { opacity: 1; }
+.seg.sm button { height: 22px; padding: 0 9px; font-size: 12px; }
+
+/* ── dropdown ── */
+.select {
+  display: inline-flex; align-items: center; gap: 8px; min-width: 156px; height: var(--ctl-h);
+  padding: 0 8px 0 12px; border-radius: var(--r-ctl);
+  background: var(--field); border: 1px solid var(--line-strong); color: var(--text);
+  text-align: left; transition: background-color .15s var(--ease), border-color .15s var(--ease), box-shadow .15s;
+}
+.select:hover { background: var(--hover); border-color: color-mix(in srgb, var(--text) 22%, transparent); }
+.select.open { border-color: var(--accent); box-shadow: var(--ring); }
+.select .sel-v { text-align: left; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.select .sel-v.ph { color: var(--text3); }
+.select .sel-i { display: grid; place-items: center; width: 18px; }
+.select .sel-i[hidden] { display: none; }
+.select .sel-i svg { width: 16px; height: 16px; }
+.select .sel-c { display: grid; place-items: center; color: var(--text3); transition: transform .25s var(--spring), color .15s; }
+.select .sel-c svg { width: 16px; height: 16px; }
+.select.open .sel-c { transform: rotate(180deg); color: var(--accent); }
+
+.dd {
+  position: fixed; z-index: 60; padding: 5px; border-radius: 12px; max-height: 300px; overflow-y: auto; scrollbar-width: thin;
+  opacity: 0; transform: translateY(-4px) scale(.97); transform-origin: top center;
+  transition: opacity .16s var(--ease), transform .2s var(--spring);
+}
+.dd.up { transform-origin: bottom center; transform: translateY(4px) scale(.97); }
+.dd.in { opacity: 1; transform: none; }
+.dd.out { opacity: 0; transform: scale(.98); transition-duration: .11s; }
+.dd-o {
+  display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px 0 10px; border-radius: 7px;
+  color: var(--text2); white-space: nowrap; transition: background-color .1s, color .1s;
+}
+.dd-o.sel { background: var(--hover); color: var(--text); }
+.dd-o.cur { color: var(--text); font-weight: 600; }
+.dd-i { display: grid; place-items: center; width: 18px; }
+.dd-i svg { width: 16px; height: 16px; }
+.dd-t { flex: 1; }
+.dd-h { color: var(--text3); font-size: 11.5px; font-weight: 400; }
+.dd-k { display: grid; place-items: center; width: 18px; color: var(--accent); opacity: 0; transform: scale(.6); transition: opacity .15s, transform .25s var(--spring); }
+.dd-k svg { width: 16px; height: 16px; stroke-width: 2; }
+.dd-o.cur .dd-k { opacity: 1; transform: none; }
+
+/* ── slider ── */
+.range { -webkit-appearance: none; appearance: none; height: 22px; background: transparent; margin: 0; --p: 50%; }
+.range::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 4px;
+  background: linear-gradient(to right, var(--accent) var(--p), var(--press) var(--p));
+}
+.range::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%;
+  background: var(--surface); border: 2px solid var(--accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .3);
+  transition: transform .2s var(--spring), box-shadow .15s;
+}
+.range:hover::-webkit-slider-thumb { box-shadow: 0 1px 4px rgba(0, 0, 0, .3), 0 0 0 6px color-mix(in srgb, var(--accent) 16%, transparent); }
+.range:active::-webkit-slider-thumb { transform: scale(1.18); }
+
+/* ── campo de texto ── */
+.field {
+  display: flex; align-items: center; gap: 8px; height: var(--ctl-h); padding: 0 6px 0 10px;
+  border-radius: var(--r-ctl); border: 1px solid var(--line-strong); background: var(--field); color: var(--text);
+  transition: border-color .15s var(--ease), box-shadow .15s, background-color .15s;
+}
+.field:hover { border-color: color-mix(in srgb, var(--text) 22%, transparent); }
+.field:focus-within { border-color: var(--accent); box-shadow: var(--ring); }
+.field > svg { width: 16px; height: 16px; color: var(--text3); flex: none; }
+.field:focus-within > svg { color: var(--accent); }
+.field input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: none; color: inherit; font: inherit; user-select: text; }
+.field input::placeholder { color: var(--text3); }
+.field .f-clear { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--text3); opacity: 0; pointer-events: none; transition: opacity .12s, background-color .12s; }
+.field .f-clear svg { width: 14px; height: 14px; }
+.field.filled .f-clear { opacity: 1; pointer-events: auto; }
+.field .f-clear:hover { background: var(--hover); color: var(--text); }
+
+/* ── estrutura ── */
+.row { transition: background-color .15s var(--ease); }
+.row:hover { background: color-mix(in srgb, var(--text) 9%, transparent); }
+.note { color: var(--text2); margin: 0 0 14px; line-height: 1.5; }
+.empty { color: var(--text3); font-size: 12px; padding: 4px 2px; }
+
+/* ── pequenos ── */
+.chip { border: 1px solid var(--line); animation: chip-in .25s var(--spring); }
+@keyframes chip-in { from { opacity: 0; transform: scale(.85); } }
+.kbds { display: inline-flex; gap: 3px; }
+.kbds kbd, kbd {
+  display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 5px;
+  font: 500 11px/1 var(--font); color: var(--text2);
+  background: var(--hover); border: 1px solid var(--line); box-shadow: inset 0 -1px 0 var(--line);
+}
+.badge-k { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 6px; font-size: 11px; font-weight: 600; background: var(--hover); color: var(--text2); }
+.badge-k.accent { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--text); }
+.badge-k.danger { background: color-mix(in srgb, var(--danger) 18%, transparent); color: var(--danger); }
