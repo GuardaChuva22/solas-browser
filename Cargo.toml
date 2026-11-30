@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Navegador leve para Windows com moldura de vidro, espaços de trabalho e bloqueio de anúncios"
 repository = "https://github.com/GuardaChuva22/solas-browser"
+license = "MIT"
 publish = false
 
 [dependencies]

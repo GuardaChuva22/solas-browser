@@ -108,3 +108,7 @@ ui/
 - [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) · [wry e tao](https://github.com/tauri-apps) · [window-vibrancy](https://github.com/tauri-apps/window-vibrancy)
 - [adblock-rust](https://github.com/brave/adblock-rust) · [EasyList e EasyPrivacy](https://easylist.to) · [EasyList Portuguese](https://easylist.to)
 - Sons gerados com [earshot](https://github.com/Leonxlnx/earshot)
+
+## Licença
+
+[MIT](LICENSE)
