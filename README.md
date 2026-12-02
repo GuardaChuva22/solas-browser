@@ -2,9 +2,9 @@
 
 # ✦ Solas
 
-**Um navegador leve para Windows, com moldura de vidro, espaços de trabalho e bloqueio de anúncios embutido.**
+**Seu navegador e espaço de trabalho tudo-em-um para Windows: moldura de vidro na GPU, espaços de trabalho, Área de IA Agêntica, Discord e WhatsApp nativos, senhas, captura de tela e bloqueio de anúncios.**
 
-Rust · WebView2 · ~5 MB
+Rust · WebView2 · Windows.UI.Composition · ~24 MB
 
 [Baixar a última versão](https://github.com/GuardaChuva22/solas-browser/releases/latest)
 
@@ -12,45 +12,139 @@ Rust · WebView2 · ~5 MB
 
 ---
 
-Solas é uma moldura fina em volta da web: abas no topo ou na lateral, espaços de trabalho como no Opera, vidro de verdade (Acrylic do Windows), sons de interface e animações que respondem no primeiro quadro, sem abrir mão de pouca memória.
+O Solas nasceu como uma moldura fina de vidro em volta da web e evoluiu para um **ambiente completo de trabalho no Windows**: além de navegar rápido com pouca memória, você resolve tudo no mesmo lugar — **IA agêntica com suas próprias assinaturas**, **Discord com chamada de voz**, **WhatsApp**, **senhas**, **downloads**, **prints anotados**, **conta-gotas ao vivo** e **downloads de vídeo** — sem precisar deixar dezenas de abas ou apps pesados abertos em segundo plano.
 
-## Destaques
+## A proposta do Solas
 
-- **Vidro de verdade.** A janela usa Acrylic do Windows, que desfoca o que está atrás dela, ou Mica ou sólido, à sua escolha. Painéis e menus por cima da página desfocam só o que está atrás deles.
-- **Espaços de trabalho.** Listas de abas independentes numa faixa lateral, com nome e ícone. Abas podem ser movidas entre espaços sem recarregar.
-- **Abas no topo ou na lateral.** Troca com `Ctrl+B`, sem perder nada. Arrastar para reordenar, fixar, silenciar e reabrir as fechadas.
-- **Paleta de comandos.** `Ctrl+L` / `Ctrl+K` buscam em abas abertas, favoritos, histórico e comandos. `@` busca em todos os espaços.
-- **Proteção embutida.** [adblock-rust](https://github.com/brave/adblock-rust) (o motor do Brave) com EasyList, EasyPrivacy e lista PT-BR, bloqueando antes da rede, mais filtros cosméticos. Pausa por aba e exceções por site.
-- **Sons de interface.** Um kit próprio gerado com [earshot](https://github.com/Leonxlnx/earshot), com volume ajustável.
-- **Página inicial viva.** Relógio, busca, sites frequentes e um fundo ASCII animado na GPU que reage ao mouse.
-- **Modo foco.** Esconde toda a moldura e deixa só a página (`Ctrl+Shift+S`).
-- **Tema claro e escuro.** Segue o sistema, com uma identidade grafite neutra e destaque branco.
+- **Menos apps pesados abertos.** Em vez de manter Electron/Web apps separados para Discord, WhatsApp e chats de IA, o Solas traz clientes **nativos em Rust** integrados à barra lateral — abrindo instantaneamente numa gaveta de vidro por cima de qualquer site.
+- **Vidro real na GPU, sem piscar.** A composição visual usa `Windows.UI.Composition` com desfoque Gaussiano direto na placa de vídeo (`Acrylic`, `Mica` ou sólido). Vídeos e animações continuam rodando ao vivo embaixo de menus, gavetas e painéis transparentes.
+- **Privacidade e dados no seu PC.** Senhas, tokens do Discord e segredos das conexões da IA ficam criptografados com **Windows DPAPI** (só a sua conta do Windows consegue abrir). Sessão, histórico, favoritos e conversas ficam em `%LOCALAPPDATA%\Solas`.
+
+---
+
+## O que tem de novo e destaques
+
+### Navegação, espaços e vidro real
+- **Espaços de trabalho.** Listas de abas independentes na barra lateral, com nome e ícone. Mova abas entre espaços sem recarregar a página.
+- **Abas no topo ou na lateral.** Alterne a qualquer momento com `Ctrl+B` sem perder nada. Arraste para reordenar, fixe, silencie ou reabra abas fechadas (`Ctrl+Shift+T`).
+- **Paleta de comandos (`Ctrl+L` / `Ctrl+K`).** Busque em abas abertas, favoritos, histórico e comandos do navegador no mesmo lugar. Use `@` para pesquisar em todos os espaços.
+- **Proteção embutida.** Bloqueador [adblock-rust](https://github.com/brave/adblock-rust) (o motor do Brave) com EasyList, EasyPrivacy e lista PT-BR bloqueando anúncios e rastreadores antes mesmo de tocar a rede, com pausa por aba e exceções por site.
+- **Página inicial viva.** Relógio, busca, sites frequentes e um fundo ASCII animado na GPU que reage ao mouse (pausa automaticamente fora da tela inicial).
+- **Modo foco (`Ctrl+Shift+S`).** Esconde toda a moldura e deixa apenas a página.
+- **Tema claro, escuro e sons.** Acompanha o sistema automaticamente, com sons de interface gerados com [earshot](https://github.com/Leonxlnx/earshot) e volume ajustável.
+- **Sempre à mão na bandeja.** Fechar a janela pode manter o Solas discreto na bandeja do Windows: o que está tocando segue tocando, os atalhos globais continuam ativos e ele pode iniciar junto com o Windows.
+
+---
+
+### Área de IA Agêntica (`Ctrl+Shift+A`)
+
+Uma central completa de assistentes e agentes de IA integrada ao navegador — usando as **suas próprias assinaturas e CLIs locais**, com medidor de limite ao vivo e ferramentas conectadas aos seus apps:
+
+- **Múltiplas contas e provedores:** conecte quantas assinaturas quiser de **Claude Code**, **OpenAI Codex** e **Antigravity (`agy`)**, com importação em 1 clique das sessões já logadas no PC ou perfis isolados por conta.
+- **Medidor de quota ao vivo:** acompanhe na barra lateral quanto resta da janela de uso de cada conta e troque de conta, modelo ou nível de esforço (**Rápido**, **Médio**, **Alto**, etc.) antes ou durante qualquer conversa.
+- **Projetos, pastas e anexos:** organize conversas por projeto/pasta de trabalho e anexe imagens ou arquivos arrastando, colando (`Ctrl+V`) ou pelo seletor. Imagens geradas aparecem direto no chat com visualizador em tela cheia.
+- **Equipe de Agentes Especializados (`Braço Direito`):** crie um agente principal (**Braço Direito**) e especialistas dedicados, cada um com seu próprio cérebro (conta + modelo), personalidade (`SOUL.md`), memória persistente (`MEMORY.md`), habilidades (`SKILLS.md`), memória compartilhada da equipe e conversa privada.
+- **Automações agendadas:** programe tarefas para rodar sozinhas por intervalo, diariamente, por dias da semana, mensalmente, em data única ou expressão `cron`, escolhendo entre sessão nova ou contínua e mantendo histórico das execuções.
+- **60+ Conexões & MCPs:** conecte **Google** (Gmail, Drive, Agenda, Planilhas, Tarefas, Contatos e YouTube), **Instagram**, **LinkedIn**, **Spotify**, **ElevenLabs**, **iFood**, **Mercado Livre**, **Shopee**, **AliExpress**, **Pluggy / Pix / NFS-e**, **Google Flow** (geração de imagens/vídeos), **Notion**, **ClickUp**, **Linear**, **GitHub**, **Supabase**, **Vercel**, **Canva**, **Zapier**, **Make** e servidores MCP locais/remotos customizados (HTTP e Stdio, com OAuth 2.1 + PKCE).
+- **Integrado ao WhatsApp do Solas:** a IA pode consultar conversas recentes (com opção de modo **Só leitura**) e, quando você pedir para responder alguém, exibe um **cartão de confirmação na tela** — ela nunca envia uma mensagem sem o seu clique.
+- **Modos de segurança e eficiência:** alterne entre modo **Agente** (executa comandos e edita arquivos) e **Leitura** (apenas analisa sem alterar nada), além do **Modo Ultra Eficiente** para economizar tokens e tempo.
+
+---
+
+### Discord nativo embutido (`Ctrl+Shift+D`)
+
+Um cliente Discord completo direto em Rust (sem abrir Discord Web), em gaveta de vidro ou encaixado na lateral:
+
+- **Login seguro:** entre com seu token (salvo criptografado no cofre Windows DPAPI, sem voltar para o JavaScript) ou e-mail e senha (com suporte a verificação em duas etapas).
+- **Servidores, pastas, DMs e amigos:** navegue por canais de texto, fóruns, anúncios, mensagens fixadas, threads, busca no canal (`Ctrl+F`), troca rápida (`Ctrl+P`), respostas, reações, edição, encaminhamento e anexos com visualizador de imagens.
+- **Chamadas de voz nativas em Rust:** áudio **Opus** 48 kHz estéreo via **WASAPI**, com criptografia ponta a ponta **DAVE** obrigatória, escolha de microfone e saída, teste de microfone, volume individual por participante, detecção de voz (VAD), **Push-to-Talk** / **Push-to-Mute** e **atalhos globais** (`Ctrl+Shift+M` para mutar, `Ctrl+Shift+K` para ensurdecer) que funcionam mesmo dentro de jogos ou com o Solas na bandeja.
+- **Visual e sons:** escolha entre o tema **Vidro Solas** ou **Clássico**, com os sons característicos de entrar/sair da chamada, mutar e notificações.
+
+---
+
+### WhatsApp nativo embutido (`Ctrl+Shift+W`)
+
+Cliente WhatsApp Multi-Device em Rust (sem WhatsApp Web), conectado direto ao seu celular:
+
+- **Pareamento rápido:** conecte escaneando o **QR Code** ou digitando o **código de pareamento** por número de telefone.
+- **Conversas e grupos completos:** fixe, silencie, arquive, marque como lida/não lida, pesquise dentro da conversa (`Ctrl+F`), responda, edite, encaminhe, favorite, reaja com emojis e veja informações de contato/grupo com nomes e fotos sincronizados.
+- **Mídia e áudio PTT de verdade:** grave mensagens de voz direto pelo microfone, ouça áudios com barra de forma de onda e velocidade `1x / 1.5x / 2x`, assista vídeos inline e baixe documentos.
+- **Estilo personalizável:** alterne entre **Vidro Solas** e **Clássico**, e ative ou pause a ponte para a Área de IA quando quiser.
+
+---
+
+### Gerenciador de senhas, importação e downloads
+
+- **Cofre de senhas local:** ao entrar em um site, o Solas oferece salvar sua senha criptografada com **Windows DPAPI** e exibe as contas salvas ao clicar no campo de login (só preenche quando você clica). Gerencie, revele, copie ou apague em **Configurações → Senhas salvas**.
+- **Importação em 1 clique:** traga favoritos, histórico e senhas do **Chrome, Edge, Brave, Vivaldi, Opera** e favoritos/histórico do **Firefox**, além de importação de senhas via **CSV** (ideal para Firefox ou senhas protegidas por *App-Bound Encryption*).
+- **Gerenciador de Downloads (`Ctrl+J` ou `solas://downloads`):** botão na barra superior com anel de progresso ao vivo, popover rápido dos downloads recentes e página completa com busca, filtros por tipo (imagens, vídeos, áudios, documentos, arquivos compactados), pausar/retomar/cancelar e atalho para abrir o arquivo ou a pasta.
+
+---
+
+### Captura de tela do Windows inteiro
+
+Congela todos os monitores na hora, funcionando em qualquer lugar do Windows:
+
+- **Print rápido (`PrtSc`).** Arraste para recortar: a área vai direto para a área de transferência e a tela some. Pressione `E` no meio do caminho para abrir o editor.
+- **Capturar e editar (`Shift+PrtSc` ou `Alt+Shift+S`).** Abre o editor por cima de tudo:
+  - **Recorte:** a tela escurece suave e só a área escolhida fica nítida. Alças para ajustar, setas para mover pixel a pixel e `Ctrl+A` para pegar a tela inteira.
+  - **Anotações:** caneta (`P`), linha (`L`), seta (`A`), retângulo (`R`), marca-texto (`M`), texto (`T`) e desfoque pixelado (`B`), em 6 cores (`1…6`) e 3 espessuras (`[` `]` ou roda do mouse). `Shift` alinha em 45° ou faz quadrado. Desfazer e refazer.
+  - **Pronto:** `Enter` ou `Ctrl+C` copia (e, se ativado, salva o PNG em `Imagens\Solas`); `Ctrl+S` apenas salva; `Esc` ou clique direito sai. Um card de vidro confirma com miniatura, **Abrir** e **Mostrar na pasta**.
+
+> O Solas captura a tecla `Print Screen` antes da Ferramenta de Captura do Windows quando a opção está ligada em Configurações. `Alt+PrtSc` e `Win+PrtSc` continuam com o Windows.
+
+---
+
+### Vídeos de links copiados
+
+Copiou um link de vídeo (**YouTube, X, Instagram, TikTok, Facebook, Pinterest, Reddit, Vimeo, Twitch, Threads, Bluesky, Dailymotion, Streamable, Kick, Rumble, Bilibili, LinkedIn…**) em qualquer app do Windows? Um card de vidro aparece no canto da tela com miniatura, título e duração. Escolha a qualidade ou **MP3** e clique em **Baixar** para salvar direto em **Downloads**.
+
+- Links que *certamente* são vídeo (YouTube, Reels, TikTok…) mostram o card na hora; posts que *podem* ter vídeo (X, `/p/` do Instagram, Pinterest, Reddit…) são conferidos em silêncio e o card só aparece se houver vídeo.
+- **Posts que pedem login:** o Solas repassa ao `yt-dlp` apenas os cookies da sua sessão no próprio Solas (em arquivo temporário apagado logo após o uso). Entre no site uma vez pelo Solas e pronto.
+- **X com plano B:** API padrão → API *syndication* → plano B opcional via `fxtwitter` para posts sensíveis ou citações (pode ser desligado nas Configurações).
+- **Sempre em dia:** checagem diária do `yt-dlp` e atualização automática quando algum site muda. No primeiro uso, o card baixa `yt-dlp`, `FFmpeg` e `Deno` do GitHub oficial conferindo o `SHA-256` publicado (ou reaproveita se o Peel já estiver instalado).
+
+---
+
+### Seletor de cor ao vivo (`Win+C`)
+
+`Win+C` exibe uma lente que segue o cursor sobre a tela **ao vivo** (sem congelar nem capturar: vídeos e animações continuam rodando), mostrando o pixel ampliado, o código e o nome da cor.
+
+- **Clique** copia no formato marcado com ★ (`HEX` por padrão). **Botão direito** (ou `Shift+Enter`) abre o painel completo.
+- **Roda do mouse** ajusta o zoom da lente; **setas** andam 1 pixel (`Shift`: 10 pixels).
+- **Painel de cores:** roda HSV, trilhos de matiz, saturação e brilho, comparação antes/agora, 11 variações do claro ao escuro, contraste WCAG com texto branco e preto, cores recentes e cópia em **HEX, RGB, HSL, HSV, CMYK e OKLCH**.
+
+---
 
 ## Pouca memória
 
-Solas usa o WebView2 (o Chromium que já vem no Windows) com uma série de cuidados para gastar o mínimo:
+O Solas usa o WebView2 (o motor Chromium que já vem no Windows) com várias otimizações para manter o consumo baixo mesmo com muitas abas e ferramentas abertas:
 
 | Técnica | O que faz |
 | --- | --- |
-| Ambiente único | Um só processo de navegador, GPU e rede para todas as abas. |
+| Ambiente único | Um só processo de navegador, GPU e rede compartilhado para todas as abas. |
 | Um processo por site | Várias abas do mesmo site dividem o mesmo processo. |
-| Abas preguiçosas | Novas abas e abas restauradas não criam página até serem abertas. A página inicial é desenhada pela própria interface, sem custo. |
-| Memória baixa no fundo | Abas escondidas entram no modo de memória baixa do motor. |
-| Suspensão em segundo plano | Abas paradas há 30 s dormem: o JavaScript congela e a superfície de vídeo é liberada. Acordam na hora, sem recarregar. **Nunca** suspende o que está tocando som. |
-| Ultraeconomia automática | Ao detectar um jogo ou app em tela cheia, ou memória do sistema apertada, o Solas suspende o que está parado mais cedo e pausa as animações. Vídeo, música e podcast continuam tocando. |
-| Serviços de fundo desligados | Telemetria, componentes e recursos extras do Edge ficam de fora. |
-| Modo ultraleve | Opcional: limita os processos de página e liga o modo de baixo consumo do Chromium. |
+| Abas preguiçosas | Novas abas e abas restauradas não criam página até serem abertas. A página inicial é desenhada pela própria interface. |
+| Memória baixa no fundo | Abas ocultas entram no modo de economia de memória do motor. |
+| Suspensão em segundo plano | Abas paradas há 30 s dormem (JS congela e superfície de vídeo é liberada) e acordam na hora sem recarregar. **Nunca** suspende abas tocando som. |
+| Ultraeconomia automática | Ao detectar jogo ou app em tela cheia, ou memória apertada, suspende abas paradas mais cedo e pausa animações — sem interromper vídeo, música ou podcast. |
+| Serviços extras desligados | Telemetria, componentes e processos paralelos desnecessários ficam de fora. |
+| Modo ultraleve | Opcional nas Configurações: reduz ainda mais os processos de página e ativa rasterização econômica. |
 
-O medidor em **Menu → Desempenho e memória** mostra o consumo real, separado por processo.
+Acompanhe o consumo real por processo em **Menu ⋯ → Desempenho e memória**.
+
+---
 
 ## Instalação
 
-1. Baixe `solas.exe` na [página de versões](https://github.com/GuardaChuva22/solas-browser/releases/latest).
-2. Abra. Não precisa instalar.
+1. Baixe **`Solas-windows-x64.zip`** (recomendado — já inclui `solas.exe` + `avora-bridge.exe` na mesma pasta para os conectores nativos da Área de IA) ou **`solas.exe`** na [página de versões](https://github.com/GuardaChuva22/solas-browser/releases/latest).
+2. Extraia (se baixou o `.zip`) e abra o `solas.exe`. Não precisa instalar.
 
-Feito e testado no Windows 11 (x64); o Windows 10 deve funcionar. Requer o [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), que já vem no Windows 11. Os seus dados (sessão, histórico, favoritos, configurações e o perfil do navegador) ficam em `%LOCALAPPDATA%\Solas`.
+Feito e testado no **Windows 11 (x64)**; o Windows 10 também funciona. Requer o [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), que já vem instalado no Windows 11.
 
-> O executável ainda não é assinado, então o Windows SmartScreen pode avisar na primeira vez: **Mais informações → Executar assim mesmo**.
+> O executável ainda não é assinado digitalmente, então o Windows SmartScreen pode avisar na primeira vez: clique em **Mais informações → Executar assim mesmo**.
+
+---
 
 ## Atalhos
 
@@ -64,50 +158,91 @@ Feito e testado no Windows 11 (x64); o Windows 10 deve funcionar. Requer o [WebV
 | `Ctrl+1…8` / `Ctrl+9` | Ir para a aba N / última aba |
 | `Alt+1…9` | Ir para o espaço N |
 | `Ctrl+D` | Favoritar |
-| `Ctrl+F` | Localizar na página |
-| `Ctrl+H` | Histórico |
+| `Ctrl+F` | Localizar na página (ou na conversa no Discord/WhatsApp/IA) |
+| `Ctrl+H` / `Ctrl+J` | Histórico / Downloads |
 | `Ctrl+B` | Abas no topo ↔ na lateral |
 | `Ctrl+Shift+S` | Modo foco |
-| `Ctrl+Shift+M` | Silenciar aba |
+| `Ctrl+Shift+M` | Silenciar aba (ou mutar mic no Discord, configurável) |
+| `Ctrl+Shift+K` | Ensurdecer áudio no Discord (atalho global) |
+| `Ctrl+Shift+A` | Abrir / fechar **Área de IA** |
+| `Ctrl+Shift+D` | Abrir / fechar **Discord** |
+| `Ctrl+Shift+W` | Abrir / fechar **WhatsApp** |
 | `Ctrl+R` · `F5` | Recarregar |
 | `Alt+←` / `Alt+→` | Voltar / avançar |
 | `Ctrl+,` | Configurações |
 | `F11` | Tela cheia |
+| `PrtSc` | Print rápido: escolhe a área e copia (em qualquer lugar do Windows) |
+| `Shift+PrtSc` · `Alt+Shift+S` | Captura com editor |
+| `Win+C` | Seletor de cor ao vivo |
+
+---
 
 ## Compilar
 
-Requer [Rust](https://rustup.rs) (stable) no Windows.
+Requer [Rust](https://rustup.rs) (stable) no Windows e, opcionalmente, [Go](https://go.dev) para compilar o motor de conectores nativos (`avora-bridge.exe`).
 
 ```powershell
 cargo build --release
+
+# Opcional: compilar a ponte de conectores nativos da Área de IA
+cd tools\avora-bridge
+go build -ldflags="-s -w" -o ..\..\target\release\avora-bridge.exe .
 ```
 
-O executável sai em `target\release\solas.exe`, com a interface embutida. Em modo debug (`cargo run`), a interface é lida direto de `ui/`: mudanças em HTML, CSS e JS só pedem reabrir o app, sem recompilar.
+O executável principal sai em `target\release\solas.exe` com toda a interface embutida. Em modo debug (`cargo run`), a interface é lida direto de `ui/`, então mudanças em HTML, CSS e JS exigem apenas reabrir o app.
+
+---
 
 ## Arquitetura
 
 ```
 src/
-  main.rs     janela nativa (tao) + adaptador do motor (wry/WebView2): uma WebView por aba
-  shield.rs   bloqueador: listas compiladas e cacheadas em disco, consulta por requisição
-  power.rs    detecção de jogo / tela cheia / memória apertada para a ultraeconomia
+  main.rs       janela nativa (tao), orquestração de abas, bandeja, atalhos e IPC
+  comp.rs       árvore visual Windows.UI.Composition + WebView2 CompositionController (blur GPU e cantos arredondados)
+  shield.rs     bloqueador adblock-rust: listas compiladas em disco e filtro por requisição
+  power.rs      detecção de jogo / tela cheia / memória apertada para ultraeconomia
+  system.rs     instância única, iniciar com o Windows, área de transferência, monitores
+  capture.rs    congela a tela (GDI), copia e salva o PNG
+  eyedrop.rs    conta-gotas ao vivo: lê pixels em volta do cursor com ganchos globais
+  media.rs      vídeos copiados: detecção, yt-dlp/FFmpeg/Deno, cookies da sessão
+  passwords.rs  cofre de senhas com Windows DPAPI e importador de outros navegadores
+  webfetch.rs   proxy local via WebView2 oculta para conectores atrás de desafio anti-robô e Google Flow
+  ai/           Área de IA: contas/quotas, equipes/memória, agendamentos, mídia/anexos, MCP Hub (--mcp-hub)
+  discord/      cliente Discord nativo: Gateway zlib-stream, REST, cofre DPAPI e voz DAVE E2EE (Opus + WASAPI)
+  whatsapp/     cliente WhatsApp nativo: Multi-Device (whatsapp-rust), cache SQLite e ponte segura para a IA
+tools/
+  avora-bridge/ conectores nativos em Go (Google, Instagram, Spotify, iFood, Mercado Livre, Pluggy/Pix…)
+  flow-mcp/     servidor MCP para automação do Google Flow na WebView oculta
 ui/
-  index.html  estrutura da moldura
-  app.js      estado (espaços, abas, sessão), paleta, painéis, atalhos
-  kit.js/css  kit de componentes: botões, interruptores, dropdown, slider, campos…
-  glow.css    camada de brilhos
-  ascii.js    fundo animado da página inicial (WebGL)
-  sounds/     kit de sons (earshot)
+  index.html    estrutura da moldura e gavetas
+  core.js       comum a todas as janelas: h(), svg(), ponte com o Rust e sons
+  app.js        estado (espaços, abas, sessão), paleta, painéis, atalhos e configurações
+  ai.*          interface da Área de IA, equipes de agentes, automações e conexões
+  discord*      interface do cliente Discord nativo e controles de voz
+  whatsapp.*    interface do cliente WhatsApp nativo e player de áudio PTT
+  passwords.js  gerenciador de senhas, importador e aviso de login
+  downloads.js  popover de downloads e página solas://downloads
+  capture.*     editor de captura de tela (recorte e anotações)
+  float.*       cards de vidro por cima do Windows (notificações, confirmações e menu da bandeja)
+  lens.*        lente do conta-gotas ao vivo
+  picker.*      painel de cores (roda HSV, variações, contraste e formatos)
+  media.*       cards de download de vídeo no canto da tela
+  kit.js/css    Design Kit do Solas (botões, toggles, dropdowns, sliders, campos…)
+  glow.css      camada de brilhos
+  ascii.js      fundo animado da página inicial (WebGL)
+  sounds/       efeitos sonoros da interface (earshot) e alertas de voz/chat
 ```
 
-- **A interface é dona do estado.** Espaços, abas, ordem e sessão vivem em `ui/app.js`. O Rust só cria e controla as páginas e conversa com a interface por mensagens JSON. Assim o motor pode ser trocado no futuro sem refazer a interface.
-- **Camada congelada.** As páginas são janelas nativas e ficam sempre por cima da interface. Para mostrar um menu ou painel por cima delas, o Solas captura a página, exibe a imagem no lugar dela e esconde a página. Assim o vidro (backdrop-filter) funciona sobre o conteúdo real, e a página volta quando o painel fecha.
+- **A interface é dona do estado de navegação.** Espaços, abas, ordem e sessão vivem em `ui/app.js`; o Rust controla as WebViews e conversa por mensagens JSON.
+- **Composição visual na GPU.** Em vez de alternar janelas nativas por cima da UI, `src/comp.rs` combina a aba ativa, camadas de `GaussianBlurEffect` e a moldura HTML numa única árvore `Windows.UI.Composition`, permitindo vidro real com vídeo rodando ao vivo embaixo.
+- **Núcleo residente.** Processo único para o navegador, bandeja e atalhos globais, além de modo `--mcp-hub` sob demanda para servir ferramentas locais aos agentes de IA.
 
 ## Créditos
 
 - [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) · [wry e tao](https://github.com/tauri-apps) · [window-vibrancy](https://github.com/tauri-apps/window-vibrancy)
 - [adblock-rust](https://github.com/brave/adblock-rust) · [EasyList e EasyPrivacy](https://easylist.to) · [EasyList Portuguese](https://easylist.to)
-- Sons gerados com [earshot](https://github.com/Leonxlnx/earshot)
+- [whatsapp-rust](https://crates.io/crates/whatsapp-rust) · [davey](https://crates.io/crates/davey) · [rusty-opus](https://crates.io/crates/rusty-opus) · [cpal](https://crates.io/crates/cpal)
+- [flow-mcp](tools/flow-mcp/LICENSE-flow-mcp) · Sons gerados com [earshot](https://github.com/Leonxlnx/earshot)
 
 ## Licença
 
