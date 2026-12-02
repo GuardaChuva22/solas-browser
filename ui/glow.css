@@ -64,3 +64,9 @@
 .h-clock { text-shadow: 0 0 40px var(--glow-faint); }
 .h-search:hover { box-shadow: var(--shadow), 0 0 0 3px var(--glow-faint), 0 0 30px -8px var(--glow-soft); }
 .h-tile:hover .ti { box-shadow: 0 10px 22px -10px rgba(0, 0, 0, .6), inset 0 0 0 1px var(--line-strong), inset 0 1px 0 var(--glass-hi), 0 0 22px -8px var(--glow-soft); }
+
+/* ── amostras de cor: brilham na própria cor ── */
+.sw-k.on { box-shadow: 0 0 0 1.5px var(--c), 0 0 12px -2px var(--c); }
+
+/* ── marca ── */
+.logo { filter: drop-shadow(0 0 6px var(--glow-soft)); }

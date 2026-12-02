@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="pt-BR" class="dark">
+<head>
+  <meta charset="utf-8">
+  <title>Solas · captura</title>
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="kit.css">
+  <link rel="stylesheet" href="glow.css">
+  <link rel="stylesheet" href="capture.css">
+</head>
+<body class="dark idle">
+  <canvas id="shot"></canvas>
+  <canvas id="ink"></canvas>
+  <div id="dim"><i></i><i></i><i></i><i></i></div>
+  <div id="sel">
+    <span class="hd" data-h="nw"></span><span class="hd" data-h="n"></span><span class="hd" data-h="ne"></span>
+    <span class="hd" data-h="e"></span><span class="hd" data-h="se"></span><span class="hd" data-h="s"></span>
+    <span class="hd" data-h="sw"></span><span class="hd" data-h="w"></span>
+    <div id="size"></div>
+  </div>
+  <div id="cross-x"></div>
+  <div id="cross-y"></div>
+  <div id="ptip"><canvas></canvas><div class="pt-row"><i class="pt-sw"></i><div class="pt-txt"><b class="pt-hex"></b><span class="pt-name"></span></div><span class="pt-xy"></span></div></div>
+  <div id="hint" class="glass"></div>
+  <div id="bar" class="glass" role="toolbar" aria-label="Ferramentas da captura"></div>
+  <div id="tedit" contenteditable="plaintext-only" spellcheck="false"></div>
+  <div id="ctoast" role="status"></div>
+  <div id="layers"></div>
+  <script src="icons.js"></script>
+  <script src="core.js"></script>
+  <script src="kit.js"></script>
+  <script src="color.js"></script>
+  <script src="capture.js"></script>
+</body>
+</html>

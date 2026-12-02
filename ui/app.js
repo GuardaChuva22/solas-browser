@@ -4,67 +4,46 @@
  * O Rust é o adaptador do motor: cria/mostra/fecha WebViews e devolve eventos.
  */
 
-const BOOT = window.__SOLAS_BOOT || {};
-const $ = (s, r = document) => r.querySelector(s);
-const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-const body = document.body;
-const send = (o) => { try { window.ipc.postMessage(JSON.stringify(o)); } catch (e) { console.warn(e); } };
-const raf = () => new Promise((r) => requestAnimationFrame(() => r()));
-const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-
-function h(tag, props, ...kids) {
-  const [t0, ...cls] = tag.split('.');
-  let t = t0, id = null;
-  if (cls.length && cls[cls.length - 1].includes('#')) { const [c, i] = cls.pop().split('#'); cls.push(c); id = i; }
-  else if (t.includes('#')) [t, id] = t.split('#');
-  const el = document.createElement(t || 'div');
-  if (id) el.id = id;
-  if (cls.length) el.className = cls.join(' ');
-  if (props) for (const [k, v] of Object.entries(props)) {
-    if (v == null || v === false) continue;
-    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else if (k === 'html') el.innerHTML = v;
-    else if (k === 'style') el.style.cssText = v;
-    else if (k === 'dataset') Object.assign(el.dataset, v);
-    else el.setAttribute(k, v === true ? '' : v);
-  }
-  for (const k of kids.flat()) if (k != null && k !== false) el.append(k.nodeType ? k : document.createTextNode(k));
-  return el;
-}
-const svg = (d, vb = '0 0 20 20') => { const s = document.createElement('span'); s.innerHTML = `<svg viewBox="${vb}">${d}</svg>`; return s.firstChild; };
 const I = {
-  plus: '<path d="M10 4.5v11M4.5 10h11"/>',
-  x: '<path d="M6 6l8 8M14 6l-8 8"/>',
-  search: '<circle cx="9" cy="9" r="5.5"/><path d="M13 13l4 4"/>',
-  globe: '<circle cx="10" cy="10" r="7"/><path d="M3 10h14M10 3c2 2.2 2.8 4.5 2.8 7s-.8 4.8-2.8 7c-2-2.2-2.8-4.5-2.8-7S8 5.2 10 3z"/>',
-  tab: '<rect x="3" y="4.5" width="14" height="11" rx="2"/><path d="M3 8h14"/>',
-  clock: '<circle cx="10" cy="10" r="7"/><path d="M10 6v4l2.5 2"/>',
-  star: '<path d="M10 2.8l2.2 4.6 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5L2.8 8.1l5-.7z"/>',
-  bolt: '<path d="M11 2.5L4.5 11H10l-1 6.5L15.5 9H10z"/>',
-  reload: '<path d="M15.5 10a5.5 5.5 0 1 1-1.7-4"/><path d="M14.5 2.5v3.8h-3.8"/>',
-  copy: '<rect x="6.5" y="6.5" width="10" height="10" rx="2"/><path d="M13.5 6.5v-2a1.5 1.5 0 0 0-1.5-1.5H5A1.5 1.5 0 0 0 3.5 4.5V12A1.5 1.5 0 0 0 5 13.5h1.5"/>',
-  pin: '<path d="M12 3l5 5-3 1-3 3 .5 3.5L4.5 8.5 8 9l3-3z"/><path d="M7 13l-3.5 3.5"/>',
-  vol: '<path d="M3.5 8v4h3l4 3.5v-11l-4 3.5z"/><path d="M13.5 7.5a3.5 3.5 0 0 1 0 5M15.5 5.5a6.5 6.5 0 0 1 0 9"/>',
-  mute: '<path d="M3.5 8v4h3l4 3.5v-11l-4 3.5z"/><path d="M13.5 8l4 4M17.5 8l-4 4"/>',
-  move: '<rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="11" y="11" width="6" height="6" rx="1.5"/><path d="M12 5.5h2.5V8M8 14.5H5.5V12"/>',
-  dup: '<rect x="3" y="5" width="10" height="11" rx="2"/><path d="M7 3h8a2 2 0 0 1 2 2v9"/>',
-  cog: '<circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4"/>',
-  hist: '<path d="M3.5 10a6.5 6.5 0 1 0 2-4.7"/><path d="M3 3.5v3h3"/><path d="M10 6.5V10l2.5 1.5"/>',
-  side: '<rect x="3" y="3.5" width="14" height="13" rx="2"/><path d="M8 3.5v13"/>',
-  topb: '<rect x="3" y="3.5" width="14" height="13" rx="2"/><path d="M3 8h14"/>',
-  focus: '<path d="M3.5 7.5v-4h4M16.5 7.5v-4h-4M3.5 12.5v4h4M16.5 12.5v4h-4"/>',
-  chip: '<rect x="5" y="5" width="10" height="10" rx="2"/><path d="M8 2.5v2.5M12 2.5v2.5M8 15v2.5M12 15v2.5M2.5 8H5M2.5 12H5M15 8h2.5M15 12h2.5"/>',
-  code: '<path d="M7 6l-4 4 4 4M13 6l4 4-4 4"/>',
-  print: '<path d="M6 7V3.5h8V7"/><rect x="3" y="7" width="14" height="7" rx="1.5"/><path d="M6 12h8v4.5H6z"/>',
-  find: '<circle cx="9" cy="9" r="5.5"/><path d="M13 13l4 4"/>',
-  undo: '<path d="M7 5L3.5 8.5 7 12"/><path d="M3.5 8.5h8a5 5 0 0 1 0 10H9"/>',
-  space: '<rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="11" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="11" width="6" height="6" rx="1.5"/><path d="M14 11.5v5M11.5 14h5"/>',
-  trash: '<path d="M4 6h12M8 6V4h4v2M5.5 6l.8 10h7.4l.8-10"/>',
-  edit: '<path d="M4 16l1-4 8-8 3 3-8 8z"/>',
-  exit: '<path d="M8 4H5a1.5 1.5 0 0 0-1.5 1.5v9A1.5 1.5 0 0 0 5 16h3M12 7l3 3-3 3M15 10H7.5"/>',
-  shield: '<path d="M10 2.5l6 2.3v4.6c0 3.7-2.5 6.6-6 8.1-3.5-1.5-6-4.4-6-8.1V4.8z"/>',
-  sound: '<path d="M3.5 8v4h3l4 3.5v-11l-4 3.5z"/><path d="M13.5 7.5a3.5 3.5 0 0 1 0 5"/>',
-  full: '<path d="M3.5 7.5v-4h4M16.5 7.5v-4h-4M3.5 12.5v4h4M16.5 12.5v4h-4"/>',
+  download: ICONS.download,
+  picker: ICONS.pipette,
+  capture: ICONS.scan,
+  tray: ICONS.inbox,
+  plus: ICONS.plus,
+  x: ICONS.x,
+  search: ICONS.search,
+  globe: ICONS.globe,
+  tab: ICONS.appWindow,
+  clock: ICONS.clock,
+  star: ICONS.star,
+  bolt: ICONS.sunMoon,
+  reload: ICONS.rotateCw,
+  copy: ICONS.copy,
+  pin: ICONS.pin,
+  vol: ICONS.volume2,
+  mute: ICONS.volumeX,
+  move: ICONS.arrowRightLeft,
+  dup: ICONS.copyPlus,
+  cog: ICONS.settings,
+  hist: ICONS.history,
+  side: ICONS.panelLeft,
+  topb: ICONS.panelTop,
+  focus: ICONS.maximize,
+  chip: ICONS.cpu,
+  code: ICONS.code,
+  print: ICONS.printer,
+  find: ICONS.search,
+  undo: ICONS.undo,
+  space: ICONS.layoutGrid,
+  trash: ICONS.trash,
+  edit: ICONS.pencil,
+  exit: ICONS.logOut,
+  shield: ICONS.shield,
+  sound: ICONS.volume2,
+  full: ICONS.maximize,
+  discord: ICONS.discord,
+  whatsapp: ICONS.whatsapp,
+  ai: ICONS.sparkles,
 };
 
 /* ───────────────────────────── estado ───────────────────────────── */
@@ -73,6 +52,16 @@ const DEFAULT_SETTINGS = {
   orientation: 'top', vcollapsed: false, railHidden: false, theme: 'auto', glass: true, material: BOOT.material || 'acrylic',
   sounds: true, volume: 0.55, search: 'google', shield: true, exceptions: [], ultraLight: false,
   reduceMotion: false, focus: false, asciiBg: true, suspendBg: true, autoEco: true,
+  bgRun: true, trayHinted: false, capPrtSc: true, capSave: true, colorKey: true, dlWatch: true, dlFx: true, dlQ: 1080, pwOffer: true, pwFill: true,
+  dcDocked: false, dcWidth: 820, dcTheme: 'glass', dcCompact: false, dcAutoConnect: true, dcSounds: true, dcToasts: true,
+  dcFontSize: 14, dcMsgGap: 12, dcShowDecos: true, dcShowClan: true, dcAutoGif: true, dcShowEmbeds: true, dcShowReactions: true, dcDevMode: true,
+  dcInputDev: '', dcOutputDev: '', dcInputVol: 1, dcOutputVol: 1, dcVadThresh: 0.015, dcPttMode: false, dcPttKey: 'v',
+  dcSoundVol: 0.85,
+  aiDocked: false, aiWidth: 1020, aiLastAccount: '', aiLastModel: '', aiLastCwd: '', aiLastPermMode: 'agent', aiLastEffort: 'medium',
+  dcKeybinds: [
+    { id: 'kb-mute', action: 'toggle_mute', combo: 'Ctrl+Shift+M', enabled: true },
+    { id: 'kb-deaf', action: 'toggle_deaf', combo: 'Ctrl+Shift+K', enabled: true },
+  ],
 };
 const settings = Object.assign({}, DEFAULT_SETTINGS, BOOT.settings || {});
 
@@ -137,61 +126,16 @@ function serialize(key) {
   if (key === 'history') return history.slice(0, 4000);
   if (key === 'bookmarks') return bookmarks;
   if (key === 'settings') return settings;
+  if (key === 'downloads') return typeof DownloadsUI !== 'undefined' ? DownloadsUI.serialize() : [];
 }
 function save(key, delay = 600) {
+  if (key === 'settings') syncSys();
   clearTimeout(saveTimers[key]);
   saveTimers[key] = setTimeout(() => { delete saveTimers[key]; send({ t: 'save', key, data: serialize(key) }); }, delay);
 }
 function flushAll() {
-  for (const k of ['session', 'history', 'bookmarks', 'settings']) { clearTimeout(saveTimers[k]); send({ t: 'save', key: k, data: serialize(k) }); }
+  for (const k of ['session', 'history', 'bookmarks', 'settings', 'downloads']) { clearTimeout(saveTimers[k]); send({ t: 'save', key: k, data: serialize(k) }); }
 }
-
-/* ───────────────────────────── sons ───────────────────────────── */
-
-// Kit de sons gerado com earshot (ui/sounds/*.webm). Decodificado uma vez, tocado via buffers.
-const Sound = {
-  ctx: null, master: null, bufs: {}, loading: null, last: {},
-  // ganho por som (equaliza a loudness do kit) e intervalo mínimo entre repetições (ms)
-  GAIN: { pop: 1.1, close: 1.3, tick: 0.55, click: 1.2, open: 0.8, shut: 0.9, switch: 0.9, star: 0.75, unstar: 1.1, toggle: 1.2, error: 0.65, whoosh: 0.95 },
-  GAP: { tick: 45, click: 30 },
-  init() {
-    if (this.ctx) return this.ctx;
-    try {
-      this.ctx = new AudioContext({ latencyHint: 'interactive' });
-      this.master = this.ctx.createGain();
-      this.master.connect(this.ctx.destination);
-      this.load();
-    } catch { this.ctx = null; }
-    return this.ctx;
-  },
-  load() {
-    if (this.loading) return this.loading;
-    this.loading = Promise.all(Object.keys(this.GAIN).map(async (n) => {
-      try {
-        const r = await fetch(`sounds/${n}.webm`);
-        this.bufs[n] = await this.ctx.decodeAudioData(await r.arrayBuffer());
-      } catch {}
-    }));
-    return this.loading;
-  },
-  play(name) {
-    if (!settings.sounds) return;
-    const c = this.init(); if (!c) return;
-    if (c.state === 'suspended') c.resume();
-    const now = performance.now();
-    if (now - (this.last[name] || 0) < (this.GAP[name] || 0)) return;
-    this.last[name] = now;
-    const b = this.bufs[name];
-    if (!b) { this.load(); return; }
-    this.master.gain.value = settings.volume;
-    const s = c.createBufferSource(), g = c.createGain();
-    s.buffer = b;
-    s.playbackRate.value = 1 + (Math.random() - 0.5) * 0.04; // leve variação: soa vivo, não repetitivo
-    g.gain.value = this.GAIN[name] ?? 1;
-    s.connect(g).connect(this.master);
-    s.start();
-  },
-};
 
 /* ───────────────────────────── utilidades de URL ───────────────────────────── */
 
@@ -206,6 +150,7 @@ function resolveInput(q) {
   if (!/\s/.test(q) && /^[^\s/]+\.[a-z][a-z0-9-]{1,62}(:\d+)?([/?#].*)?$/i.test(q)) return 'https://' + q;
   return searchUrl(q);
 }
+function isDownloadsUrl(u) { return u === 'solas://downloads'; }
 function isSearchUrl(u) { return Object.values(SEARCH).some((s) => u.startsWith(s.url)); }
 function letterColor(s) {
   let x = 0; for (const c of s) x = (x * 31 + c.charCodeAt(0)) | 0;
@@ -216,6 +161,7 @@ function favEl(fav, url, title, loading) {
   const name = hostOf(url || '') || title || '?';
   const letter = () => h('span.letter', { style: `--c:${letterColor(name)}` }, (name[0] || '•').toUpperCase());
   if (!url) wrap.append(h('span.letter', { style: '--c:var(--accent);color:var(--accent-ink)' }, '✦'));
+  else if (isDownloadsUrl(url)) wrap.append(h('span.letter', { style: '--c:var(--accent);color:var(--accent-ink)' }, svg(I.download)));
   else if (fav) {
     const img = h('img', { src: fav, alt: '', draggable: 'false' });
     img.onerror = () => img.replaceWith(letter());
@@ -233,7 +179,9 @@ function markMatch(text, q) {
 }
 function toast(msg, ms = 1800) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('on');
-  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('on'), ms);
+  BlurSync.kick(280);
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { t.classList.remove('on'); BlurSync.kick(280); }, ms);
 }
 function fmtBytes(b) { return b > 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1048576).toFixed(0) + ' MB'; }
 
@@ -245,8 +193,10 @@ function applyAppearance() {
   document.documentElement.className = dark ? 'dark' : 'light';
   body.classList.toggle('light', !dark);
   body.classList.toggle('dark', dark);
-  if (applyAppearance.dark !== undefined && applyAppearance.dark !== dark && settings.material !== 'solid') send({ t: 'material', v: settings.material, dark });
+  const flipped = applyAppearance.dark !== undefined && applyAppearance.dark !== dark;
+  if (flipped && settings.material !== 'solid') send({ t: 'material', v: settings.material, dark });
   applyAppearance.dark = dark;
+  if (flipped) syncSys();
   body.classList.toggle('noglass', !glassOk || settings.material === 'solid');
   body.classList.toggle('mat-mica', settings.material === 'mica');
   body.classList.toggle('vertical', settings.orientation === 'side');
@@ -257,111 +207,157 @@ function applyAppearance() {
   body.classList.toggle('noascii', !settings.asciiBg);
   if (typeof Ascii !== 'undefined') { Ascii.color = null; Ascii.kick(); }
   document.documentElement.style.setProperty('--rail-w', settings.railHidden ? '0px' : '52px');
+  if (typeof DiscordUI !== 'undefined') DiscordUI.syncLayoutVars();
+  if (typeof WhatsappUI !== 'undefined') WhatsappUI.syncLayoutVars();
+  if (typeof AiUI !== 'undefined') AiUI.syncLayoutVars();
   layout();
 }
 
 function insets() {
   if (settings.focus) return { l: 8, t: 32, r: 8, b: 8 };
   const rail = settings.railHidden ? 0 : 52;
-  if (settings.orientation === 'side') return { l: rail + (settings.vcollapsed ? 52 : 236), t: 48, r: 8, b: 8 };
-  return { l: rail || 8, t: 88, r: 8, b: 8 };
+  const dcW = typeof DiscordUI !== 'undefined' ? DiscordUI.dockedWidth() : 0;
+  const waW = typeof WhatsappUI !== 'undefined' ? WhatsappUI.dockedWidth() : 0;
+  const aiW = typeof AiUI !== 'undefined' ? AiUI.dockedWidth() : 0;
+  const sideW = Math.max(dcW, waW, aiW);
+  if (settings.orientation === 'side') return { l: rail + (settings.vcollapsed ? 52 : 236) + sideW, t: 48, r: 8, b: 8 };
+  return { l: (rail || 8) + sideW, t: 88, r: 8, b: 8 };
 }
 function layout() {
   const i = insets();
   const st = $('#stage').style;
   st.left = i.l + 'px'; st.top = i.t + 'px'; st.right = i.r + 'px'; st.bottom = i.b + 'px';
   if (settings.railHidden && settings.orientation !== 'side') $('#bar').style.left = '8px'; else $('#bar').style.left = '';
-  send({ t: 'insets', ...i });
+  // Nota: usa `top` em vez de `t` para não sobrescrever `t: 'insets'` no JSON!
+  send({ t: 'insets', l: i.l, top: i.t, r: i.r, b: i.b });
 }
 
-/* ───────────────────────────── camada congelada (vidro sobre a página) ─────────────────────────────
- * Janelas filhas nativas (as páginas) ficam sempre acima da moldura. Para desenhar
- * menus e painéis por cima, capturamos um quadro da página, mostramos a imagem no
- * lugar dela e só então escondemos a página. O vidro de verdade (backdrop-filter)
- * passa a funcionar sobre o conteúdo.
+/* ───────────────────────────── composição de vidro ao vivo ─────────────────────────────
+ * Em composição visual (Windows.UI.Composition), a moldura já fica acima das abas ao vivo.
+ * Nada precisa congelar ou esconder a página: apenas avisamos o Rust onde estão os painéis
+ * .glass para o compositor aplicar Gaussian blur na GPU atrás deles em 60/120 fps.
  */
+const BlurSync = {
+  rafId: 0, until: 0, lastSig: '',
+  collect() {
+    const rects = [];
+    const pushEl = (el) => {
+      if (!el || !el.isConnected) return;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') return;
+      const a = parseFloat(cs.opacity);
+      if (!(a > 0.01)) return;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 1 || r.height <= 1) return;
+      const rad = parseFloat(cs.borderTopLeftRadius) || 12;
+      rects.push({ x: r.left, y: r.top, w: r.width, h: r.height, r: rad, a });
+    };
+    const layers = $('#layers');
+    if (layers) for (const el of layers.children) if (el.classList.contains('glass')) pushEl(el);
+    const dc = $('#dc-drawer');
+    if (dc && dc.classList.contains('open') && !dc.classList.contains('docked')) pushEl(dc);
+    const wa = $('#wa-drawer');
+    if (wa && wa.classList.contains('open') && !wa.classList.contains('docked')) pushEl(wa);
+    const ai = $('#ai-drawer');
+    if (ai && ai.classList.contains('open') && !ai.classList.contains('docked')) pushEl(ai);
+    pushEl($('#toast'));
+    pushEl($('#tip'));
+    return rects;
+  },
+  flush() {
+    const rects = this.collect();
+    const sig = rects.map((r) => `${Math.round(r.x * 2)},${Math.round(r.y * 2)},${Math.round(r.w * 2)},${Math.round(r.h * 2)},${Math.round(r.r)},${Math.round(r.a * 50)}`).join('|');
+    if (sig === this.lastSig) return;
+    this.lastSig = sig;
+    send({ t: 'blurRects', rects });
+  },
+  kick(ms = 260) {
+    this.until = Math.max(this.until, performance.now() + ms);
+    if (this.rafId) return;
+    const step = () => {
+      this.rafId = 0;
+      this.flush();
+      if (performance.now() < this.until) this.rafId = requestAnimationFrame(step);
+    };
+    this.rafId = requestAnimationFrame(step);
+  },
+};
+window.syncBlur = (ms = 240) => BlurSync.kick(ms);
+
 const Overlay = {
-  on: false, pending: null, timer: 0, mode: 'dim',
+  on: false, closeTimer: 0,
+  need() {
+    return !!Pop.cur
+      || (typeof DiscordUI !== 'undefined' && (DiscordUI.isFloatingOpen() || DiscordUI.isLightboxOpen() || DiscordUI.isMiniProfileOpen()))
+      || (typeof WhatsappUI !== 'undefined' && (WhatsappUI.isFloatingOpen() || WhatsappUI.isLightboxOpen()))
+      || (typeof AiUI !== 'undefined' && (AiUI.isFloatingOpen() || AiUI.isLightboxOpen()));
+  },
+  sync({ focusPage = true } = {}) {
+    if (this.need()) this.open('dim');
+    else this.close({ focusPage });
+  },
   open(mode = 'dim') {
-    this.mode = mode;
-    if (!this.on && this.closeTimer) {
-      // Um pop-up está substituindo outro: reaproveita o quadro congelado.
-      clearTimeout(this.closeTimer); this.closeTimer = 0; this.on = true;
-      body.classList.remove('fz-blur', 'fz-dim');
-      requestAnimationFrame(() => body.classList.add('fz-' + mode));
-      return Promise.resolve();
+    if (this.closeTimer) { clearTimeout(this.closeTimer); this.closeTimer = 0; }
+    if (!this.on) {
+      this.on = true;
+      send({ t: 'overlay', on: true });
     }
-    if (this.on) {
-      if (!this.pending) { body.classList.remove('fz-blur', 'fz-dim'); body.classList.add('fz-' + mode); }
-      return this.pending ? this.pending.p : Promise.resolve();
-    }
-    this.on = true;
-    let res; const p = new Promise((r) => (res = r));
-    this.pending = { res, p };
-    send({ t: 'overlay', on: true });
-    this.timer = setTimeout(() => this.finish(null, null), 450);
-    return p;
+    body.classList.toggle('stage-dim', mode === 'blur');
+    BlurSync.kick(280);
   },
-  onSnapshot(seq, data) { if (this.pending) this.finish(seq, data); },
-  async finish(seq, data) {
-    clearTimeout(this.timer);
-    const p = this.pending; if (!p) return;
-    const img = $('#freeze');
-    if (data) {
-      img.src = data;
-      try { await img.decode(); } catch { }
-      img.style.visibility = '';
-    } else img.style.visibility = 'hidden';
-    if (!this.on) { p.res(); this.pending = null; return; }
-    body.classList.add('frozen');
-    await raf(); await raf();
-    send({ t: 'snapReady', seq });
-    this.pending = null;
-    requestAnimationFrame(() => { if (this.on) body.classList.add('fz-' + this.mode); });
-    p.res();
-  },
-  close({ instant = false } = {}) {
+  close({ instant = false, focusPage = true } = {}) {
+    body.classList.remove('stage-dim');
+    if (this.need()) { BlurSync.kick(200); return; }
     if (!this.on) return;
     this.on = false;
-    clearTimeout(this.timer);
-    if (this.pending) { this.pending.res(); this.pending = null; }
-    body.classList.remove('fz-blur', 'fz-dim');
+    clearTimeout(this.closeTimer);
     const done = () => {
       this.closeTimer = 0;
-      if (this.on) return;
-      send({ t: 'overlay', on: false });
-      setTimeout(() => { if (!this.on) { body.classList.remove('frozen'); $('#freeze').removeAttribute('src'); } }, 70);
+      if (this.on || this.need()) return;
+      send({ t: 'overlay', on: false, focusPage });
+      BlurSync.flush();
     };
-    if (instant) done(); else this.closeTimer = setTimeout(done, 170);
+    if (instant) done();
+    else {
+      BlurSync.kick(160);
+      this.closeTimer = setTimeout(done, 130);
+    }
   },
 };
 
 /* gerenciador de pop-ups: um por vez */
 const Pop = {
   cur: null,
-  async show(el, { mode = 'dim', anchor = null, onClose = null, onKey = null, scrim = true, focus = null, align = 'left' } = {}) {
+  show(el, { mode = 'dim', anchor = null, onClose = null, onKey = null, scrim = true, focus = null, align = 'left' } = {}) {
     this.hide({ keepOverlay: true, silent: true });
-    const cur = { el, onClose, onKey };
+    const ro = new ResizeObserver(() => BlurSync.kick(80));
+    const cur = { el, onClose, onKey, ro };
     this.cur = cur;
     $('#scrim').classList.toggle('on', scrim);
     el.classList.add('pop');
     $('#layers').append(el);
     placeAt(el, anchor, align);
-    await Overlay.open(mode);
-    if (this.cur !== cur) return;
-    requestAnimationFrame(() => el.classList.add('in'));
+    ro.observe(el);
+    Overlay.open(mode);
+    requestAnimationFrame(() => {
+      if (this.cur !== cur) return;
+      el.classList.add('in');
+      BlurSync.kick(260);
+    });
     if (focus) focus(); else el.focus?.();
   },
   hide({ keepOverlay = false, instant = false, silent = false } = {}) {
     UI.closeDropdown(true);
     if (!this.cur) { if (!keepOverlay) Overlay.close({ instant }); return; }
-    const { el, onClose } = this.cur;
+    const { el, onClose, ro } = this.cur;
     this.cur = null;
+    ro?.disconnect();
     el.classList.remove('in'); el.classList.add('out');
-    setTimeout(() => el.remove(), instant ? 0 : 140);
+    setTimeout(() => { el.remove(); BlurSync.flush(); }, instant ? 0 : 140);
     $('#scrim').classList.remove('on');
     onClose && onClose();
     if (!keepOverlay) Overlay.close({ instant });
+    else BlurSync.kick(160);
     if (!silent && !instant) Sound.play('shut');
   },
 };
@@ -395,13 +391,14 @@ function pinnedCount(ws) { return ws.tabs.filter((i) => S.tabs[i]?.pinned).lengt
 function newTab(url = '', { activate = true, after = null, ws = null, silent = false } = {}) {
   const w = ws ? S.ws.find((x) => x.id === ws) : curWs();
   const id = 't' + S.seq++;
-  const t = { id, url: url || '', title: url ? hostOf(url) : 'Nova aba', fav: '', pinned: false, ws: w.id };
+  const isDl = isDownloadsUrl(url);
+  const t = { id, url: url || '', title: isDl ? 'Downloads' : (url ? hostOf(url) : 'Nova aba'), fav: '', pinned: false, ws: w.id };
   S.tabs[id] = t;
   let idx = after ? w.tabs.indexOf(after) + 1 : w.tabs.length;
   idx = Math.max(idx, pinnedCount(w));
   if (idx <= 0 || idx > w.tabs.length) idx = after ? w.tabs.length : w.tabs.length;
   w.tabs.splice(idx, 0, id);
-  if (url) { rt(t).live = true; rt(t).loading = true; send({ t: 'nav', id, url, show: false }); }
+  if (url && !isDl) { rt(t).live = true; rt(t).loading = true; send({ t: 'nav', id, url, show: false }); }
   if (!silent) Sound.play('pop');
   if (activate) activate_(id); else { touchMru(w, id); w.mru.push(w.mru.shift()); render(); }
   save('session');
@@ -450,9 +447,19 @@ function go(url, t = activeTab()) {
   if (!url) return;
   if (!t) t = newTab('', { silent: true });
   t.url = url;
-  if (!t.title || t.title === 'Nova aba') t.title = hostOf(url);
   const r = rt(t);
-  r.crashed = false; r.loading = true;
+  r.crashed = false;
+  if (isDownloadsUrl(url)) {
+    t.title = 'Downloads';
+    t.fav = '';
+    r.loading = false;
+    if (t.id === curWs().active) syncStage();
+    render();
+    save('session');
+    return;
+  }
+  if (!t.title || t.title === 'Nova aba' || t.title === 'Downloads') t.title = hostOf(url);
+  r.loading = true;
   send({ t: 'nav', id: t.id, url, show: t.id === curWs().active });
   r.live = true;
   if (t.id === curWs().active) syncStage();
@@ -536,15 +543,18 @@ function syncStage() {
   const t = activeTab();
   const r = t && rt(t);
   const home = !t || !t.url;
+  const isDl = !!(t && isDownloadsUrl(t.url));
   body.classList.toggle('home', home);
-  $('#crash').hidden = !(r && r.crashed);
+  body.classList.toggle('downloads-view', isDl);
+  $('#crash').hidden = !(r && r.crashed && !isDl);
   let msg;
-  if (!t || home || r.crashed) msg = { t: 'show', id: '' };
+  if (!t || home || isDl || r.crashed) msg = { t: 'show', id: '' };
   else { msg = { t: 'show', id: t.id, url: t.url }; r.live = true; }
   const key = msg.id + '|' + (msg.url || '');
   if (key !== lastShow || msg.id) { lastShow = key; send(msg); }
-  body.classList.toggle('loading', !!(r && r.loading && !home));
+  body.classList.toggle('loading', !!(r && r.loading && !home && !isDl));
   if (home) { renderHome(); Ascii.kick(); }
+  if (isDl && typeof DownloadsUI !== 'undefined') DownloadsUI.renderPage();
   renderAddress();
 }
 
@@ -746,22 +756,23 @@ function renderRail() {
 
 function renderAddress() {
   const t = activeTab(), r = t && rt(t);
+  const isDl = !!(t && isDownloadsUrl(t.url));
   const omni = $('#omni');
-  $('#b-back').disabled = !(r && r.back);
-  $('#b-fwd').disabled = !(r && r.fwd);
-  $('#b-reload').disabled = !(t && t.url);
+  $('#b-back').disabled = !(r && r.back) || isDl;
+  $('#b-fwd').disabled = !(r && r.fwd) || isDl;
+  $('#b-reload').disabled = !(t && t.url) || isDl;
   const star = $('#b-star');
-  star.classList.toggle('on', !!t && isBookmarked(t.url));
-  star.style.display = t && t.url ? '' : 'none';
+  star.classList.toggle('on', !!t && !isDl && isBookmarked(t.url));
+  star.style.display = t && t.url && !isDl ? '' : 'none';
   const z = $('#o-zoom');
-  z.classList.toggle('on', !!r && Math.abs(r.zoom - 1) > 0.01);
+  z.classList.toggle('on', !!r && !isDl && Math.abs(r.zoom - 1) > 0.01);
   z.textContent = r ? Math.round(r.zoom * 100) + '%' : '';
   const sh = $('#b-shield');
-  const host = t && t.url ? hostOf(t.url) : '';
+  const host = t && t.url && !isDl ? hostOf(t.url) : '';
   const off = !settings.shield || (r && r.shieldOff) || settings.exceptions.includes(parseUrl(t?.url || '')?.hostname || '');
   sh.classList.toggle('on', !off && !!host);
   sh.classList.toggle('off', off);
-  const n = r ? r.blocked : 0;
+  const n = !isDl && r ? r.blocked : 0;
   const badge = $('#shield-count');
   badge.textContent = n > 99 ? '99+' : n;
   badge.classList.toggle('show', n > 0 && !off);
@@ -769,6 +780,7 @@ function renderAddress() {
   const d = $('#o-display');
   if (!t || !t.url) { omni.classList.add('blank'); d.innerHTML = '<span class="ph">Pesquise ou digite um endereço</span>'; return; }
   omni.classList.remove('blank');
+  if (isDl) { omni.classList.remove('insecure'); d.innerHTML = '<span class="host">solas://downloads</span>'; return; }
   const u = parseUrl(t.url);
   omni.classList.toggle('insecure', !!u && u.protocol === 'http:' && !/^(localhost|127\.)/.test(u.hostname));
   if (!u || !/^https?:$/.test(u.protocol)) { d.textContent = t.url; return; }
@@ -835,7 +847,16 @@ const COMMANDS = [
   { n: 'Reabrir aba fechada', k: 'Ctrl+Shift+T', i: I.undo, run: reopenClosed },
   { n: 'Fechar aba', k: 'Ctrl+W', i: I.x, run: () => activeTab() && closeTabAnimated(activeTab().id) },
   { n: 'Histórico', k: 'Ctrl+H', i: I.hist, run: () => historyPanel() },
+  { n: 'Downloads', k: 'Ctrl+J', i: I.download, run: () => typeof DownloadsUI !== 'undefined' && DownloadsUI.openManager() },
+  { n: 'Discord (abrir / fechar)', k: 'Ctrl+Shift+D', i: I.discord, run: () => typeof DiscordUI !== 'undefined' && DiscordUI.toggle() },
+  { n: 'Área de IA (abrir / fechar)', k: 'Ctrl+Shift+A', i: I.ai, run: () => typeof AiUI !== 'undefined' && AiUI.toggle() },
+  { n: 'WhatsApp (abrir / fechar)', k: 'Ctrl+Shift+W', i: I.whatsapp, run: () => typeof WhatsappUI !== 'undefined' && WhatsappUI.toggle() },
   { n: 'Configurações', k: 'Ctrl+,', i: I.cog, run: () => settingsPanel() },
+  { n: 'Print rápido (copia na hora)', k: 'PrtSc', i: I.capture, run: () => send({ t: 'capture', quick: true }) },
+  { n: 'Capturar e editar', k: 'Shift+PrtSc', i: I.edit, run: () => send({ t: 'capture' }) },
+  { n: 'Seletor de cor (conta-gotas)', k: 'Win+C', i: I.picker, run: () => send({ t: 'capture', mode: 'color' }) },
+  { n: 'Painel de cores', i: I.picker, run: () => send({ t: 'picker' }) },
+  { n: 'Baixar vídeo do link copiado', i: I.download, run: () => send({ t: 'dlClip' }) },
   { n: 'Desempenho e memória', i: I.chip, run: () => perfPanel() },
   { n: 'Abas na lateral / no topo', k: 'Ctrl+B', i: I.side, run: () => toggleOrientation() },
   { n: 'Modo foco', k: 'Ctrl+Shift+S', i: I.focus, run: () => toggleFocus() },
@@ -1106,14 +1127,18 @@ function mainMenu() {
     t && t.url && { label: 'Imprimir…', icon: I.print, key: 'Ctrl+P', run: () => send({ t: 'print', id: t.id }) },
     t && t.url && '-',
     { label: 'Histórico', icon: I.hist, key: 'Ctrl+H', run: historyPanel },
+    { label: 'Downloads', icon: I.download, key: 'Ctrl+J', run: () => typeof DownloadsUI !== 'undefined' && DownloadsUI.openManager() },
     { label: settings.orientation === 'side' ? 'Abas no topo' : 'Abas na lateral', icon: settings.orientation === 'side' ? I.topb : I.side, key: 'Ctrl+B', run: toggleOrientation },
     { label: settings.focus ? 'Sair do modo foco' : 'Modo foco', icon: I.focus, key: 'Ctrl+Shift+S', run: toggleFocus },
     { label: settings.sounds ? 'Desligar sons' : 'Ligar sons', icon: settings.sounds ? I.sound : I.mute, run: () => { settings.sounds = !settings.sounds; save('settings'); Sound.play('toggle'); } },
     '-',
+    { label: 'Capturar e editar', icon: I.capture, key: sysStatus.prt && settings.capPrtSc ? 'Shift+PrtSc' : 'Alt+Shift+S', run: () => send({ t: 'capture' }) },
+    { label: 'Baixar vídeo copiado', icon: I.download, run: () => send({ t: 'dlClip' }) },
+    { label: 'Seletor de cor', icon: I.picker, key: sysStatus.prt !== false && settings.colorKey ? 'Win+C' : null, run: () => send({ t: 'capture', mode: 'color' }) },
     { label: 'Desempenho e memória', icon: I.chip, run: perfPanel },
     t && t.url && { label: 'Ferramentas do desenvolvedor', icon: I.code, key: 'F12', run: () => send({ t: 'devtools', id: t.id }) },
     { label: 'Configurações', icon: I.cog, key: 'Ctrl+,', run: settingsPanel },
-    { label: 'Sair', icon: I.exit, run: quit },
+    { label: 'Sair do Solas', icon: I.exit, run: () => quit(true) },
   ], $('#b-menu'), { align: 'right' });
 }
 
@@ -1147,9 +1172,43 @@ function settingsPanel() {
     h('div.sec', null, h('h3', null, 'Sons da interface'),
       UI.row('Sons', 'Cliques, abas e transições', UI.toggle(settings.sounds, (v) => { settings.sounds = v; save('settings'); })),
       UI.row('Volume', null, vol)),
+    h('div.sec', null, h('h3', null, 'Senhas e importação'),
+      UI.row('Senhas salvas', 'Criptografadas com o Windows (DPAPI) · só este usuário do PC abre', UI.button('Gerenciar', { icon: ICONS.lock, onClick: () => PwUI.panel() })),
+      UI.row('Importar de outro navegador', 'Favoritos, histórico e senhas do Chrome, Edge, Brave, Opera, Vivaldi ou Firefox', UI.button('Importar', { icon: I.download, onClick: () => PwUI.importPanel() })),
+      UI.row('Oferecer para salvar senhas', 'Pergunta ao entrar num site com uma senha nova', UI.toggle(settings.pwOffer, (v) => { settings.pwOffer = v; save('settings'); PwUI.sync(); })),
+      UI.row('Preencher logins', 'Ao clicar no campo de login aparecem as contas salvas daquele site', UI.toggle(settings.pwFill, (v) => { settings.pwFill = v; save('settings'); PwUI.sync(); }))),
     h('div.sec', null, h('h3', null, 'Proteção'),
       UI.row('Bloquear anúncios e rastreadores', shieldReady ? 'EasyList, EasyPrivacy e lista PT-BR ativas' : 'Carregando listas…', UI.toggle(settings.shield, (v) => { settings.shield = v; syncShield(); renderAddress(); })),
       h('div', { style: 'padding:6px 2px 0' }, h('small', { style: 'color:var(--text3);display:block;margin-bottom:8px' }, 'Sites com a proteção desligada:'), exc)),
+    h('div.sec', null, h('h3', null, 'Sistema'),
+      UI.row('Continuar na bandeja ao fechar', 'O que está tocando segue tocando · a captura fica sempre à mão', UI.toggle(settings.bgRun, (v) => { settings.bgRun = v; save('settings'); })),
+      UI.row('Iniciar com o Windows', 'Abre discreto, direto na bandeja', UI.toggle(!!sysStatus.autostart, (v) => { sysStatus.autostart = v; send({ t: 'autostart', v }); }))),
+    h('div.sec', null, h('h3', null, 'Captura de tela'),
+      UI.row('Capturar agora', 'Funciona em qualquer lugar do Windows, não só no Solas', UI.button('Capturar', { icon: I.capture, onClick: () => { Pop.hide({ instant: true, silent: true }); send({ t: 'capture' }); } })),
+      UI.row('Tecla Print Screen', prtNote(), UI.toggle(settings.capPrtSc, (v) => { settings.capPrtSc = v; save('settings', 0); })),
+      UI.row('Atalho alternativo', 'Abre o editor · sempre ativo', UI.kbd('Alt+Shift+S')),
+      UI.row('Salvar uma cópia', 'Além de copiar, guarda o PNG em Imagens › Solas', UI.toggle(settings.capSave, (v) => { settings.capSave = v; save('settings'); }))),
+    h('div.sec', null, h('h3', null, 'Seletor de cor'),
+      UI.row('Win+C abre o conta-gotas', 'Clique copia a cor · botão direito abre o painel completo', UI.toggle(settings.colorKey, (v) => { settings.colorKey = v; save('settings', 0); })),
+      UI.row('Painel de cores', 'Roda de cor, variações, contraste e todos os formatos', UI.button('Abrir', { icon: I.picker, onClick: () => { Pop.hide({ instant: true, silent: true }); send({ t: 'picker' }); } }))),
+    h('div.sec', null, h('h3', null, 'Vídeos de links copiados'),
+      UI.row('Oferecer download ao copiar um link', 'YouTube, X, Instagram, TikTok, Facebook, Pinterest, Reddit, Vimeo, Twitch, Threads, Bluesky e outros · salva em Downloads', UI.toggle(settings.dlWatch, (v) => { settings.dlWatch = v; save('settings', 0); })),
+      UI.row('Qualidade preferida', 'O card sempre deixa trocar na hora', UI.seg([['0', 'Máxima'], ['1080', '1080p'], ['720', '720p'], ['480', '480p']], String(settings.dlQ), (v) => { settings.dlQ = Number(v); save('settings', 0); }, { size: 'sm' })),
+      UI.row('Plano B no X (fxtwitter)', 'Se o X esconder o vídeo, pergunta ao fxtwitter.com pelo endereço do MP4 · só o link do post é enviado', UI.toggle(settings.dlFx, (v) => { settings.dlFx = v; save('settings', 0); })),
+      UI.row('Posts que pedem login', 'Entre no site pelo Solas uma vez: o download usa a sua sessão daqui, sem senha', null),
+      UI.row('Ferramentas', 'yt-dlp, FFmpeg e Deno ficam em AppData › Solas › tools · o yt-dlp se atualiza todo dia', UI.actions(
+        UI.button('Atualizar agora', { size: 'sm', onClick: () => send({ t: 'dlUpdate' }) }),
+        UI.button('Abrir Downloads', { size: 'sm', onClick: () => send({ t: 'dlFolder' }) })))),
+    h('div.sec', null, h('h3', null, 'Área de IA Agêntica'),
+      UI.row('Central multi-assinaturas de IA', 'Conecte múltiplas contas Claude Code e OpenAI Codex com medidor de quota ao vivo', UI.button('Abrir Área de IA', { icon: I.ai, onClick: () => { Pop.hide({ instant: true, silent: true }); AiUI.open(); } }))),
+    h('div.sec', null, h('h3', null, 'Discord integrado'),
+      UI.row('Cliente Discord nativo em Rust', 'Conexão direta via Gateway zlib-stream · sem Discord Web · token em Windows DPAPI', UI.button('Abrir Discord', { icon: I.discord, onClick: () => { Pop.hide({ instant: true, silent: true }); DiscordUI.open(); } })),
+      UI.row('Estilo visual do Discord', null, UI.seg([['glass', 'Vidro Solas'], ['classic', 'Clássico']], settings.dcTheme || 'glass', (v) => { settings.dcTheme = v; DiscordUI.syncLayoutVars(); save('settings'); })),
+      UI.row('Conectar automaticamente ao iniciar', 'Mantém notificações de DMs e menções em segundo plano', UI.toggle(settings.dcAutoConnect !== false, (v) => { settings.dcAutoConnect = v; save('settings'); }))),
+    h('div.sec', null, h('h3', null, 'WhatsApp integrado'),
+      UI.row('Cliente WhatsApp nativo em Rust', 'Protocolo Multi-Device direto em Rust · sem WhatsApp Web · SQLite local', UI.button('Abrir WhatsApp', { icon: I.whatsapp, onClick: () => { Pop.hide({ instant: true, silent: true }); WhatsappUI.open(); } })),
+      UI.row('Estilo visual do WhatsApp', null, UI.seg([['glass', 'Vidro Solas'], ['classic', 'Clássico']], settings.waTheme || 'glass', (v) => { settings.waTheme = v; WhatsappUI.syncLayoutVars(); save('settings'); })),
+      UI.row('Conectar automaticamente ao iniciar', 'Mantém notificações de mensagens em segundo plano quando pareado', UI.toggle(settings.waAutoConnect !== false, (v) => { settings.waAutoConnect = v; save('settings'); }))),
     h('div.sec', null, h('h3', null, 'Desempenho'),
       UI.row('Suspender abas em segundo plano', 'Abas paradas há 30 s dormem e acordam na hora · nunca as que tocam som', UI.toggle(settings.suspendBg, (v) => { settings.suspendBg = v; save('settings'); syncPower(); })),
       UI.row('Ultraeconomia automática', 'Ao abrir jogo ou app em tela cheia, ou com a memória apertada · não pausa vídeo, música ou podcast', UI.toggle(settings.autoEco, (v) => { settings.autoEco = v; save('settings'); syncPower(); })),
@@ -1158,6 +1217,29 @@ function settingsPanel() {
     h('div.sec', null, h('h3', null, 'Sobre'),
       h('div', { style: 'color:var(--text2);font-size:12px;line-height:1.6' }, `Solas ${BOOT.version || ''} · motor WebView2 (Chromium do sistema) · bloqueio adblock-rust.`, h('br'), 'Dados em %LOCALAPPDATA%\\Solas.')),
   ]);
+}
+
+/* núcleo residente: bandeja, atalhos globais, captura */
+const sysStatus = { prt: null, alt: true, autostart: !!BOOT.autostart, dir: '' };
+function syncSys() {
+  send({ t: 'sys', bgRun: settings.bgRun, capPrtSc: settings.capPrtSc, capSave: settings.capSave, colorKey: settings.colorKey,
+    dlWatch: settings.dlWatch, dlFx: settings.dlFx, dlQ: settings.dlQ,
+    sounds: settings.sounds, volume: settings.volume, dark: !body.classList.contains('light') });
+}
+// A tecla pode estar reservada pela Ferramenta de Captura do Windows: avisa e leva até a opção.
+function prtNote() {
+  const el = h('span.prt-note');
+  const fix = h('button.linkish', { type: 'button', onclick: () => send({ t: 'openKeyboardSettings' }) }, 'Abrir essa opção');
+  const draw = () => {
+    const taken = settings.capPrtSc && sysStatus.prt === false;
+    el.replaceChildren(
+      !settings.capPrtSc ? 'Desligada: a tecla volta para o Windows'
+        : taken ? 'Não deu para pegar a tecla. Se o Windows abrir a Ferramenta de Captura, desligue “Usar a tecla Print Screen para abrir a captura de tela”. '
+          : 'PrtSc copia na hora · Shift+PrtSc abre o editor',
+      taken ? fix : '');
+  };
+  draw(); prtNote.draw = draw;
+  return el;
 }
 
 function syncPower() { send({ t: 'power', suspend: settings.suspendBg, eco: settings.autoEco }); }
@@ -1182,8 +1264,10 @@ function shieldPanel() {
     UI.row('Proteção neste site', 'Lembrado para este site', UI.toggle(!siteOff, (v) => {
       settings.exceptions = v ? settings.exceptions.filter((x) => x !== host) : [...new Set([...settings.exceptions, host])];
       syncShield(); renderAddress();
+      if (!v) send({ t: 'fixSite', id: t.id });
     })),
     UI.row('A página quebrou?', 'Pausa só nesta aba', UI.toggle(r.shieldOff, (v) => { r.shieldOff = v; send({ t: 'shield', id: t.id, on: !v }); renderAddress(); })),
+    UI.row('Travou carregando?', 'Limpa o cache do site e recarrega (o login continua)', UI.button('Consertar', { icon: I.reload, onClick: () => { Pop.hide({ instant: true }); send({ t: 'fixSite', id: t.id }); toast('Limpando o cache do site…'); } })),
     h('div.dlg-actions', null, h('button.btn.primary', { onclick: () => { Pop.hide({ instant: true }); send({ t: 'reload', id: t.id }); } }, 'Recarregar página')));
   Pop.show(el, { mode: 'dim', anchor: $('#b-shield'), align: 'right' });
   Sound.play('open');
@@ -1366,7 +1450,13 @@ function toggleFocus() {
   Sound.play('whoosh'); applyAppearance(); save('settings');
   if (settings.focus) toast('Modo foco · use a faixa no topo ou Ctrl+Shift+S para sair');
 }
-function quit() { flushAll(); setTimeout(() => send({ t: 'win', a: 'close' }), 60); }
+// Fechar a janela: vai para a bandeja (se ligado). quit(true): sai de verdade.
+function quit(force = false) {
+  const hint = !force && settings.bgRun && !settings.trayHinted;
+  if (hint) settings.trayHinted = true;
+  flushAll();
+  setTimeout(() => send({ t: 'win', a: force ? 'quit' : 'close', hint }), 60);
+}
 
 function recordVisit(t) {
   if (!t.url || !/^https?:/.test(t.url)) return;
@@ -1404,13 +1494,27 @@ function handleCombo(k) {
     case 'ctrl+tab': Switcher.step(1); return true;
     case 'ctrl+shift+tab': Switcher.step(-1); return true;
     case 'ctrl+d': toggleBookmark(); return true;
-    case 'ctrl+f': openFind(); return true;
+    case 'ctrl+f':
+      if (typeof DiscordUI !== 'undefined' && DiscordUI.isOpen() && (DiscordUI.isFloatingOpen() || $('#dc-drawer')?.contains(document.activeElement))) {
+        if (DiscordUI.openSearch()) return true;
+      }
+      if (typeof WhatsappUI !== 'undefined' && WhatsappUI.isOpen() && (WhatsappUI.isFloatingOpen() || $('#wa-drawer')?.contains(document.activeElement))) {
+        if (WhatsappUI.openSearch()) return true;
+      }
+      if (typeof AiUI !== 'undefined' && AiUI.isOpen() && (AiUI.isFloatingOpen() || $('#ai-drawer')?.contains(document.activeElement))) {
+        if (AiUI.openSearch()) return true;
+      }
+      openFind(); return true;
     case 'ctrl+h': historyPanel(); return true;
+    case 'ctrl+j': if (typeof DownloadsUI !== 'undefined') DownloadsUI.openManager(); return true;
     case 'ctrl+b': toggleOrientation(); return true;
     case 'ctrl+,': settingsPanel(); return true;
     case 'f11': send({ t: 'fullscreen' }); return true;
     case 'ctrl+shift+m': if (t) toggleMute(t.id); return true;
     case 'ctrl+shift+s': toggleFocus(); return true;
+    case 'ctrl+shift+a': if (typeof AiUI !== 'undefined') AiUI.toggle(); return true;
+    case 'ctrl+shift+d': if (typeof DiscordUI !== 'undefined') DiscordUI.toggle(); return true;
+    case 'ctrl+shift+w': if (typeof WhatsappUI !== 'undefined') WhatsappUI.toggle(); return true;
     case 'ctrl+r': case 'f5': if (t && t.url) send({ t: 'reload', id: t.id }); return true;
     case 'alt+arrowleft': if (t) send({ t: 'back', id: t.id }); return true;
     case 'alt+arrowright': if (t) send({ t: 'fwd', id: t.id }); return true;
@@ -1424,7 +1528,10 @@ addEventListener('keydown', (e) => {
   if (Pop.cur && Pop.cur.onKey && Pop.cur.onKey(e)) { e.preventDefault(); return; }
   if (e.key === 'Escape') {
     if (Switcher.open) { Switcher.open = false; Pop.hide(); send({ t: 'focusPage' }); }
-    else if (Pop.cur) { Pop.hide(); if (!Pal.open) setTimeout(() => send({ t: 'focusPage' }), 180); }
+    else if (Pop.cur) { Pop.hide(); if (!Pal.open && !(typeof DiscordUI !== 'undefined' && (DiscordUI.isFloatingOpen() || DiscordUI.isMiniProfileOpen())) && !(typeof WhatsappUI !== 'undefined' && (WhatsappUI.isFloatingOpen() || WhatsappUI.isLightboxOpen())) && !(typeof AiUI !== 'undefined' && (AiUI.isFloatingOpen() || AiUI.isLightboxOpen()))) setTimeout(() => send({ t: 'focusPage' }), 180); }
+    else if (typeof DiscordUI !== 'undefined' && DiscordUI.handleEscape()) { /* tratado camada a camada pela gaveta Discord */ }
+    else if (typeof WhatsappUI !== 'undefined' && WhatsappUI.handleEscape()) { /* tratado camada a camada pela gaveta WhatsApp */ }
+    else if (typeof AiUI !== 'undefined' && AiUI.handleEscape()) { /* tratado camada a camada pela gaveta de IA */ }
     else if ($('#find').classList.contains('open')) closeFind();
     e.preventDefault();
     return;
@@ -1455,6 +1562,7 @@ $('#b-fwd').onclick = () => { const t = activeTab(); t && send({ t: 'fwd', id: t
 $('#b-reload').onclick = () => { const t = activeTab(); if (!t) return; send({ t: rt(t).loading ? 'stop' : 'reload', id: t.id }); };
 $('#b-star').onclick = toggleBookmark;
 $('#b-shield').onclick = shieldPanel;
+$('#b-downloads').onclick = () => typeof DownloadsUI !== 'undefined' && DownloadsUI.openPopover();
 $('#b-menu').onclick = mainMenu;
 $('#b-settings').onclick = settingsPanel;
 $('#ws-add').onclick = () => wsDialog();
@@ -1475,16 +1583,20 @@ const Tip = {
       const x = where === 'side' ? r.right + 10 : clamp(r.left + r.width / 2 - tr.width / 2, 6, innerWidth - tr.width - 6);
       const y = where === 'side' ? r.top + r.height / 2 - tr.height / 2 : r.bottom + 8;
       tip.style.left = x + 'px'; tip.style.top = y + 'px'; tip.classList.add('on');
+      BlurSync.kick(200);
     }, 450);
   },
-  hide() { clearTimeout(this.t); $('#tip').classList.remove('on'); },
+  hide() { clearTimeout(this.t); $('#tip').classList.remove('on'); BlurSync.kick(200); },
 };
 for (const el of $$('[aria-label]', $('#bar')).concat($$('#rail > [aria-label]'))) {
   el.addEventListener('mouseenter', () => Tip.show(el, el.getAttribute('aria-label'), el.closest('#rail') ? 'side' : 'below'));
   el.addEventListener('mouseleave', () => Tip.hide());
 }
 
-addEventListener('resize', () => { if (Pop.cur && !Pal.open) Pop.hide({ instant: true }); });
+addEventListener('resize', () => {
+  if (Pop.cur && !Pal.open) Pop.hide({ instant: true });
+  BlurSync.kick(100);
+});
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => settings.theme === 'auto' && applyAppearance());
 
 /* ───────────────────────────── mensagens do motor ───────────────────────────── */
@@ -1585,7 +1697,6 @@ window.solas = {
         newTab(m.url, { after: opener ? opener.id : null, ws: opener ? opener.ws : null });
         break;
       }
-      case 'snapshot': Overlay.onSnapshot(m.seq, m.data); break;
       case 'accel':
         if (m.k === 'ctrl-up') { Switcher.commit(); return; }
         handleCombo(m.k);
@@ -1597,13 +1708,27 @@ window.solas = {
       case 'focus':
         body.classList.toggle('unfocused', !m.v);
         break;
-      case 'requestClose': quit(); break;
+      case 'requestClose': quit(!!m.quit); break;
+      case 'tray':
+        body.classList.toggle('intray', !!m.v);
+        if (!m.v && typeof Ascii !== 'undefined') Ascii.kick();
+        break;
+      case 'openSettings': Pop.hide({ instant: true, silent: true }); settingsPanel(); break;
+      case 'sysStatus':
+        Object.assign(sysStatus, m);
+        prtNote.draw && prtNote.draw();
+        break;
       case 'shieldReady':
         shieldReady = true;
         if (m.updated) toast('Listas de proteção atualizadas');
         break;
       case 'mem': perfPanel.update && perfPanel.update(m); break;
+      case 'pwList': case 'pwReveal': case 'browsers': case 'imported': case 'csvImported': case 'pwOffer': PwUI.recv(m); break;
       case 'material': glassOk = m.ok; applyAppearance(); break;
+      case 'dc': typeof DiscordUI !== 'undefined' && DiscordUI.recv(m.ev, m.d); break;
+      case 'wa': typeof WhatsappUI !== 'undefined' && WhatsappUI.recv(m.ev, m.d); break;
+      case 'ai': typeof AiUI !== 'undefined' && AiUI.recv(m.ev, m.d); break;
+      case 'bdl': typeof DownloadsUI !== 'undefined' && DownloadsUI.recv(m); break;
     }
   },
 };
@@ -1618,4 +1743,11 @@ syncStage();
 send({ t: 'ready' });
 send({ t: 'shieldStatus' });
 syncPower();
+syncSys();
+PwUI.sync();
+send({ t: 'sysStatus' });
 Sound.init(); // pré-carrega o kit (o contexto retoma no primeiro gesto)
+if (typeof DiscordUI !== 'undefined') DiscordUI.init();
+if (typeof WhatsappUI !== 'undefined') WhatsappUI.init();
+if (typeof AiUI !== 'undefined') AiUI.init();
+if (typeof DownloadsUI !== 'undefined') DownloadsUI.init();

@@ -64,6 +64,7 @@
   opacity: 0; transform: translateY(-4px) scale(.97); transform-origin: top center;
   transition: opacity .16s var(--ease), transform .2s var(--spring);
 }
+.dd.over-modal { z-index: 120; }
 .dd.up { transform-origin: bottom center; transform: translateY(4px) scale(.97); }
 .dd.in { opacity: 1; transform: none; }
 .dd.out { opacity: 0; transform: scale(.98); transition-duration: .11s; }
@@ -131,3 +132,27 @@
 .badge-k { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 6px; font-size: 11px; font-weight: 600; background: var(--hover); color: var(--text2); }
 .badge-k.accent { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--text); }
 .badge-k.danger { background: color-mix(in srgb, var(--danger) 18%, transparent); color: var(--danger); }
+
+/* ── amostra de cor ── */
+.sw-k { position: relative; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; transition: box-shadow .2s var(--ease); }
+.sw-k::after { content: ''; width: 14px; height: 14px; border-radius: 50%; background: var(--c); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .2), 0 0 0 1px rgba(0, 0, 0, .28); transition: transform .18s var(--spring); }
+.sw-k:hover::after { transform: scale(1.14); }
+.sw-k:active::after { transform: scale(.92); }
+.sw-k.on { box-shadow: 0 0 0 1.5px var(--c); }
+.sw-k:focus-visible { outline: none; box-shadow: var(--ring); }
+
+/* ── link discreto dentro de textos de apoio ── */
+.linkish { color: var(--text); font-weight: 600; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 2px; }
+.linkish:hover { text-decoration-color: currentColor; text-shadow: 0 0 10px var(--glow-soft); }
+
+/* ── trilho com gradiente ── */
+.trk { position: relative; height: 14px; margin: 0 10px; border-radius: 999px; touch-action: none; }
+.trk-bg { position: absolute; inset: 0 -10px; border-radius: inherit; background: var(--trk, var(--hover)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 12%, transparent), inset 0 1px 3px rgba(0, 0, 0, .28); }
+.trk-k {
+  position: absolute; top: 50%; width: 20px; height: 20px; margin: -10px 0 0 -10px; border-radius: 50%;
+  background: var(--kc, #fff); box-shadow: 0 0 0 2.5px #fff, 0 2px 8px rgba(0, 0, 0, .45), 0 0 16px -2px var(--glow);
+  transition: transform .16s var(--spring);
+}
+.trk:hover .trk-k, .trk.drag .trk-k { transform: scale(1.12); }
+.trk:focus-visible { outline: none; }
+.trk:focus-visible .trk-k { box-shadow: 0 0 0 2.5px #fff, 0 0 0 6px color-mix(in srgb, var(--accent) 35%, transparent), 0 2px 8px rgba(0, 0, 0, .45); }

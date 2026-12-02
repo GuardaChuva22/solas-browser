@@ -1,0 +1,53 @@
+/* ═══════════════════════════ Solas — cards flutuantes ═══════════════════════════
+ * A janela tem exatamente o tamanho do card; o Acrylic do Windows fica por trás.
+ */
+
+html, body { background: transparent; width: max-content; height: max-content; overflow: hidden; }
+
+#card {
+  position: relative; overflow: hidden; border-radius: 8px;
+  background: color-mix(in srgb, var(--surface) 16%, transparent);
+  box-shadow: inset 0 0 0 1px var(--line), inset 0 1px 0 var(--glass-hi);
+}
+#card.in > * { animation: fl-in .32s var(--spring) both; }
+@keyframes fl-in { from { opacity: 0; transform: translateY(8px) scale(.985); } }
+#card.menu.in > * { animation-duration: .2s; animation-timing-function: var(--ease); }
+body.reduce #card > * { animation: none !important; }
+
+/* ── notificação ── */
+.toast { width: 360px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; padding: 12px 10px 12px 12px; box-sizing: border-box; max-width: 100%; align-items: start; }
+.t-thumb {
+  width: 88px; height: 56px; border-radius: 7px; overflow: hidden; background: var(--field);
+  box-shadow: inset 0 0 0 1px var(--line), 0 6px 18px -8px rgba(0, 0, 0, .6), 0 0 18px -8px var(--glow-soft);
+  transition: transform .2s var(--spring);
+}
+.t-thumb:hover { transform: scale(1.04); }
+.t-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.t-swatch { width: 44px; height: 44px; border-radius: 11px; background: var(--c); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .2), 0 6px 18px -8px rgba(0, 0, 0, .6), 0 0 22px -4px var(--c); }
+.t-sub { font-family: inherit; }
+.t-ico { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; background: var(--hover); color: var(--text); box-shadow: inset 0 0 0 1px var(--line), 0 0 16px -6px var(--glow-soft); }
+.t-ico svg { width: 18px; height: 18px; }
+.t-body { min-width: 0; padding-top: 1px; }
+.t-title { font: 600 13px/1.3 var(--font); color: var(--text); }
+.t-sub { margin-top: 2px; font-size: 12px; line-height: 1.4; color: var(--text2); }
+.t-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; min-width: 0; }
+.t-acts:empty { display: none; }
+.toast .ib { margin: -4px -2px 0 0; }
+.t-bar { position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; transform-origin: left; background: var(--accent); opacity: .45; box-shadow: 0 0 8px var(--glow); animation: fl-bar linear forwards; }
+#card:hover .t-bar { animation-play-state: paused; }
+@keyframes fl-bar { to { transform: scaleX(0); } }
+
+/* ── menu da bandeja ── */
+.menu-l { width: 236px; padding: 5px; display: flex; flex-direction: column; }
+.m-head { display: flex; align-items: center; gap: 8px; padding: 7px 9px 9px; font: 600 12px/1 var(--font-d); color: var(--text2); letter-spacing: .02em; }
+.m-head svg { width: 18px; height: 14px; fill: currentColor; stroke: none; filter: drop-shadow(0 0 5px var(--glow-soft)); color: var(--text); }
+.m-it {
+  display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 9px; border-radius: 6px;
+  color: var(--text); text-align: left; transition: background-color .12s var(--ease);
+}
+.m-it svg { width: 16px; height: 16px; color: var(--text2); }
+.m-it .kbds { margin-left: auto; }
+.m-it.cur { background: var(--hover); }
+.m-it.cur svg { color: var(--text); filter: drop-shadow(0 0 4px var(--glow-soft)); }
+.m-it:active { background: var(--press); }
+.m-sep { height: 1px; margin: 4px 6px; background: var(--line); }

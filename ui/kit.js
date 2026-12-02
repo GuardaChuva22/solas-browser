@@ -13,14 +13,16 @@
  *   UI.field({ placeholder, value, icon: I.search, onEnter, onInput })   → el.input
  *   UI.row(label, sub, control) · UI.section(title, ...kids) · UI.actions(...btns)
  *   UI.chip(label, onRemove) · UI.chips(items) · UI.kbd('Ctrl+T') · UI.badge(text, tone)
- *   UI.note(text) · UI.empty(text)
+ *   UI.note(text) · UI.empty(text) · UI.swatch('#ff4d4f', { on, label, onClick })
+ *   UI.track({ value, gradient, label, onInput, onChange })  → el.set(v), el.setGradient(css), el.setKnob(cor)
  *
  * Depende de h(), svg(), Sound e #layers (app.js); só é chamado depois do boot.
  */
 
 const KI = {
-  chev: '<path d="M6 8l4 4 4-4"/>',
-  check: '<path d="M5 10.5l3.2 3.2L15 7"/>',
+  chev: ICONS.chevronDown,
+  check: ICONS.check,
+  x: ICONS.x,
 };
 
 const UI = {
@@ -146,7 +148,9 @@ const UI = {
       }
       return false;
     };
-    $('#layers').append(list);
+    const inModal = !!trig.closest('.ai-modal-bg');
+    (inModal ? document.body : $('#layers')).append(list);
+    if (inModal) list.classList.add('over-modal');
     // posiciona: abaixo do gatilho, ou acima se não couber
     const r = trig.getBoundingClientRect();
     list.style.minWidth = r.width + 'px';
@@ -157,7 +161,7 @@ const UI = {
     list.classList.toggle('up', !below);
     mark(sel);
     trig.classList.add('open'); trig.setAttribute('aria-expanded', 'true');
-    requestAnimationFrame(() => list.classList.add('in'));
+    requestAnimationFrame(() => { list.classList.add('in'); window.syncBlur && syncBlur(220); });
     Sound.play('open');
     UI._dd = { trig, list, key };
   },
@@ -166,7 +170,8 @@ const UI = {
     UI._dd = null;
     d.trig.classList.remove('open'); d.trig.setAttribute('aria-expanded', 'false');
     d.list.classList.remove('in'); d.list.classList.add('out');
-    setTimeout(() => d.list.remove(), 130);
+    window.syncBlur && syncBlur(160);
+    setTimeout(() => { d.list.remove(); window.syncBlur && syncBlur(40); }, 130);
     if (!silent) Sound.play('shut');
   },
 
@@ -183,7 +188,7 @@ const UI = {
   /* ── campo de texto ── */
   field({ placeholder = '', value = '', icon = null, onEnter = null, onInput = null, width = null, autofocus = false } = {}) {
     const input = h('input', { placeholder, value, spellcheck: 'false', autocomplete: 'off' });
-    const clear = h('button.f-clear', { type: 'button', 'aria-label': 'Limpar', tabindex: -1 }, svg(I.x));
+    const clear = h('button.f-clear', { type: 'button', 'aria-label': 'Limpar', tabindex: -1 }, svg(KI.x));
     const el = h('label.field' + (icon ? '.has-i' : ''), { style: width ? `width:${width}px` : null }, icon ? svg(icon) : null, input, clear);
     const sync = () => el.classList.toggle('filled', !!input.value);
     input.addEventListener('input', () => { sync(); onInput && onInput(input.value); });
@@ -205,9 +210,44 @@ const UI = {
 
   /* ── pequenos ── */
   chip(label, onRemove = null) {
-    return h('span.chip', null, label, onRemove ? h('button', { type: 'button', 'aria-label': 'Remover', onclick: () => { Sound.play('close'); onRemove(); } }, svg(I.x)) : null);
+    return h('span.chip', null, label, onRemove ? h('button', { type: 'button', 'aria-label': 'Remover', onclick: () => { Sound.play('close'); onRemove(); } }, svg(KI.x)) : null);
   },
   chips: (items) => h('div.chips', null, items),
+  /* ── trilho com gradiente (cor, brilho, matiz…) ──
+   * UI.track({ value: .5, gradient: 'linear-gradient(90deg,#000,#f00)', label, onInput, onChange })
+   * → el.set(v) · el.setGradient(css) · el.setKnob(cor) */
+  track({ value = 0, gradient = '', label = '', onInput = null, onChange = null } = {}) {
+    const knob = h('span.trk-k');
+    const t = h('div.trk', { role: 'slider', tabindex: 0, 'aria-label': label || null, 'aria-valuemin': 0, 'aria-valuemax': 100 }, h('span.trk-bg'), knob);
+    let v = clamp(value, 0, 1);
+    const paint = () => { knob.style.left = (v * 100) + '%'; t.setAttribute('aria-valuenow', Math.round(v * 100)); };
+    const from = (e) => { const r = t.getBoundingClientRect(); v = clamp((e.clientX - r.left) / r.width, 0, 1); paint(); onInput && onInput(v); };
+    t.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      t.setPointerCapture(e.pointerId); t.classList.add('drag'); from(e);
+      const mv = (ev) => from(ev);
+      const up = () => { t.classList.remove('drag'); t.removeEventListener('pointermove', mv); t.removeEventListener('pointerup', up); onChange && onChange(v); };
+      t.addEventListener('pointermove', mv); t.addEventListener('pointerup', up);
+    });
+    t.addEventListener('keydown', (e) => {
+      const st = e.shiftKey ? 0.1 : 0.01;
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') v = clamp(v - st, 0, 1);
+      else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') v = clamp(v + st, 0, 1);
+      else return;
+      e.preventDefault(); paint(); onInput && onInput(v); onChange && onChange(v);
+    });
+    t.set = (nv) => { v = clamp(nv, 0, 1); paint(); };
+    t.setGradient = (g) => t.style.setProperty('--trk', g);
+    t.setKnob = (c) => knob.style.setProperty('--kc', c);
+    if (gradient) t.setGradient(gradient);
+    paint();
+    return t;
+  },
+  swatch(color, { on = false, label = '', onClick = null } = {}) {
+    const b = h('button.sw-k' + (on ? '.on' : ''), { type: 'button', 'aria-label': label || color, title: label || null, style: `--c:${color}` });
+    if (onClick) b.addEventListener('click', (e) => { Sound.play('tick'); onClick(e); });
+    return b;
+  },
   kbd: (combo) => h('span.kbds', null, String(combo).split('+').map((k) => h('kbd', null, k))),
   badge: (text, tone = '') => h('span.badge-k' + (tone ? '.' + tone : ''), null, text),
 };
@@ -217,8 +257,8 @@ addEventListener('mousedown', (e) => {
   const d = UI._dd; if (!d) return;
   if (d.list.contains(e.target) || d.trig.contains(e.target)) return;
   UI.closeDropdown(true);
-  // clicar fora fecha só a lista, não o painel por trás
-  if (e.target.id === 'scrim') { e.preventDefault(); e.stopImmediatePropagation(); }
+  // clicar fora fecha só a lista, não o painel/modal por trás
+  if (e.target.id === 'scrim' || e.target.classList?.contains('ai-modal-bg')) { e.preventDefault(); e.stopImmediatePropagation(); }
 }, true);
 addEventListener('wheel', (e) => { if (UI._dd && !UI._dd.list.contains(e.target)) UI.closeDropdown(true); }, { capture: true, passive: true });
 addEventListener('resize', () => UI.closeDropdown(true));

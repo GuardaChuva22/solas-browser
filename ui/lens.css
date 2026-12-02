@@ -1,0 +1,21 @@
+/* ═══════════════════════════ Solas — lente do conta-gotas ═══════════════════════════
+ * Janela pequena que segue o cursor sobre a tela viva (nada congelado).
+ * A janela tem o tamanho do card; o resto é transparente.
+ */
+
+html, body { background: transparent; width: max-content; height: max-content; overflow: hidden; margin: 0; }
+
+#lens {
+  --pc: #000;
+  width: 168px; overflow: hidden; border-radius: 14px;
+  background: rgba(20, 20, 20, .94);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12), inset 0 0 0 2px color-mix(in srgb, var(--pc) 35%, transparent);
+  transition: box-shadow .2s var(--ease);
+}
+#lens canvas { display: block; width: 156px; height: 156px; margin: 6px; border-radius: 9px; image-rendering: pixelated; box-shadow: 0 0 0 1px rgba(255, 255, 255, .08); }
+.ln-row { display: flex; align-items: center; gap: 9px; padding: 2px 10px 6px; }
+.ln-sw { width: 30px; height: 30px; border-radius: 8px; flex: none; background: var(--pc); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .22), 0 0 14px -3px var(--pc); }
+.ln-txt { display: flex; flex-direction: column; min-width: 0; }
+.ln-hex { font: 650 13px/1.2 "Cascadia Mono", Consolas, monospace; color: #fff; letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 112px; }
+.ln-name { font-size: 11.5px; color: #a8a8a8; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 112px; }
+.ln-hint { padding: 0 10px 9px; font-size: 10.5px; color: #8a8a8a; white-space: nowrap; }
