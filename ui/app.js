@@ -53,7 +53,7 @@ const DEFAULT_SETTINGS = {
   orientation: 'top', vcollapsed: false, railHidden: false, theme: 'auto', glass: true, material: BOOT.material || 'acrylic',
   sounds: true, volume: 0.55, search: 'google', shield: true, exceptions: [], ultraLight: false,
   reduceMotion: false, focus: false, asciiBg: true, suspendBg: true, autoEco: true,
-  bgRun: true, trayHinted: false, capPrtSc: true, capSave: true, colorKey: true, dlWatch: true, dlFx: true, dlQ: 1080, pwOffer: true, pwFill: true, pwAuto: true,
+  bgRun: true, trayHinted: false, capPrtSc: true, capSave: true, colorKey: true, dlWatch: true, dlFx: true, dlQ: 1080, autoUpdate: true, pwOffer: true, pwFill: true, pwAuto: true,
   dcDocked: false, dcWidth: 820, dcTheme: 'glass', dcCompact: false, dcAutoConnect: true, dcSounds: true, dcToasts: true,
   dcFontSize: 14, dcMsgGap: 12, dcShowDecos: true, dcShowClan: true, dcAutoGif: true, dcShowEmbeds: true, dcShowReactions: true, dcDevMode: true,
   dcInputDev: '', dcOutputDev: '', dcInputVol: 1, dcOutputVol: 1, dcVadThresh: 0.015, dcPttMode: false, dcPttKey: 'v',
@@ -1415,6 +1415,8 @@ function settingsPanel() {
       UI.row('Modo ultraleve', 'Menos processos e rasterização econômica. Vale após reiniciar.', UI.toggle(settings.ultraLight, (v) => { settings.ultraLight = v; save('settings', 0); toast('Reinicie o Solas para aplicar'); })),
       UI.row('Medidor de memória', null, h('button.btn', { onclick: () => perfPanel() }, 'Abrir'))),
     h('div.sec', null, h('h3', null, 'Sobre'),
+      UI.row('Atualizar automaticamente', 'Baixa as versões novas em segundo plano e aplica ao reiniciar · nunca interrompe o que você faz', UI.toggle(settings.autoUpdate !== false, (v) => { settings.autoUpdate = v; save('settings'); syncSys(); })),
+      UI.row('Atualizações', 'Verifica agora se há uma versão nova no GitHub', UI.button('Checar agora', { icon: I.download, onClick: () => { send({ t: 'updateCheck' }); toast('Procurando atualizações…'); } })),
       UI.row('Boas-vindas', 'Refaça a apresentação e a importação inicial', UI.button('Rever', { onClick: () => Onboarding.open() })),
       h('div', { style: 'color:var(--text2);font-size:12px;line-height:1.6' }, `Solas ${BOOT.version || ''} · motor WebView2 (Chromium do sistema) · bloqueio adblock-rust.`, h('br'), 'Dados em %LOCALAPPDATA%\\Solas.')),
   ]);
@@ -1433,7 +1435,7 @@ function addressPanel() {
 const sysStatus = { prt: null, alt: true, autostart: !!BOOT.autostart, dir: '' };
 function syncSys() {
   send({ t: 'sys', bgRun: settings.bgRun, capPrtSc: settings.capPrtSc, capSave: settings.capSave, colorKey: settings.colorKey,
-    dlWatch: settings.dlWatch, dlFx: settings.dlFx, dlQ: settings.dlQ,
+    dlWatch: settings.dlWatch, dlFx: settings.dlFx, dlQ: settings.dlQ, autoUpdate: settings.autoUpdate !== false,
     sounds: settings.sounds, volume: settings.volume, dark: !body.classList.contains('light') });
 }
 // A tecla pode estar reservada pela Ferramenta de Captura do Windows: avisa e leva até a opção.

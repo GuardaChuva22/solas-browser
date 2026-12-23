@@ -29,6 +29,7 @@ mod downloads;
 mod extensions;
 mod importer;
 mod cookies;
+mod updater;
 mod addresses;
 mod eyedrop;
 mod media;
@@ -139,6 +140,8 @@ enum Ev {
     Pw(Value),
     /// cookies (contas logadas) trazidos de outro navegador, para injetar na sessão do WebView2
     ImportCookies(Vec<cookies::Cookie>),
+    /// atualização baixada e verificada (pasta de preparo, versão): guarda e avisa na tela
+    UpdateReady(PathBuf, String),
     /// eventos de downloads do navegador (WebView2 DownloadOperation)
     BrowserDl(Value),
     /// polling periódico dos downloads ativos (400 ms enquanto houver download em andamento)
@@ -376,6 +379,10 @@ struct App {
     dl_q: u64,
     dl_skip_setup: bool,
     dl_recent: Vec<(String, Instant)>,
+    /// atualização já baixada e verificada, esperando a troca ao sair (ou "Reiniciar agora")
+    pending_update: RefCell<Option<PathBuf>>,
+    /// checar e baixar atualizações do Solas automaticamente (Configurações)
+    auto_update: bool,
     // ── downloads do navegador (WebView2) ──
     bdl: Rc<RefCell<downloads::DownloadRegistry>>,
     /// abas fechadas pelo usuário ou por window.close() enquanto ainda há download ativo nelas
@@ -2616,6 +2623,59 @@ impl App {
         });
     }
 
+    /// Checa (e, se houver, baixa) atualização do Solas em segundo plano. `manual` dá retorno na
+    /// tela mesmo quando já está em dia. Roda no boot e no botão das Configurações.
+    fn update_start(&self, manual: bool) {
+        updater::clean_old();
+        if incognito() {
+            return;
+        }
+        // Já preparada numa sessão anterior: só reavisa.
+        if let Some(stage) = self.pending_update.borrow().clone() {
+            let ver = updater::staged_version(&stage);
+            let _ = self.proxy.send_event(Ev::UpdateReady(stage, ver));
+            return;
+        }
+        if !manual && !self.auto_update {
+            return;
+        }
+        let p = self.proxy.clone();
+        std::thread::spawn(move || match updater::check() {
+            Ok(Some(u)) => match updater::download_and_stage(&u) {
+                Ok(stage) => {
+                    let _ = p.send_event(Ev::UpdateReady(stage, u.version));
+                }
+                Err(e) if manual => {
+                    let _ = p.send_event(Ev::Toast(json!({"title":"Falha ao baixar a atualização","sub":e,"icon":"error","sound":"error"}).to_string()));
+                }
+                Err(_) => {}
+            },
+            Ok(None) if manual => {
+                let _ = p.send_event(Ev::Toast(json!({"app":"solas","appLabel":"Atualização","title":"Solas já está atualizado","sub":format!("Versão {}", env!("CARGO_PKG_VERSION")),"icon":"check","sound":"pop"}).to_string()));
+            }
+            Err(e) if manual => {
+                let _ = p.send_event(Ev::Toast(json!({"title":"Não deu para checar atualizações","sub":e,"icon":"error","sound":"error"}).to_string()));
+            }
+            _ => {}
+        });
+    }
+
+    /// Troca os arquivos pela atualização já baixada. Com `relaunch`, agenda a abertura da versão
+    /// nova e pede para sair; sem, a troca acontece em silêncio e a próxima abertura já é a nova.
+    fn apply_update(&mut self, relaunch: bool) {
+        let Some(stage) = self.pending_update.borrow_mut().take() else { return };
+        match updater::apply(&stage, relaunch) {
+            Ok(()) if relaunch => self.request_quit(),
+            Ok(()) => {}
+            Err(e) => {
+                *self.pending_update.borrow_mut() = Some(stage);
+                let _ = self.proxy.send_event(Ev::Toast(
+                    json!({"title":"Não deu para atualizar agora","sub":e,"icon":"error","sound":"error"}).to_string(),
+                ));
+            }
+        }
+    }
+
     /// PrtSc vem do gancho de teclado (ver system::prtsc_hook): aqui só liga/desliga.
     fn sync_hotkeys(&mut self) {
         system::prtsc_enable(self.cap_prt && self.hk_prt == Some(true));
@@ -3017,6 +3077,7 @@ impl App {
                         let _ = self.proxy.send_event(Ev::Picker((!a.is_empty()).then_some(a)));
                     }
                     "quit" => self.request_quit(),
+                    "updateRestart" => self.apply_update(true),
                     "dlclip" => self.dl_clip(),
                     "open" => system::open_path(&s("arg")),
                     "reveal" => system::reveal(&s("arg")),
@@ -4229,6 +4290,7 @@ impl App {
                     let _ = p.send_event(Ev::Pw(importer::extensions(&key)));
                 });
             }
+            "updateCheck" => self.update_start(true),
             "addrList" | "addrDelete" => {
                 if let Ok(mut b) = self.addrs.lock() {
                     if t == "addrDelete" {
@@ -4274,6 +4336,10 @@ impl App {
                     self.shutdown_clients();
                     self.comp.set_active_tab(None);
                     self.tabs.clear();
+                    // Atualização já baixada: troca em silêncio agora; a próxima abertura é a nova.
+                    if self.pending_update.borrow().is_some() {
+                        self.apply_update(false);
+                    }
                     *cf = ControlFlow::Exit;
                 }
                 r if r.starts_with("resize:") => {
@@ -4321,6 +4387,7 @@ impl App {
                 let ck = v["colorKey"].as_bool().unwrap_or(true);
                 self.dl_on = v["dlWatch"].as_bool().unwrap_or(true);
                 self.dl_fx = v["dlFx"].as_bool().unwrap_or(true);
+                self.auto_update = v["autoUpdate"].as_bool() != Some(false);
                 if let Some(q) = v["dlQ"].as_u64() {
                     self.dl_q = q;
                 }
@@ -5251,6 +5318,8 @@ fn main() {
         dl: HashMap::new(),
         dl_seq: 0,
         dl_on: settings["dlWatch"].as_bool().unwrap_or(true),
+        pending_update: RefCell::new(if inc { None } else { updater::staged() }),
+        auto_update: settings["autoUpdate"].as_bool() != Some(false),
         dl_fx: settings["dlFx"].as_bool().unwrap_or(true),
         dl_q: settings["dlQ"].as_u64().unwrap_or(1080),
         dl_skip_setup: false,
@@ -5313,6 +5382,7 @@ fn main() {
             Event::NewEvents(StartCause::Init) => {
                 app.relayout();
                 app.ext_start();
+                app.update_start(false);
             }
             Event::WindowEvent { window_id, event, .. } if window_id != app.window.id() => {
                 // janelas auxiliares
@@ -5506,6 +5576,21 @@ fn main() {
                 Ev::Pw(v) => app.emit(v),
                 Ev::ImportCookies(list) => {
                     app.web.add_cookies(&list);
+                }
+                Ev::UpdateReady(stage, ver) => {
+                    *app.pending_update.borrow_mut() = Some(stage);
+                    let _ = app.proxy.send_event(Ev::Toast(
+                        json!({
+                            "app": "solas", "appLabel": "Atualização",
+                            "title": format!("Solas {ver} pronto"),
+                            "sub": "Será aplicado quando você fechar o Solas. Quer já?",
+                            "icon": "download",
+                            "sound": "star",
+                            "ms": 12000,
+                            "actions": [{ "label": "Reiniciar agora", "cmd": "updateRestart", "primary": true }],
+                        })
+                        .to_string(),
+                    ));
                 }
                 Ev::BrowserDl(v) => app.emit(v),
                 Ev::BrowserDlPoll => app.poll_downloads(),

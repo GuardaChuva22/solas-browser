@@ -191,6 +191,8 @@ Acompanhe o consumo real por processo em **Menu ⋯ → Desempenho e memória**.
 
 Feito e testado no **Windows 11 (x64)**; o Windows 10 também funciona. Requer o [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), que já vem instalado no Windows 11.
 
+> **Atualização automática:** a partir da versão 0.4.0 o Solas verifica novas releases no GitHub em segundo plano, baixa o pacote (conferindo o SHA-256) e **aplica ao fechar** — na próxima abertura já roda a versão nova, sem reinstalar. Um aviso discreto oferece **Reiniciar agora** para quem não quiser esperar. Dá para desligar em **Configurações → Sobre → Atualizar automaticamente**, ou checar na hora em **Checar agora**.
+
 > O executável ainda não é assinado digitalmente, então o Windows SmartScreen pode avisar na primeira vez: clique em **Mais informações → Executar assim mesmo**.
 
 ---
@@ -264,6 +266,7 @@ src/
   cookies.rs    migra contas logadas (cookies) rodando o próprio navegador de origem via CDP, sem burlar chave
   extensions.rs extensões do Chrome/Chromium no WebView2 (loja, link, pasta, importação; permissões e atualização)
   default_browser.rs  registrar e definir o Solas como navegador padrão do Windows
+  updater.rs    auto-atualização pelas releases do GitHub (baixa, confere SHA-256 e troca ao sair)
   webfetch.rs   proxy local via WebView2 oculta para conectores atrás de desafio anti-robô e Google Flow
   ai/           Área de IA: contas/quotas, equipes/memória, agendamentos, mídia/anexos, MCP Hub (--mcp-hub)
   discord/      cliente Discord nativo: Gateway zlib-stream, REST, cofre DPAPI e voz DAVE E2EE (Opus + WASAPI)
