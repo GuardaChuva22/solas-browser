@@ -237,7 +237,8 @@ pub fn start_engine(comp: &CompHost, dir: &Path, args: &str) -> WinResult<(ICore
             Err(e) if e.code() != BUSY || tries >= 40 => return Err(e),
             Err(_) => tries += 1,
         }
-        if tries % 8 == 0 {
+        // Matar cedo demais corta a gravação do perfil (logins, WhatsApp): só depois de 6 s.
+        if tries >= 24 && tries % 8 == 0 {
             for pid in crate::system::holders(&dir.join("EBWebView/lockfile")) {
                 if pid != std::process::id() { crate::system::kill_tree(pid); }
             }

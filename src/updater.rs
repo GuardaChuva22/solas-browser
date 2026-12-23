@@ -49,7 +49,7 @@ fn parse_ver(s: &str) -> (u32, u32, u32) {
 }
 
 /// A release nova é mais recente que a versão em execução?
-fn is_newer(latest: &str, current: &str) -> bool {
+pub fn is_newer(latest: &str, current: &str) -> bool {
     parse_ver(latest) > parse_ver(current)
 }
 

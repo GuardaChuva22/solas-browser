@@ -1,6 +1,6 @@
 [package]
 name = "solas"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2021"
 description = "Navegador e espaço de trabalho leve para Windows com moldura de vidro GPU, Área de IA Agêntica, Discord, WhatsApp, captura de tela e bloqueio de anúncios"
 repository = "https://github.com/GuardaChuva22/solas-browser"
@@ -48,7 +48,9 @@ windows = { version = "0.62", features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_JobObjects",
+    "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
@@ -94,7 +96,8 @@ debug = false
 opt-level = 3
 lto = true
 codegen-units = 1
-panic = "abort"
+# "unwind": um erro numa thread de fundo não pode fechar o navegador inteiro (ver install::watch_crashes).
+panic = "unwind"
 strip = true
 
 [build-dependencies]

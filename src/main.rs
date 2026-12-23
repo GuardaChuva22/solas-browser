@@ -30,6 +30,7 @@ mod extensions;
 mod importer;
 mod cookies;
 mod updater;
+mod install;
 mod addresses;
 mod eyedrop;
 mod media;
@@ -93,6 +94,8 @@ enum Ev {
     ExtIpc(String),
     /// uma extensão abriu uma página fora do Solas (alvo do DevTools, endereço)
     ExtPage(String, String),
+    /// o motor destruiu a página (ex.: `chrome.windows.remove`): fecha a aba dela, se ainda existir
+    TargetGone(String),
     /// endereço, aba de origem, em segundo plano
     OpenUrl(String, Option<String>, bool),
     Tick,
@@ -245,6 +248,8 @@ const SAVE_KEYS: &[&str] = &["session", "history", "bookmarks", "settings", "dow
 // ───────────────────────────── estado ─────────────────────────────
 
 struct TabShared {
+    /// alvo desta WebView no motor (ver `ext_watch_pages`)
+    target: RefCell<String>,
     access: browser::Access,
     main_url: RefCell<String>,
     blocked: Cell<u32>,
@@ -898,6 +903,7 @@ unsafe fn setup_ui_webview(
     wv.add_ProcessFailed(
         &ProcessFailedEventHandler::create(Box::new(move |_, args| {
             if let Some(a) = args {
+                log_process_failure(&a);
                 let mut k = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
                 a.ProcessFailedKind(&mut k)?;
                 let kind = match k {
@@ -1376,12 +1382,17 @@ impl App {
         let wv = self.comp.create_webview(&self.env, self.tab_background(), false, visible)?;
         let (tab, _send) = self.prepare_webview(wv, id, url, visible, None)?;
         let core = tab.wv.webview();
+        let ext_page = url.filter(|u| u.starts_with("chrome-extension://"));
         unsafe {
             add_volume_js(&core);
             if let Some(v) = self.vols.get(id) {
                 set_tab_volume(&core, &tab.sh, *v, true);
             }
             if !incognito() {
+                let _ = core.AddScriptToExecuteOnDocumentCreated(
+                    &HSTRING::from(extensions::WINDOW_JS),
+                    &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
+                );
                 let _ = core.AddScriptToExecuteOnDocumentCreated(
                     &HSTRING::from(extensions::STORE_JS),
                     &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
@@ -1391,9 +1402,16 @@ impl App {
                     &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
                 );
             }
+            // Página de extensão carrega do disco e passaria na frente dos scripts: só navega com eles prontos.
+            let late = ext_page.map(|u| (core.clone(), HSTRING::from(u)));
             let _ = core.AddScriptToExecuteOnDocumentCreated(
                 &HSTRING::from(passwords::TAB_JS),
-                &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
+                &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, _| {
+                    if let Some((core, u)) = late {
+                        let _ = core.Navigate(&u);
+                    }
+                    Ok(())
+                })),
             );
         }
         if let Some(u) = url {
@@ -1401,7 +1419,9 @@ impl App {
                 geo::sync_webview(&core, &tab.sh.geo_applied, &self.geo.borrow(), u, true);
             }
             self.apply_site_zoom(id, &tab, u);
-            tab.wv.load_url(u);
+            if ext_page.is_none() {
+                tab.wv.load_url(u);
+            }
         }
         if !visible {
             tab.wv.set_memory_low(true);
@@ -1466,6 +1486,7 @@ impl App {
         let p = self.proxy.clone();
         let tid = id.to_string();
         let sh = Rc::new(TabShared {
+            target: RefCell::default(),
             access: browser::Access::default(),
             main_url: RefCell::new(url.unwrap_or("").to_string()),
             blocked: Cell::new(0),
@@ -1486,7 +1507,7 @@ impl App {
         wv.set_bounds(l, t, w, h);
 
         // Registrado antes da primeira navegação (ver `ext_watch_pages`).
-        let own = self.own_targets.clone();
+        let (own, shared) = (self.own_targets.clone(), sh.clone());
         unsafe {
             let _ = wv.webview().CallDevToolsProtocolMethod(
                 windows::core::w!("Target.getTargetInfo"),
@@ -1495,6 +1516,7 @@ impl App {
                     let v: Value = serde_json::from_str(&out.to_string()).unwrap_or_default();
                     if let Some(id) = v["targetInfo"]["targetId"].as_str() {
                         own.borrow_mut().insert(id.to_string());
+                        *shared.target.borrow_mut() = id.to_string();
                     }
                     Ok(())
                 })),
@@ -1522,6 +1544,10 @@ impl App {
             // O script precisa estar registrado antes de vincular a nova WebView.
             unsafe {
                 add_volume_js(&core);
+                let _ = core.AddScriptToExecuteOnDocumentCreated(
+                    &HSTRING::from(extensions::WINDOW_JS),
+                    &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
+                );
                 let _ = core.AddScriptToExecuteOnDocumentCreated(
                     &HSTRING::from(passwords::TAB_JS),
                     &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |err, _| {
@@ -2248,6 +2274,22 @@ impl App {
                                 Ok(())
                             })),
                         )
+                    })),
+                    &mut tok,
+                );
+            }
+        }
+        unsafe {
+            let (proxy, mut tok) = (self.proxy.clone(), 0i64);
+            if let Ok(rx) = ui.GetDevToolsProtocolEventReceiver(windows::core::w!("Target.targetDestroyed")) {
+                let _ = rx.add_DevToolsProtocolEventReceived(
+                    &DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
+                        let Some(args) = args else { return Ok(()) };
+                        let v: Value = serde_json::from_str(&pw(|p| args.ParameterObjectAsJson(p))).unwrap_or_default();
+                        if let Some(id) = v["targetId"].as_str() {
+                            let _ = proxy.send_event(Ev::TargetGone(id.to_string()));
+                        }
+                        Ok(())
                     })),
                     &mut tok,
                 );
@@ -5263,6 +5305,20 @@ fn serve(store: &capture::Store, path: &str) -> Response<Cow<'static, [u8]>> {
     }
 }
 
+/// Motivo e código de saída de um processo do motor, para o `crash.log`.
+fn log_process_failure(a: &ICoreWebView2ProcessFailedEventArgs) {
+    if incognito() { return; }
+    let (mut kind, mut why, mut code) = (COREWEBVIEW2_PROCESS_FAILED_KIND::default(), COREWEBVIEW2_PROCESS_FAILED_REASON::default(), 0i32);
+    unsafe {
+        let _ = a.ProcessFailedKind(&mut kind);
+        if let Ok(a2) = a.cast::<ICoreWebView2ProcessFailedEventArgs2>() {
+            let _ = a2.Reason(&mut why);
+            let _ = a2.ExitCode(&mut code);
+        }
+    }
+    install::log(&Dirs::new().data, &format!("processo do motor falhou: tipo {} motivo {} código {code:#x}", kind.0, why.0));
+}
+
 // ───────────────────────────── main ─────────────────────────────
 
 fn main() {
@@ -5319,14 +5375,29 @@ fn main() {
     INCOGNITO.store(inc, std::sync::atomic::Ordering::Relaxed);
     // Uma só cópia: a segunda só pede para a primeira aparecer e sai (a anônima é sempre um processo à parte).
     // SOLAS_TEST (só em desenvolvimento): cópia de teste com outro LOCALAPPDATA, ao lado da normal.
+    // Aberto de Downloads ou de dentro do .zip: passa a morar numa pasta fixa.
+    if std::env::args().len() == 1 && (!cfg!(debug_assertions) || std::env::var_os("SOLAS_SHORTCUT_DIR").is_some()) {
+        let d = Dirs::new();
+        if d.data.parent().is_some_and(|b| install::settle(b, &d.data)) { return; }
+    }
     let show_ev = if inc || (cfg!(debug_assertions) && std::env::var_os("SOLAS_TEST").is_some()) {
         None
     } else {
-        let Some(ev) = system::single_instance() else { return };
+        install::wait_previous();
+        let ev = system::single_instance().or_else(|| {
+            // A outra cópia confirma que apareceu; calada, travou e seguraria a trava para sempre.
+            (!system::shown_ack() && install::offer_kill(&Dirs::new().data)).then(system::single_instance).flatten()
+        });
+        let Some(ev) = ev else { return };
         Some(ev)
     };
     let start_in_tray = !inc && std::env::args().nth(1).as_deref() == Some("--tray");
     let dirs = Rc::new(Dirs::new());
+    if !inc {
+        install::watch_crashes(&dirs.data);
+        install::save_pid(&dirs.data);
+        install::shortcuts(&dirs.data);
+    }
     let settings = dirs.read("settings");
     // Perfil descartável da janela anônima (apagado ao sair).
     let inc_dir = inc.then(|| {
@@ -5385,6 +5456,9 @@ fn main() {
          --disable-component-update --disable-domain-reliability --no-pings \
          --gpu-program-cache-size-kb=16384",
     );
+    if install::safe_graphics(&dirs.data) {
+        args = args.replacen("--use-angle=d3d11", "--use-angle=warp", 1);
+    }
     if !smart {
         args = args.replacen("msWebOOUI,", "msWebOOUI,msSmartScreenProtection,", 1);
     }
@@ -5833,6 +5907,7 @@ fn main() {
                 Ev::Tick => app.housekeep(),
                 Ev::ShowMain => {
                     app.show_main();
+                    system::ack_shown();
                     app.open_external_links();
                 }
                 Ev::WebFetch(r) => app.web_fetch(r),
@@ -5936,8 +6011,26 @@ fn main() {
                 Ev::BrowserDlPoll => app.poll_downloads(),
                 Ev::BrowserDlState(id) => app.on_download_state(&id),
                 Ev::UiProcessFailed(kind) => match kind {
+                    // O motor inteiro caiu: sem ele a janela é transparente e nada mais responde. Reabre.
+                    "browser" => {
+                        let data = app.dirs.data.clone();
+                        app.window.set_visible(false);
+                        app.tray = None;
+                        if incognito() {
+                            system::fatal("O motor de páginas (Microsoft Edge WebView2) parou e a janela anônima foi fechada.");
+                        } else {
+                            install::engine_failed(&data);
+                            if !install::relaunch(&data, app.in_tray) {
+                                system::fatal("O motor de páginas (Microsoft Edge WebView2) está caindo repetidamente.\n\nReinicie o PC e atualize ou repare o Microsoft Edge WebView2 Runtime. Se um antivírus estiver bloqueando o Solas, libere-o.\n\nDetalhes em %LOCALAPPDATA%\\Solas\\data\\crash.log");
+                            }
+                        }
+                        std::process::exit(1);
+                    }
                     "frame" => app.emit(json!({"t": "uiFrameCrashed"})),
-                    "gpu" => app.emit(json!({"t": "gpuRestarted"})),
+                    "gpu" => {
+                        if !incognito() { install::gpu_failed(&app.dirs.data); }
+                        app.emit(json!({"t": "gpuRestarted"}));
+                    }
                     "render" => {
                         let now = Instant::now();
                         app.ui_crashes.retain(|t| now.duration_since(*t) < Duration::from_secs(20));
@@ -6010,6 +6103,13 @@ fn main() {
                 }
                 Ev::ExtPopup(id, x, y) => app.ext_popup(target, id, x, y),
                 Ev::ExtIpc(m) => app.ext_ipc(&m),
+                Ev::TargetGone(target) => {
+                    app.own_targets.borrow_mut().remove(&target);
+                    // Aba fechada ou recriada pelo Solas já não está aqui com este alvo.
+                    if let Some(id) = app.tabs.iter().find(|(_, t)| *t.sh.target.borrow() == target).map(|(id, _)| id.clone()) {
+                        let _ = app.proxy.send_event(Ev::Tab(id, TabEv::CloseReq));
+                    }
+                }
                 Ev::ExtPage(target, url) => {
                     // Aba nossa vista solta por um instante (acontece nas da IA ao navegar): fechar e
                     // reabrir aqui jogaria a aba da IA no espaço do usuário.

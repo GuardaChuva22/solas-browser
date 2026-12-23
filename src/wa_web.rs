@@ -356,6 +356,8 @@ impl App {
                 if accel_wants_ui(&k) { self.ui.focus(); }
                 self.emit(json!({ "t": "accel", "k": k }));
             }
+            // O motor inteiro caiu: quem reabre o Solas é a interface (`UiProcessFailed`).
+            TabEv::Crashed(k) if k == "browser" => {}
             TabEv::Crashed(_) => {
                 self.wa_drop();
                 self.wa.crashes.retain(|t| t.elapsed() < Duration::from_secs(120));

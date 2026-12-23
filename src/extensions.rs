@@ -347,7 +347,9 @@ fn unzip(zip: &Path, out: &Path) -> Result<(), String> {
 
 /// Página que repete o clique no botão da barra (só para extensões sem popup).
 pub const CLICK_PAGE: &str = "solas-click.html";
-pub const SHIM: &str = include_str!("ext_shim.js");
+pub const SHIM: &str = concat!(include_str!("ext_window.js"), include_str!("ext_shim.js"));
+/// Só a parte da janela, para as páginas de extensão abertas em aba.
+pub const WINDOW_JS: &str = include_str!("ext_window.js");
 
 /// Põe o ajuste do WebView2 antes do código de fundo da extensão (ver `ext_shim.js`).
 fn adapt(dir: &Path, m: &mut Value) -> std::io::Result<()> {

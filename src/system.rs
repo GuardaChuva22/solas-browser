@@ -10,15 +10,49 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const MUTEX: &str = "Local\\Solas.Instance.v1";
 const SHOW_EVENT: &str = "Local\\Solas.Show.v1";
+const ACK_EVENT: &str = "Local\\Solas.Shown.v1";
+
+/// Em desenvolvimento, SOLAS_INSTANCE separa a cópia de teste da que está em uso.
+fn shared(name: &str) -> HSTRING {
+    #[cfg(debug_assertions)]
+    if let Ok(x) = std::env::var("SOLAS_INSTANCE") {
+        return format!("{name}.{x}").into();
+    }
+    name.into()
+}
+
+/// A cópia aberta confirmou que apareceu? (folga para ela ainda estar iniciando)
+pub fn shown_ack() -> bool {
+    unsafe {
+        let Ok(ev) = CreateEventW(None, false, false, &shared(ACK_EVENT)) else { return true };
+        // Pede de novo: a confirmação pode ter saído antes de este evento existir.
+        if let Ok(show) = OpenEventW(EVENT_MODIFY_STATE, false, &shared(SHOW_EVENT)) {
+            let _ = SetEvent(show);
+            let _ = CloseHandle(show);
+        }
+        let ok = WaitForSingleObject(ev, 15_000).0 == 0;
+        let _ = CloseHandle(ev);
+        ok
+    }
+}
+
+pub fn ack_shown() {
+    unsafe {
+        if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, &shared(ACK_EVENT)) {
+            let _ = SetEvent(ev);
+            let _ = CloseHandle(ev);
+        }
+    }
+}
 
 /// Garante uma só cópia do Solas. Se já houver uma, pede para ela aparecer e
 /// devolve `None` (esta deve sair). Se for a primeira, devolve o evento que as
 /// próximas vão sinalizar.
 pub fn single_instance() -> Option<isize> {
     unsafe {
-        let m = CreateMutexW(None, true, &HSTRING::from(MUTEX)).ok()?;
+        let m = CreateMutexW(None, true, &shared(MUTEX)).ok()?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(SHOW_EVENT)) {
+            if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, &shared(SHOW_EVENT)) {
                 let _ = SetEvent(ev);
                 let _ = CloseHandle(ev);
             }
@@ -26,7 +60,7 @@ pub fn single_instance() -> Option<isize> {
             return None;
         }
         let _ = m; // o handle fica aberto (não fechamos): segura o mutex até o processo acabar
-        let ev = CreateEventW(None, false, false, &HSTRING::from(SHOW_EVENT)).ok()?;
+        let ev = CreateEventW(None, false, false, &shared(SHOW_EVENT)).ok()?;
         Some(ev.0 as isize)
     }
 }
