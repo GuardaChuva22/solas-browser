@@ -22,6 +22,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod agents;
 mod autonomy;
+mod brain;
+mod docs;
+pub(crate) use docs::save_capture;
+mod guard;
+mod missions;
 mod oneshot;
 mod radar;
 mod context;
@@ -33,8 +38,10 @@ mod turns;
 mod titles;
 mod rotation;
 mod codex_live;
+mod date_photo;
 pub mod scheduler;
 pub mod server;
+mod sidebar;
 pub mod skills;
 mod lmstudio;
 pub mod stt;
@@ -382,6 +389,9 @@ pub struct AiConversation {
     pub cli_session_id: String,
     #[serde(default)]
     pub cli_session_account_id: String,
+    /// Pasta em que a sessão da CLI nasceu (vazio = a atual).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cli_session_cwd: String,
     #[serde(default)]
     pub cli_tab_contract: u8,
     /// Ocupação real da janela de contexto na última chamada ao modelo (não o total faturado do turno).
@@ -2322,6 +2332,10 @@ impl AiClient {
         };
         autonomy::register(&client);
         radar::start(client.clone());
+        guard::start(client.clone());
+        docs::start(client.clone());
+        missions::start(client.clone());
+        brain::start(client.clone());
         client
     }
 
@@ -2352,7 +2366,7 @@ impl AiClient {
             Self::emit_ev_cb(
                 &emit,
                 "nativeDrop",
-                json!({ "x": x, "y": y, "count": paths.len(), "name": name, "batch": batch }),
+                json!({ "x": x, "y": y, "count": paths.len(), "paths": paths, "name": name, "batch": batch }),
             );
             let emit_bg = emit.clone();
             let base_dir_bg = base_dir.clone();
@@ -2589,13 +2603,13 @@ impl AiClient {
     }
 
     fn agents_payload_locked(base_dir: &Path, st: &InnerState) -> Value {
-        let team_mem_count = agents::load_team_memory(base_dir).len();
+        let team_mem_count = brain::memories(base_dir, brain::TEAM).len();
         let list: Vec<Value> = st
             .agents
             .iter()
             .map(|a| {
                 let mut v = serde_json::to_value(a).unwrap_or_else(|_| json!({}));
-                let mem_count = agents::load_memory(base_dir, &a.id).len();
+                let mem_count = brain::memories(base_dir, &a.id).len();
                 let unread_notes = agents::load_inbox(base_dir, &a.id)
                     .iter()
                     .filter(|n| !n.read)
@@ -2612,6 +2626,7 @@ impl AiClient {
                     obj.insert("dmMessageCount".into(), json!(dm_msg_count));
                     obj.insert("running".into(), json!(running));
                     obj.insert("workspaceDir".into(), json!(agents::ensure_agent_workspace(base_dir, &a.id)));
+                    obj.insert("workDir".into(), json!(agents::work_dir(base_dir, a, &st.projects)));
                 }
                 v
             })
@@ -3000,6 +3015,16 @@ impl AiClient {
                                 changed_convs = true;
                             }
                         }
+                        // Agentes que estavam dentro dele voltam a ser universais
+                        let inside: Vec<String> = st.agents.iter().filter(|a| a.home_project_id == id).map(|a| a.id.clone()).collect();
+                        for a in &inside {
+                            changed_convs |= Self::set_home_locked(&self.base_dir, &mut st, a, "");
+                        }
+                        if !inside.is_empty() {
+                            agents::save_agents(&self.base_dir, &st.agents);
+                            Self::emit_agents_cb(&self.emit, &self.base_dir, &st);
+                        }
+                        sidebar::forget_project(&self.base_dir, &id);
                         if changed_convs {
                             let list = Self::summaries_locked(&st);
                             self.emit_ev("conversations", json!({ "conversations": list }));
@@ -3042,6 +3067,7 @@ impl AiClient {
                                 .and_then(|p| p.folders.first().cloned())
                         }
                     });
+                    let mut moved_threads: Option<(String, String, String)> = None;
                     if let Some(c) = st.conversations.get_mut(id) {
                         if let Some(t) = v["title"].as_str() {
                             if !t.trim().is_empty() {
@@ -3052,14 +3078,17 @@ impl AiClient {
                         if let Some(pid) = v["projectId"].as_str() {
                             c.project_id = pid.to_string();
                             if let Some(pcwd) = target_proj_cwd {
-                                c.cwd = pcwd;
+                                moved_threads = Some((pid.to_string(), c.cwd.clone(), pcwd.clone()));
+                                context::set_cwd(c, &pcwd);
+                            } else {
+                                moved_threads = Some((pid.to_string(), String::new(), String::new()));
                             }
                         }
                         if let Some(p) = v["pinned"].as_bool() {
                             c.pinned = p;
                         }
                         if let Some(cwd) = v["cwd"].as_str() {
-                            c.cwd = cwd.to_string();
+                            context::set_cwd(c, cwd);
                         }
                         if let Some(pm) = v["permMode"].as_str() {
                             c.perm_mode = pm.to_string();
@@ -3077,6 +3106,16 @@ impl AiClient {
                             c.model = mdl.to_string();
                         }
                         Self::save_conversation(&self.base_dir, c);
+                    }
+                    // As threads vão junto com a conversa-mãe
+                    if let Some((pid, old, new)) = moved_threads {
+                        for t in st.conversations.values_mut().filter(|t| t.parent_id == id && t.agent_id.is_empty()) {
+                            t.project_id = pid.clone();
+                            if !new.is_empty() && t.cwd == old {
+                                context::set_cwd(t, &new);
+                            }
+                            Self::save_conversation(&self.base_dir, t);
+                        }
                     }
                 }
                 self.emit_conversations();
@@ -3106,7 +3145,7 @@ impl AiClient {
                         if !conv_id.is_empty() {
                             if let Ok(mut st) = state.lock() {
                                 if let Some(c) = st.conversations.get_mut(&conv_id) {
-                                    c.cwd = path.clone();
+                                    context::set_cwd(c, &path);
                                     Self::save_conversation(&base_dir, c);
                                 }
                             }
@@ -3338,6 +3377,12 @@ impl AiClient {
             "updateAgent" => {
                 self.op_update_agent(v);
             }
+            "moveAgent" => {
+                self.op_move_agent(v["agentId"].as_str().unwrap_or(""), v["projectId"].as_str().unwrap_or(""));
+            }
+            "setSideOrder" => {
+                sidebar::set(&self.base_dir, v["key"].as_str().unwrap_or(""), Self::parse_str_vec(v, "ids"));
+            }
             "deleteAgent" => {
                 let id = v["agentId"].as_str().unwrap_or("");
                 self.op_delete_agent(id);
@@ -3350,6 +3395,9 @@ impl AiClient {
             "sideToDm" => self.op_side_to_dm(v["convId"].as_str().unwrap_or("")),
             "agentDmSeen" => self.op_agent_dm_seen(v["agentId"].as_str().unwrap_or("")),
             op if op.starts_with("radar") => radar::handle(self, op, v),
+            op if op.starts_with("guard") => guard::handle(self, op, v),
+            op if op.starts_with("brain") => brain::handle(self, op, v),
+            op if op.starts_with("doc") => docs::handle(self, op, v),
             "clearAgentDm" => {
                 let id = v["agentId"].as_str().unwrap_or("");
                 self.op_clear_agent_dm(id);
@@ -3391,6 +3439,15 @@ impl AiClient {
                     if let Some(path) = pick_folder_native(&current) {
                         Self::emit_ev_cb(&emit, "agentFolderPicked", json!({ "path": path }));
                     }
+                });
+            }
+            "datePhoto" => {
+                let url = v["url"].as_str().unwrap_or("").to_string();
+                let base = self.base_dir.clone();
+                let emit = self.emit.clone();
+                std::thread::spawn(move || {
+                    let path = date_photo::fetch(&base, &url);
+                    Self::emit_ev_cb(&emit, "datePhoto", json!({ "url": url, "path": path }));
                 });
             }
             "listSkills" => {
@@ -3737,6 +3794,7 @@ impl AiClient {
 
     fn op_init(&self) {
         self.emit_accounts();
+        self.emit_ev("sidebar", json!({ "lists": sidebar::load(&self.base_dir) }));
         self.emit_projects();
         self.emit_agents();
         self.emit_conversations();
@@ -4685,6 +4743,7 @@ impl AiClient {
             cli_tab_contract: 0,
             cli_session_id: String::new(),
             cli_session_account_id: String::new(),
+            cli_session_cwd: String::new(),
             ctx_used: 0,
             ctx_window: 0,
             pinned: false,
@@ -4919,22 +4978,9 @@ impl AiClient {
             let mut proj_folders: Vec<String> = Vec::new();
             let mut agent_ws: Option<String> = None;
             if let Some(ref ag) = agent_opt {
-                // Cada agente trabalha em sua própria pasta dedicada; projetos/pastas extras entram via --add-dir!
-                agent_ws = Some(agents::ensure_agent_workspace(&self.base_dir, &ag.id));
-                for pid in &ag.project_ids {
-                    if let Some(p) = st.projects.iter().find(|p| p.id == *pid) {
-                        for f in &p.folders {
-                            if !proj_folders.iter().any(|x| x.eq_ignore_ascii_case(f)) {
-                                proj_folders.push(f.clone());
-                            }
-                        }
-                    }
-                }
-                for f in &ag.extra_folders {
-                    if !f.trim().is_empty() && !proj_folders.iter().any(|x| x.eq_ignore_ascii_case(f)) {
-                        proj_folders.push(f.clone());
-                    }
-                }
+                // Dentro de um projeto ele trabalha na pasta do projeto; fora, na própria. O resto entra via --add-dir.
+                proj_folders = agents::work_folders(&self.base_dir, ag, &st.projects);
+                agent_ws = Some(proj_folders.remove(0));
             } else if !eff_project_id.is_empty() {
                 proj_folders = st
                     .projects
@@ -4953,7 +4999,7 @@ impl AiClient {
 
             let agent_sys_opt = agent_opt.as_ref().map(|ag| {
                 let mut prompt = agents::build_agent_system_prompt(&self.base_dir, ag, &st.agents, &st.projects);
-                prompt.push_str(&autonomy::chat_context(&st, ag, &conv_id));
+                prompt.push_str(&autonomy::chat_context(&self.base_dir, &st, ag, &conv_id));
                 // Marca notas da inbox como lidas depois de injetar neste turno
                 let mut inbox = agents::load_inbox(&self.base_dir, &ag.id);
                 if inbox.iter().any(|n| !n.read) {
@@ -5006,6 +5052,7 @@ impl AiClient {
                     cli_tab_contract: 0,
                     cli_session_id: String::new(),
                     cli_session_account_id: String::new(),
+                    cli_session_cwd: String::new(),
                     ctx_used: 0,
                     ctx_window: 0,
                     pinned: false,
@@ -5034,9 +5081,9 @@ impl AiClient {
                 conv.project_id = eff_project_id.clone();
             }
             if !proj_primary.is_empty() {
-                conv.cwd = proj_primary.clone();
+                context::set_cwd(conv, &proj_primary);
             } else if !cwd.trim().is_empty() {
-                conv.cwd = cwd.clone();
+                context::set_cwd(conv, &cwd);
             }
             let mut same_session = context::prepare(conv, &acc.id, &acc.provider, &chosen_model);
             // Older Codex sessions can retain the original connector-only instructions.
@@ -5096,6 +5143,7 @@ impl AiClient {
             };
             let user_turn_text = {
                 let att_block = media::format_attachments_prompt(&attachments, &acc.provider);
+                let att_block = [docs::cited(&self.base_dir, &conv.agent_id, trimmed), att_block].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
                 let att_block = if project_skill_block.is_empty() {
                     att_block
                 } else if att_block.is_empty() {
@@ -5195,6 +5243,7 @@ impl AiClient {
         let base_dir = self.base_dir.clone();
         let mcp = self.mcp.clone();
         let client = self.clone();
+        let asked = trimmed.to_string();
 
         std::thread::spawn(move || {
             let started_at = now_millis();
@@ -5221,6 +5270,10 @@ impl AiClient {
             let mut acc = acc;
             let mut assistant_msg_id = assistant_msg_id;
             let mut prompt = history_context;
+            // Fora da trava: lembrar leva uma fração de segundo e não segura a janela.
+            if let Some(aid) = eff_agent_id_opt.as_deref().filter(|_| !stopped_early) {
+                prompt = brain::enrich(&client, aid, &conv_id, &assistant_msg_id, &asked, prompt);
+            }
             let mut rotation = if request_tab { None } else { rotation };
             let tab_result = if request_tab && !stopped_early {
                 let channel = state.lock().ok().and_then(|st| st.questions.channel(&conv_id, &assistant_msg_id));
@@ -5290,7 +5343,7 @@ impl AiClient {
                 st.questions.end(&conv_id, &emit);
                 if let Some(conv) = st.conversations.get_mut(&conv_id) {
                     if let Ok(ref outcome) = result {
-                        context::record(conv, &acc.id, &chosen_model, outcome);
+                        context::record(conv, &acc.id, &chosen_model, &work_dir, outcome);
                     }
                     if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == assistant_msg_id) {
                         msg.duration_ms = elapsed;
@@ -5350,6 +5403,7 @@ impl AiClient {
                         client.return_legacy(&parent_id, &conv_id, &thread_title, reply);
                     }
                     if success { client.drain_next(&conv_id); }
+                    if eff_agent_id_opt.is_some() { brain::settle(&base_dir, &assistant_msg_id, &asked, final_msg.as_ref().map_or("", |m| m.content.as_str())); }
                 }
             }
 
@@ -5632,8 +5686,18 @@ impl AiClient {
             let sched = st.schedules.iter().find(|t| t.id == s("scheduleId")).cloned();
             let agent = st.agents.iter().find(|a| a.id == s("agentId")).cloned();
             let output = s("output");
-            let silent = agent.is_some() && err.is_none() && autonomy::is_silent(&output);
             let conv_id = new_id(if agent.is_some() { "run" } else { "conv" });
+            guard::attach(base_dir, &s("id"), &conv_id);
+            let cards = guard::waiting(base_dir, &conv_id);
+            let mute = agent.is_some() && err.is_none() && autonomy::is_silent(&output);
+            let extra = s("scheduleId").starts_with("mission_").then(|| missions::from_hub(base_dir, &s("scheduleId"), &r, &conv_id, mute)).flatten();
+            let output = match (mute, extra) {
+                (true, Some(x)) => x,
+                (true, None) if cards > 0 => "Deixei uma ação pronta, só falta o seu ok.".to_string(),
+                (false, Some(x)) => format!("{}\n\n{x}", output.trim_end()),
+                _ => output,
+            };
+            let silent = agent.is_some() && err.is_none() && autonomy::is_silent(&output);
             let mk = |role: &str, content: String, ts: u64, error: Option<String>| AiMessage {
                 id: new_id("msg"), role: role.into(), content, thinking: String::new(), tools: Vec::new(), questions: Vec::new(), interjections: Vec::new(), source_thread_id: String::new(), origin: Value::Null,
                 account_id: s("accountId"), account_label: label.clone(), provider: provider.clone(), model: s("model"),
@@ -5656,6 +5720,7 @@ impl AiClient {
                 cli_tab_contract: 0,
                 cli_session_id: String::new(),
                 cli_session_account_id: String::new(),
+                cli_session_cwd: String::new(),
                 ctx_used: 0,
                 ctx_window: 0,
                 pinned: false,
@@ -5670,7 +5735,12 @@ impl AiClient {
             if let Some(ref ag) = agent {
                 autonomy::hub_delivery(base_dir, ag, r["memories"].as_array(), (!silent).then(|| (
                     err.as_ref().map(|e| format!("Tentei rodar **{}** no servidor, mas falhou: {}", s("name"), e)).unwrap_or(output),
-                    json!({ "kind": "routine", "name": s("name"), "convId": conv_id }), conv.messages[1].clone(),
+                    {
+                        let kind = s("kind");
+                        let mut o = json!({ "kind": if matches!(kind.as_str(), "radar" | "mission") { kind.as_str() } else { "routine" }, "name": s("name"), "convId": conv_id });
+                        for k in ["check", "signals"] { if !r[k].is_null() { o[k] = r[k].clone(); } }
+                        o
+                    }, conv.messages[1].clone(),
                 )));
             }
             let conv_id = if silent { String::new() } else { conv_id };
@@ -5973,6 +6043,7 @@ impl AiClient {
                     cli_tab_contract: 0,
                     cli_session_id: String::new(),
                     cli_session_account_id: String::new(),
+                    cli_session_cwd: String::new(),
                     ctx_used: 0,
                     ctx_window: 0,
                     pinned: false,
@@ -6027,6 +6098,7 @@ impl AiClient {
             };
 
             let conv = st.conversations.get_mut(&conv_id).unwrap();
+            context::set_cwd(conv, &work_dir);
             let same_session = context::prepare(conv, &acc.id, &acc.provider, &chosen_model);
             let resume_session_id = if same_session {
                 Some(conv.cli_session_id.clone())
@@ -6059,7 +6131,6 @@ impl AiClient {
             conv.model = chosen_model.clone();
             conv.perm_mode = task.perm_mode.clone();
             conv.effort = effort_str.clone();
-            conv.cwd = work_dir.clone();
             conv.updated_at = started_secs;
             conv.messages.push(user_msg.clone());
             conv.messages.push(assistant_placeholder.clone());
@@ -6068,7 +6139,7 @@ impl AiClient {
 
             let agent_sys = agent.as_ref().map(|ag| {
                 let mut p = agents::build_agent_system_prompt(&base_dir, ag, &st.agents, &st.projects);
-                p.push_str(&autonomy::chat_context(&st, ag, &conv_id));
+                p.push_str(&autonomy::chat_context(&base_dir, &st, ag, &conv_id));
                 p
             });
             st.active_schedule_runs.insert(task_id.clone(), conv_id.clone());
@@ -6140,6 +6211,7 @@ impl AiClient {
 
         std::thread::spawn(move || {
             let started_ms = now_millis();
+            let prompt_with_ctx = if agent_id.is_empty() { prompt_with_ctx } else { brain::enrich(&client, &agent_id, &conv_id, &assistant_msg_id, &task.prompt, prompt_with_ctx) };
             let (emit, tool_order) = wrap_tool_order(&state, &emit, &assistant_msg_id);
             let aid = Some(agent_id.as_str()).filter(|s| !s.is_empty());
             let result = if acc.provider == "lmstudio" {
@@ -6207,6 +6279,8 @@ impl AiClient {
                 )
             };
 
+            let after = client.after_run(&task, &acc, &conv_id, &trigger_str, &origin, &result);
+            if let (false, Ok(o)) = (task.agent_id.is_empty(), &result) { brain::settle(&base_dir, &assistant_msg_id, &task.prompt, &o.final_text); }
             let elapsed = now_millis().saturating_sub(started_ms);
             let finished_secs = now_secs();
 
@@ -6222,7 +6296,7 @@ impl AiClient {
 
                     if let Some(conv) = st.conversations.get_mut(&conv_id) {
                         if let Ok(ref outcome) = result {
-                            context::record(conv, &acc.id, &chosen_model, outcome);
+                            context::record(conv, &acc.id, &chosen_model, &work_dir, outcome);
                         }
                         if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == assistant_msg_id) {
                             msg.duration_ms = elapsed;
@@ -6273,7 +6347,12 @@ impl AiClient {
 
                 // Rotina de agente: resultado vai para a DM; "nada a dizer" não vira mensagem nem conversa.
                 let answer = final_msg.as_ref().map(|m| m.content.clone()).unwrap_or_default();
-                let silent = aid.is_some() && status_str == "ok" && autonomy::is_silent(&answer);
+                let mute = aid.is_some() && status_str == "ok" && autonomy::is_silent(&answer);
+                // Deixou cartão para aprovar: o usuário precisa saber, mesmo que o agente não tenha dito nada.
+                let cards = if mute { guard::waiting(&base_dir, &conv_id) } else { 0 };
+                let silent = mute && cards == 0;
+                let answer = if cards > 0 { "Deixei uma ação pronta, só falta o seu ok.".to_string() } else { answer };
+                let redo = was_active && matches!(after, autonomy::After::Again(..));
                 let summary_str = if silent { "Sem novidades".to_string() } else { summary_str };
                 let rec = scheduler::ScheduledRunRecord {
                     id: new_id("run"),
@@ -6336,17 +6415,23 @@ impl AiClient {
                         "durationMs": elapsed,
                         "agentId": agent_id,
                         "silent": silent,
-                        "notify": notify_flag,
+                        "notify": notify_flag && !redo,
                     }),
                 );
+                if redo {
+                    if let autonomy::After::Again(t, o) = after { Self::execute_task(client, *t, &trigger_str, o); }
+                    Self::refresh_quota_worker(state.clone(), base_dir, emit, acc.id, true);
+                    return;
+                }
                 if status_str == "ok" {client.drain_next(&conv_id);}
                 if aid.is_some() && status_str != "stopped" {
+                    let review = match after { autonomy::After::Deliver(r) => r, _ => None };
                     let text = match &err_opt {
                         Some(e) => format!("Tentei rodar **{}**, mas falhou: {}", task_name_cur, e),
                         None => answer,
                     };
                     client.finish_agent_run(&agent_id, &conv_id, &task, &trigger_str, origin, text, silent,
-                        final_msg.as_ref(), notify_flag);
+                        err_opt.is_some(), review, final_msg.as_ref(), notify_flag);
                 }
             }
 
@@ -6451,6 +6536,7 @@ impl AiClient {
                 soul: v["soul"].as_str().unwrap_or("").trim().to_string(),
                 skills: Vec::new(),
                 project_ids: project_ids.clone(),
+                home_project_id: v["homeProjectId"].as_str().filter(|id| st.projects.iter().any(|p| p.id == *id)).unwrap_or("").to_string(),
                 extra_folders: extra_folders.clone(),
                 perm_mode: perm_mode.clone(),
                 allowed_apps: Self::parse_str_vec(v, "allowedApps"),
@@ -6464,8 +6550,8 @@ impl AiClient {
                 dm_unread: 0,
             };
 
-            // Cria conversa de DM privada imediatamente usando a pasta própria de trabalho do agente
-            let work_dir = agents::ensure_agent_workspace(&self.base_dir, &agent.id);
+            // Cria conversa de DM privada imediatamente, já na pasta em que o agente trabalha
+            let work_dir = agents::work_dir(&self.base_dir, &agent, &st.projects);
 
             let dm_conv = AiConversation {
                 id: dm_conv_id.clone(),
@@ -6482,6 +6568,7 @@ impl AiClient {
                 cli_tab_contract: 0,
                 cli_session_id: String::new(),
                 cli_session_account_id: String::new(),
+                cli_session_cwd: String::new(),
                 ctx_used: 0,
                 ctx_window: 0,
                 pinned: false,
@@ -6591,6 +6678,11 @@ impl AiClient {
                 agents::sync_agent_markdown_files(&self.base_dir, a);
             }
 
+            if let Some(home) = v["homeProjectId"].as_str().filter(|h| *h != st.agents[pos].home_project_id) {
+                if Self::set_home_locked(&self.base_dir, &mut st, id, home) {
+                    self.announce_home(id);
+                }
+            }
             let ag_clone = st.agents[pos].clone();
             if let Some(conv) = st.conversations.get_mut(&ag_clone.dm_conv_id) {
                 conv.title = ag_clone.name.clone();
@@ -6714,8 +6806,8 @@ impl AiClient {
             .ok()
             .and_then(|st| st.agents.iter().find(|a| a.id == id).cloned());
         let Some(agent) = agent_opt else { return };
-        let memories = agents::load_memory(&self.base_dir, &agent.id);
-        let team_memories = agents::load_team_memory(&self.base_dir);
+        let memories = brain::memories(&self.base_dir, &agent.id);
+        let team_memories = brain::memories(&self.base_dir, brain::TEAM);
         let inbox = agents::load_inbox(&self.base_dir, &agent.id);
         self.emit_ev(
             "agentBrain",
@@ -6741,14 +6833,10 @@ impl AiClient {
         let scope = v["scope"].as_str().unwrap_or("personal");
         let tags = Self::parse_str_vec(v, "tags");
 
-        if scope == "team" {
-            let mut list = agents::load_team_memory(&self.base_dir);
-            agents::add_memory_entry(&mut list, cat, content, tags, imp, pinned, "user", "Você", agents::MAX_TEAM_MEMORIES);
-            agents::save_team_memory(&self.base_dir, &list);
-        } else if !id.is_empty() {
-            let mut list = agents::load_memory(&self.base_dir, id);
-            agents::add_memory_entry(&mut list, cat, content, tags, imp, pinned, "user", "Você", agents::MAX_AGENT_MEMORIES);
-            agents::save_memory(&self.base_dir, id, &list);
+        let owner = if scope == "team" { brain::TEAM } else { id };
+        if !owner.is_empty() {
+            brain::remember(&self.base_dir, brain::New { owner, text: content, category: cat, importance: imp, pinned, tags, source: "user", author: "Você", trust: 4,
+                origin: String::new(), due: truncate_str(v["due"].as_str().unwrap_or("").trim(), 160), replaces: v["replaces"].as_str().unwrap_or("").trim() });
         }
         self.emit_agents();
         if !id.is_empty() {
@@ -6763,14 +6851,9 @@ impl AiClient {
         if mem_id.is_empty() {
             return;
         }
-        if scope == "team" {
-            let mut list = agents::load_team_memory(&self.base_dir);
-            list.retain(|m| m.id != mem_id);
-            agents::save_team_memory(&self.base_dir, &list);
-        } else if !id.is_empty() {
-            let mut list = agents::load_memory(&self.base_dir, id);
-            list.retain(|m| m.id != mem_id);
-            agents::save_memory(&self.base_dir, id, &list);
+        let owner = if scope == "team" { brain::TEAM } else { id };
+        if !owner.is_empty() {
+            brain::edit(&self.base_dir, owner, |list| list.retain(|m| m.id != mem_id));
         }
         self.emit_agents();
         if !id.is_empty() {
@@ -6785,18 +6868,9 @@ impl AiClient {
         if mem_id.is_empty() {
             return;
         }
-        if scope == "team" {
-            let mut list = agents::load_team_memory(&self.base_dir);
-            if let Some(m) = list.iter_mut().find(|x| x.id == mem_id) {
-                m.pinned = !m.pinned;
-            }
-            agents::save_team_memory(&self.base_dir, &list);
-        } else if !id.is_empty() {
-            let mut list = agents::load_memory(&self.base_dir, id);
-            if let Some(m) = list.iter_mut().find(|x| x.id == mem_id) {
-                m.pinned = !m.pinned;
-            }
-            agents::save_memory(&self.base_dir, id, &list);
+        let owner = if scope == "team" { brain::TEAM } else { id };
+        if !owner.is_empty() {
+            brain::edit(&self.base_dir, owner, |list| if let Some(m) = list.iter_mut().find(|x| x.id == mem_id) { m.pinned = !m.pinned; });
         }
         if !id.is_empty() {
             self.op_get_agent_brain(id);
@@ -6871,7 +6945,7 @@ impl AiClient {
 
     #[allow(clippy::too_many_arguments)]
     /// Pastas onde procurar skills de projeto para uma conversa (mesma regra do envio:
-    /// agente → pasta dele + projetos/pastas extras; projeto → pastas dele; senão o cwd).
+    /// agente → pasta de trabalho dele + projetos/pastas extras; projeto → pastas dele; senão o cwd).
     fn project_skill_folders_locked(
         base_dir: &Path,
         st: &InnerState,
@@ -6898,16 +6972,8 @@ impl AiClient {
             }
         };
         if let Some(ag) = st.agents.iter().find(|a| !eff_agent.is_empty() && a.id == eff_agent) {
-            push(&agents::ensure_agent_workspace(base_dir, &ag.id), &mut out);
-            for pid in &ag.project_ids {
-                if let Some(p) = st.projects.iter().find(|p| p.id == *pid) {
-                    for f in &p.folders {
-                        push(f, &mut out);
-                    }
-                }
-            }
-            for f in &ag.extra_folders {
-                push(f, &mut out);
+            for f in agents::work_folders(base_dir, ag, &st.projects) {
+                push(&f, &mut out);
             }
         } else if let Some(p) = st.projects.iter().find(|p| !eff_project.is_empty() && p.id == eff_project) {
             for f in &p.folders {
@@ -9153,6 +9219,10 @@ fn format_tool_display(raw_name: &str, input: &Value) -> (String, String) {
             if sk.is_empty() { "listar skills".into() } else { format!("/{}", sk.trim_start_matches('/')) },
         );
     }
+    if raw_name == "solas_doc" || raw_name.ends_with("__solas_doc") {
+        let verb = match input["action"].as_str().unwrap_or("") { "create" => "Criar documento", "edit" => "Editar documento", "read" => "Ler documento", "delete" => "Apagar documento", _ => "Procurar documentos" };
+        return (verb.into(), truncate_str(input["title"].as_str().or_else(|| input["query"].as_str()).unwrap_or(""), 90));
+    }
     if raw_name == "solas_skill_manage" || raw_name.ends_with("__solas_skill_manage") {
         let act = input["action"].as_str().unwrap_or("").trim();
         let nm = input["name"]
@@ -9298,6 +9368,8 @@ fn agy_tool_display(raw_name: &str, params: &Value) -> (String, String) {
                 || raw_name.ends_with("__solas_skill_read")
                 || raw_name == "solas_server"
                 || raw_name.ends_with("__solas_server")
+                || raw_name == "solas_doc"
+                || raw_name.ends_with("__solas_doc")
                 || raw_name == "solas_skill_manage"
                 || raw_name.ends_with("__solas_skill_manage")
             {

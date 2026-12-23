@@ -92,6 +92,12 @@ type Info struct {
 // Backed maps the apps that run on another app's accounts to that app.
 var Backed = map[string]string{"shopee": "apify", "aliexpress": "apify"}
 
+func init() {
+	for _, p := range googleApps {
+		Backed[p.Kind] = "google"
+	}
+}
+
 // Field is one box of a token form, for apps that need more than one
 // value; the values go in Cred.Extra by key.
 type Field struct {

@@ -15,7 +15,8 @@ func (g *Google) calendarTools() []Tool {
 			Params: `{"type": "object", "properties": {
 	"de": {"type": "string", "description": "AAAA-MM-DD; padrão hoje."},
 	"ate": {"type": "string", "description": "AAAA-MM-DD, inclusive; padrão de + 7 dias."},
-	"busca": {"type": "string"}}}`,
+	"busca": {"type": "string"},
+	"agenda": {"type": "string", "description": "Nome ou id da agenda; vazio = principal."}}}`,
 			Summary: func(a Args) string { return "agenda" + changes(a, "de", "ate") }},
 		{Name: "agenda_criar", Risk: Write,
 			RiskOf: func(a Args) Risk {
@@ -31,7 +32,12 @@ func (g *Google) calendarTools() []Tool {
 	"fim": {"type": "string"},
 	"descricao": {"type": "string"},
 	"local": {"type": "string"},
-	"convidados": {"type": "array", "items": {"type": "string"}, "description": "E-mails."}
+	"convidados": {"type": "array", "items": {"type": "string"}, "description": "E-mails."},
+	"agenda": {"type": "string", "description": "Nome ou id da agenda; vazio = principal."},
+	"meet": {"type": "boolean", "description": "Cria link do Google Meet."},
+	"recorrencia": {"type": "string", "description": "RRULE, ex.: FREQ=WEEKLY;BYDAY=MO;COUNT=10."},
+	"lembrete_min": {"type": "integer"},
+	"cor": {"type": "string", "description": "1 a 11."}
 }, "required": ["titulo", "inicio"]}`,
 			Summary: func(a Args) string {
 				s := "Marcar «" + cut(a.Str("titulo"), 100) + "» em " + a.Str("inicio")
@@ -64,7 +70,10 @@ func (c calTime) text(loc *time.Location) string {
 
 func (g *Google) calendar(ctx context.Context, env *Env, tool string, a Args) (string, error) {
 	loc := env.zone()
-	events := g.url(apisHost, "/calendar/v3/calendars/primary/events")
+	events, err := g.eventsURL(ctx, env, a)
+	if err != nil {
+		return "", err
+	}
 	switch tool {
 	case "agenda_eventos":
 		now := env.now().In(loc)
@@ -167,6 +176,7 @@ func (g *Google) calendar(ctx context.Context, env *Env, tool string, a Args) (s
 		if s := a.Str("local"); s != "" {
 			ev["location"] = s
 		}
+		eventOptions(ev, a, env.now())
 		guests := a.List("convidados")
 		send := "none"
 		if len(guests) > 0 {
@@ -179,13 +189,17 @@ func (g *Google) calendar(ctx context.Context, env *Env, tool string, a Args) (s
 		var out struct {
 			ID       string `json:"id"`
 			HTMLLink string `json:"htmlLink"`
+			Meet     string `json:"hangoutLink"`
 		}
-		if err := g.api(ctx, env, request{Method: "POST", URL: events + "?sendUpdates=" + send, Body: ev}, &out); err != nil {
+		if err := g.api(ctx, env, request{Method: "POST", URL: events + "?conferenceDataVersion=1&sendUpdates=" + send, Body: ev}, &out); err != nil {
 			return "", err
 		}
 		msg := fmt.Sprintf("Marcado: %s em %s (id %s)\n%s", title, calTime{DateTime: start.Format(time.RFC3339)}.text(loc), out.ID, out.HTMLLink)
 		if allDay {
 			msg = fmt.Sprintf("Marcado: %s, dia todo em %s (id %s)\n%s", title, start.Format("02/01"), out.ID, out.HTMLLink)
+		}
+		if out.Meet != "" {
+			msg += "\nMeet: " + out.Meet
 		}
 		if len(guests) > 0 {
 			msg += "\nConvites enviados para " + strings.Join(guests, ", ") + "."

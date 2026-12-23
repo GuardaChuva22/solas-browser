@@ -36,9 +36,9 @@ var driveConvert = map[string]string{
 }
 
 var driveExport = map[string][2]string{
-	gDoc:   {"application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".docx"},
-	gSheet: {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".xlsx"},
-	gSlide: {"application/vnd.openxmlformats-officedocument.presentationml.presentation", ".pptx"},
+	gDoc:                                  {"application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".docx"},
+	gSheet:                                {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".xlsx"},
+	gSlide:                                {"application/vnd.openxmlformats-officedocument.presentationml.presentation", ".pptx"},
 	"application/vnd.google-apps.drawing": {"image/png", ".png"},
 }
 
@@ -249,63 +249,71 @@ func (g *Google) rawLong(ctx context.Context, env *Env, u string) ([]byte, error
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
 	if resp.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("o Drive recusou (%d): %s", resp.StatusCode, cut(string(data), 300))
+		return nil, &APIError{Status: resp.StatusCode, Body: string(data)}
 	}
 	return data, err
 }
 
-// driveUpload envia um arquivo local por upload resumível em blocos de 8 MB (qualquer tamanho).
+// driveUpload envia um arquivo local ao Drive (qualquer tamanho).
 func (g *Google) driveUpload(ctx context.Context, env *Env, path, name, parent string, convert bool, fields string) (driveFile, error) {
 	var out driveFile
-	path = strings.Trim(strings.TrimSpace(path), `"`)
-	st, err := os.Stat(path)
-	if err != nil {
-		return out, fmt.Errorf("arquivo não encontrado")
-	}
-	if st.IsDir() {
-		return out, fmt.Errorf("é uma pasta; envie os arquivos dela")
-	}
-	tok, err := g.access(ctx, env)
-	if err != nil {
-		return out, err
-	}
-	ctype := mimeOf(path)
 	meta := map[string]any{"name": name}
 	if parent != "" {
 		meta["parents"] = []string{parent}
 	}
 	if convert {
-		if gm, ok := driveConvert[strings.ToLower(filepath.Ext(path))]; ok {
+		if gm, ok := driveConvert[strings.ToLower(filepath.Ext(strings.Trim(strings.TrimSpace(path), `"`)))]; ok {
 			meta["mimeType"] = gm
 		}
 	}
+	data, err := g.resumable(ctx, env, g.url(apisHost, "/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields="+url.QueryEscape(fields)), meta, path)
+	if err != nil {
+		return out, err
+	}
+	return out, json.Unmarshal(data, &out)
+}
+
+// resumable envia um arquivo local por upload resumível em blocos de 8 MB (Drive e YouTube).
+func (g *Google) resumable(ctx context.Context, env *Env, start string, meta any, path string) ([]byte, error) {
+	path = strings.Trim(strings.TrimSpace(path), `"`)
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("arquivo não encontrado")
+	}
+	if st.IsDir() {
+		return nil, fmt.Errorf("é uma pasta; envie os arquivos dela")
+	}
+	tok, err := g.access(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+	ctype := mimeOf(path)
 	mj, _ := json.Marshal(meta)
-	r, _ := http.NewRequestWithContext(ctx, http.MethodPost,
-		g.url(apisHost, "/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields="+url.QueryEscape(fields)), bytes.NewReader(mj))
+	r, _ := http.NewRequestWithContext(ctx, http.MethodPost, start, bytes.NewReader(mj))
 	r.Header.Set("Authorization", "Bearer "+tok)
 	r.Header.Set("Content-Type", "application/json; charset=UTF-8")
 	r.Header.Set("X-Upload-Content-Type", ctype)
 	r.Header.Set("X-Upload-Content-Length", fmt.Sprint(st.Size()))
 	resp, err := longClient.Do(r)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		if resp.StatusCode == 401 {
-			return out, &AuthError{Msg: "a conexão do Google expirou; conecte de novo"}
+			return nil, &AuthError{Msg: "a conexão do Google expirou; conecte de novo"}
 		}
-		return out, fmt.Errorf("o Drive recusou (%d): %s", resp.StatusCode, cut(string(b), 300))
+		return nil, &APIError{Status: resp.StatusCode, Body: string(b)}
 	}
 	session := resp.Header.Get("Location")
 	if session == "" {
-		return out, errors.New("o Drive não abriu a sessão de envio")
+		return nil, errors.New("o Google não abriu a sessão de envio")
 	}
 
 	fh, err := os.Open(path)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	defer fh.Close()
 	const chunk = 8 << 20
@@ -315,7 +323,7 @@ func (g *Google) driveUpload(ctx context.Context, env *Env, path, name, parent s
 	for {
 		n, rerr := io.ReadFull(fh, buf)
 		if rerr != nil && rerr != io.ErrUnexpectedEOF && rerr != io.EOF {
-			return out, rerr
+			return nil, rerr
 		}
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPut, session, bytes.NewReader(buf[:n]))
 		req.ContentLength = int64(n)
@@ -326,7 +334,7 @@ func (g *Google) driveUpload(ctx context.Context, env *Env, path, name, parent s
 		}
 		resp, err := longClient.Do(req)
 		if err != nil {
-			return out, err
+			return nil, err
 		}
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
@@ -334,16 +342,13 @@ func (g *Google) driveUpload(ctx context.Context, env *Env, path, name, parent s
 		switch {
 		case resp.StatusCode == 308:
 			if off >= size {
-				return out, errors.New("o Drive não confirmou o fim do envio")
+				return nil, errors.New("o Google não confirmou o fim do envio")
 			}
 			continue
 		case resp.StatusCode/100 == 2:
-			if err := json.Unmarshal(body, &out); err != nil {
-				return out, err
-			}
-			return out, nil
+			return body, nil
 		default:
-			return out, fmt.Errorf("o Drive recusou (%d): %s", resp.StatusCode, cut(string(body), 300))
+			return nil, &APIError{Status: resp.StatusCode, Body: string(body)}
 		}
 	}
 }

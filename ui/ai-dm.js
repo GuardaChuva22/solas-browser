@@ -290,6 +290,7 @@ const createAiDm = (d) => {
       h('span.dm-acts', null,
         msg.durationMs > 0 ? h('span', null, `${(msg.durationMs / 1000).toFixed(1).replace('.', ',')}s`) : null,
         msg.content ? act(ICONS.copy, 'Copiar resposta', () => { navigator.clipboard?.writeText(msg.content); toast('Copiado'); }) : null,
+        msg.content ? act(ICONS.book, 'Guardar nos Documentos', () => d.saveDoc(msg.content, d.activeAgent()?.id)) : null,
         msg.content ? act(ICONS.reply, 'Responder a esta mensagem', () => {
           const sel = window.getSelection();
           const art = d.refs().feedInner?.querySelector(`.ai-msg[data-mid="${CSS.escape(msg.id)}"]`);
@@ -352,7 +353,7 @@ const createAiDm = (d) => {
     if (msg.role === 'user') return buildUser(msg);
     const ag = d.activeAgent();
     const timeline = h('div.ai-turn-timeline'), box = h('div.dm-bubbles');
-    const col = h('div.dm-col', null, timeline, d.originChip(msg), box);
+    const col = h('div.dm-col', null, timeline, d.originChip(msg), d.recalled(msg), box, d.approvals(msg));
     const art = h('article.ai-msg.assistant.dm-msg', { dataset: { mid: msg.id }, 'aria-label': ag.name },
       h('span.dm-av', null, d.makeAgentAvatarEl(ag, 'xs')), col);
     Object.assign(art, { _timeline: timeline, _box: box, _col: col, _dm: { live: 0, openText: '', idleText: '', timer: 0 } });

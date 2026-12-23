@@ -258,7 +258,7 @@ pub struct DetectedLocalMcp {
 
 // ───────────────────────────── proteção DPAPI (Windows) ─────────────────────────────
 
-fn dpapi_protect(plain: &str) -> String {
+pub(super) fn dpapi_protect(plain: &str) -> String {
     if plain.is_empty() {
         return String::new();
     }
@@ -298,7 +298,7 @@ fn dpapi_protect(plain: &str) -> String {
     plain.to_string()
 }
 
-fn dpapi_unprotect(stored: &str) -> String {
+pub(super) fn dpapi_unprotect(stored: &str) -> String {
     if stored.is_empty() {
         return String::new();
     }
@@ -713,6 +713,25 @@ fn native_call(
     } else {
         Err(resp["error"].as_str().unwrap_or("Falha no conector nativo.").to_string())
     }
+}
+
+/// Login do Google: um só para todos os apps dele (Gmail, Drive, Agenda…), que aparecem separados.
+/// O `google` em si segue aceito em chamadas antigas, mas não é listado como app.
+const GOOGLE: &str = "google";
+
+/// Nomes em inglês dos apps Google, para a IA achar o app sem uma segunda tentativa.
+fn google_alias(q: &str) -> Option<&'static str> {
+    Some(match q.strip_prefix("google").unwrap_or(q).trim_matches([' ', '-', '_']) {
+        "calendar" => "agenda",
+        "sheets" => "planilhas",
+        "tasks" => "tarefas",
+        "contacts" => "contatos",
+        "photos" => "fotos",
+        "ads" => "googleads",
+        "business" | "my business" | "business profile" => "meunegocio",
+        "tag manager" | "gtm" => "tagmanager",
+        _ => return None,
+    })
 }
 
 /// Dica curta por conector, injetada na lista de apps das instruções do agente.
@@ -3237,6 +3256,16 @@ impl McpManager {
         let Ok(st) = self.inner.lock() else { return String::new() };
         let mut lines = Vec::new();
         for e in &self.catalog {
+            // Os apps do Google cabem numa linha só: mesmas contas e mesma regra de uso.
+            if e.via == GOOGLE { continue; }
+            let kids: Vec<String> = self.catalog.iter().filter(|k| e.kind == GOOGLE && k.via == GOOGLE).map(|k| format!("`{}`", k.kind)).collect();
+            if !kids.is_empty() {
+                if let Some(r) = st.saved.get(GOOGLE).filter(|r| r.enabled && r.status == "ok") {
+                    let accs: Vec<&str> = r.accounts.iter().map(|a| a.account.as_str()).filter(|a| !a.is_empty()).collect();
+                    lines.push(format!("- Google, one app per product: {} · accounts: {}\n  ↳ Call the product's own app (never `google`). Prefer its ready-made tools; `<prefix>_api_ler` (GET) and `<prefix>_api` (write, needs approval) reach the rest of that product's official API.", kids.join(", "), accs.join(", ")));
+                }
+                continue;
+            }
             let own = st.saved.get(&e.kind);
             let rec = own.or_else(|| if e.via.is_empty() { None } else { st.saved.get(&e.via) });
             let Some(r) = rec.filter(|r| r.enabled && r.status == "ok") else { continue };
@@ -5285,7 +5314,7 @@ impl Drop for HubStdioSession {
 }
 
 /// Leitura declarada pelo conector ou, quando ele não informa, nome que só pode ser de leitura.
-fn reads_only(t: &McpToolInfo) -> bool {
+pub(super) fn reads_only(t: &McpToolInfo) -> bool {
     let n = t.name.to_ascii_lowercase();
     // Abrem a conversa ou mexem na tela do dono: só a pedido, nunca em vigia automática.
     if matches!(n.as_str(), "whatsapp_read" | "whatsapp_search") { return false; }
@@ -5305,6 +5334,8 @@ pub(super) struct McpHubRuntime {
     stdio_sessions: HashMap<String, HubStdioSession>,
     rpc_seq: u64,
     avora_tools: HashMap<String, Vec<McpToolInfo>>,
+    /// Quem chama, para o porteiro (guard.rs). Vazio = o próprio Solas.
+    pub(super) caller: super::guard::Caller,
 }
 
 impl McpHubRuntime {
@@ -5324,6 +5355,7 @@ impl McpHubRuntime {
             http_sessions: HashMap::new(),
             stdio_sessions: HashMap::new(),
             rpc_seq: 10,
+            caller: Default::default(),
         }
     }
 
@@ -5368,9 +5400,18 @@ impl McpHubRuntime {
         out
     }
 
+    /// O que a IA e o Radar veem: o login do Google dá lugar aos apps dele.
+    fn listed_pairs(&self) -> Vec<(McpCatalogEntry, SavedConnection)> {
+        let mut all = self.active_pairs();
+        if all.iter().any(|(e, _)| e.via == GOOGLE) {
+            all.retain(|(e, _)| e.kind != GOOGLE);
+        }
+        all
+    }
+
     /// Apps conectados e suas ferramentas de leitura (fontes possíveis para o radar).
     pub(super) fn sources(&self) -> Vec<Value> {
-        self.active_pairs().into_iter().filter_map(|(e, rec)| {
+        self.listed_pairs().into_iter().filter_map(|(e, rec)| {
             let tools: Vec<Value> = rec.tools.iter().filter(|t| reads_only(t))
                 .map(|t| json!({ "name": t.name, "title": t.title, "description": super::truncate_str(&t.description, 180), "schema": t.input_schema }))
                 .collect();
@@ -5380,6 +5421,7 @@ impl McpHubRuntime {
 
     /// Contas de um app Google/Instagram com mais de um login.
     pub(super) fn pooled_accounts(&self, app: &str) -> Vec<String> {
+        let app = self.catalog.iter().find(|e| e.kind == app && !e.via.is_empty()).map_or(app, |e| e.via.as_str());
         if !matches!(app, "google" | "instagram") { return Vec::new(); }
         self.saved.get(app).map(|r| r.accounts.iter().filter(|a| a.status == "ok" && !a.account.is_empty())
             .map(|a| a.account.clone()).collect()).unwrap_or_default()
@@ -5410,6 +5452,7 @@ impl McpHubRuntime {
         all.iter()
             .find(|(e, _)| e.kind.eq_ignore_ascii_case(&q))
             .or_else(|| all.iter().find(|(e, _)| e.name.eq_ignore_ascii_case(&q)))
+            .or_else(|| google_alias(&q).and_then(|k| all.iter().find(|(e, _)| e.kind == k)))
             .or_else(|| {
                 all.iter()
                     .find(|(e, _)| e.kind.to_ascii_lowercase().contains(&q) || e.name.to_ascii_lowercase().contains(&q))
@@ -5419,7 +5462,7 @@ impl McpHubRuntime {
 
     pub(super) fn build_hub_tools(&mut self) -> Value {
         self.reload_saved();
-        let pairs = self.active_pairs();
+        let pairs = self.listed_pairs();
         let summary_list: Vec<String> = pairs
             .iter()
             // Sem contagem de tools: a descrição das ferramentas precisa ficar idêntica entre
@@ -5468,7 +5511,7 @@ impl McpHubRuntime {
                 "name": "solas_call",
                 "title": "Run Solas Connector Tool",
                 "description": format!(
-                    "Execute a tool on an app connected in Solas Browser (connects lazily on first use). {} Check exact tool names and parameter schemas with solas_tools first. Apps with several accounts (e.g. google, instagram, apify) accept an extra `conta` argument (account label/e-mail) to pick one; without it Solas picks (and pools credits) automatically.",
+                    "Execute a tool on an app connected in Solas Browser (connects lazily on first use). {} Check exact tool names and parameter schemas with solas_tools first. Apps with several accounts (e.g. gmail, instagram, apify) accept an extra `conta` argument (account label/e-mail) to pick one; without it Solas picks (and pools credits) automatically.",
                     apps_hint
                 ),
                 "inputSchema": {
@@ -5561,7 +5604,7 @@ impl McpHubRuntime {
             .unwrap_or_default();
 
         if app_q.is_empty() {
-            let pairs = self.active_pairs();
+            let pairs = self.listed_pairs();
             if pairs.is_empty() {
                 return ("No Solas connections are currently connected and enabled.".into(), false);
             }
@@ -5581,7 +5624,7 @@ impl McpHubRuntime {
         }
 
         let Some((entry, mut rec)) = self.find_active(app_q) else {
-            let avail: Vec<String> = self.active_pairs().into_iter().map(|(e, _)| e.kind).collect();
+            let avail: Vec<String> = self.listed_pairs().into_iter().map(|(e, _)| e.kind).collect();
             return (
                 format!(
                     "App '{}' is not connected or is paused in Solas. Available connected apps: {}",
@@ -5591,6 +5634,14 @@ impl McpHubRuntime {
                 true,
             );
         };
+
+        if entry.kind == GOOGLE && kw.is_empty() && exact_names.is_empty() {
+            let kids: Vec<String> = self.listed_pairs().into_iter().filter(|(e, _)| e.via == GOOGLE)
+                .map(|(e, r)| format!("- `{}` ({}, {} tools)", e.kind, e.name, r.tools.len())).collect();
+            if !kids.is_empty() {
+                return (format!("Google is split by product. Call `solas_tools` with one of these apps:\n{}", kids.join("\n")), false);
+            }
+        }
 
         self.ensure_schemas_cached(&entry, &mut rec);
         github_push::advertise(&entry, &mut rec.tools);
@@ -5957,7 +6008,26 @@ impl McpHubRuntime {
         }
     }
 
+    /// Ação que o usuário acabou de aprovar no cartão: executa sem perguntar de novo.
+    pub(super) fn approved(&mut self, app: &str, tool: &str, mut args: Value) -> (String, bool) {
+        if app == "whatsapp" { args[crate::wa_web::APPROVED] = json!(crate::wa_web::approve_once()); }
+        self.solas_call(&json!({ "app": app, "tool": tool, "arguments": args }), false)
+    }
+
+    /// Ferramentas que agem em nome do usuário, por app.
+    pub(super) fn actions(&self, acts: impl Fn(&str, &McpToolInfo) -> bool) -> Vec<Value> {
+        self.listed_pairs().into_iter().filter_map(|(e, rec)| {
+            let tools: Vec<Value> = rec.tools.iter().filter(|t| acts(&e.kind, t))
+                .map(|t| json!({ "name": t.name, "title": t.title, "destructive": t.destructive })).collect();
+            (!tools.is_empty()).then(|| json!({ "app": e.kind, "name": e.name, "tools": tools }))
+        }).collect()
+    }
+
     pub(super) fn handle_solas_call(&mut self, args: &Value) -> (String, bool) {
+        self.solas_call(args, true)
+    }
+
+    fn solas_call(&mut self, args: &Value, guarded: bool) -> (String, bool) {
         self.reload_saved();
         let app_q = args["app"].as_str().unwrap_or("").trim();
         let tool = args["tool"].as_str().unwrap_or("").trim();
@@ -5978,6 +6048,15 @@ impl McpHubRuntime {
             );
         };
 
+        if guarded {
+            // Catálogo ainda não lido: busca antes de julgar, para leitura não virar pedido de aprovação.
+            if rec.tools.is_empty() { self.ensure_schemas_cached(&entry, &mut rec); }
+            let info = rec.tools.iter().find(|t| t.name == tool);
+            if let super::guard::Verdict::Stop(text, err) = super::guard::check(&self.base_dir, &self.caller, &entry.kind, &entry.name, tool, info, &tool_args) {
+                return (text, err);
+            }
+        }
+
         let result = if github_push::available(&entry) && tool == github_push::NAME {
             github_push::push(&tool_args, &dpapi_unprotect(&rec.enc_token)).map(|t| (t, false))
         } else if entry.transport == "avora" {
@@ -5990,6 +6069,7 @@ impl McpHubRuntime {
             self.call_http_lazy(&entry, &mut rec, tool, tool_args)
         };
 
+        if result.is_ok() && !super::guard::own_words(&entry.kind) { super::brain::outside(&entry.name); }
         match result {
             Ok((text, is_err)) => (cap_output(&self.base_dir, &entry.kind, tool, slim_output(&entry.kind, tool, text)), is_err),
             Err(e) => (format!("[{}] {}", entry.name, e), true),
@@ -6176,6 +6256,11 @@ pub fn run_mcp_hub_stdio(
     let mut hub = (!questions_only).then(|| McpHubRuntime::new(base_dir.to_path_buf()));
     let channel = std::env::var(super::questions::ENV).ok().filter(|s| !s.is_empty());
     let agent_id_owned = agent_id.map(|s| s.to_string());
+    if let Some(h) = &mut hub {
+        // Sem canal de perguntas não há ninguém na conversa: rotina, radar ou missão.
+        super::brain::begin(conv_id.unwrap_or(""), channel.is_none());
+        h.caller = super::guard::Caller { agent: agent_id.unwrap_or("").into(), conv: conv_id.unwrap_or("").into(), alone: channel.is_none() };
+    }
     let skill_actor = super::skills::SkillActor {
         agent_id: agent_id_owned.clone(),
         provider: provider.map(|s| s.to_string()),
@@ -6228,6 +6313,7 @@ pub fn run_mcp_hub_stdio(
                 if let Some(arr) = tools.as_array_mut().filter(|_| !questions_only) {
                     arr.extend(super::skills::mcp_skill_tools());
                     arr.extend(super::server::mcp_tools());
+                    arr.push(super::docs::tool());
                     if let Some(ref aid) = agent_id_owned {
                         arr.extend(super::agents::mcp_agent_tools_for(base_dir, aid));
                     }
@@ -6248,6 +6334,7 @@ pub fn run_mcp_hub_stdio(
                 })
             }
             "tools/call" if req["params"]["name"] == "solas_browser" && channel.is_some() => {
+                super::brain::outside("navegador");
                 let result = super::questions::browser_call(channel.as_deref().unwrap(), &req["params"]["arguments"]);
                 json!({"jsonrpc":"2.0","id":id_val,"result":result})
             }
@@ -6269,6 +6356,7 @@ pub fn run_mcp_hub_stdio(
                     match tname {
                         "solas_tools" => hub.handle_solas_tools(&targs),
                         "solas_call" => hub.handle_solas_call(&targs),
+                        "solas_doc" => super::docs::call(base_dir, agent_id_owned.as_deref().unwrap_or(""), &targs),
                         "agent_connector_manage" => {
                             if let Some(ref aid) = agent_id_owned {
                                 let res = agent_manage_connector_tool(base_dir, aid, &targs);
@@ -6821,7 +6909,9 @@ pub fn export_plain_connections(base_dir: &Path) -> (Value, Value) {
                 headers.extend(rec.enc_headers.iter().map(|(k, v)| (k.clone(), dpapi_unprotect(v))));
                 let headers: HashMap<String, String> = headers.into_iter().collect();
                 let transport = if matches!(e.transport.as_str(), "avora" | "whatsapp" | "stdio") { e.transport.as_str() } else { "http" };
-                o.insert("hub".into(), json!({ "transport": transport, "name": e.name, "url": url, "headers": headers }));
+                // Apps que rodam nas contas deste (Gmail, Drive… no Google; Shopee no Apify)
+                let apps: Vec<Value> = catalog.iter().filter(|k| k.via == *kind).map(|k| json!({ "kind": k.kind, "name": k.name })).collect();
+                o.insert("hub".into(), json!({ "transport": transport, "name": e.name, "url": url, "headers": headers, "apps": apps }));
             }
         }
         let accs: Vec<Value> = rec.accounts.iter().map(|a| {
@@ -6843,6 +6933,14 @@ pub fn export_plain_connections(base_dir: &Path) -> (Value, Value) {
 #[cfg(test)]
 mod slim_tests {
     use super::*;
+
+    #[test]
+    fn nomes_dos_apps_google() {
+        assert_eq!(google_alias("google calendar"), Some("agenda"));
+        assert_eq!(google_alias("sheets"), Some("planilhas"));
+        assert_eq!(google_alias("google"), None);
+        assert_eq!(google_alias("clickup"), None);
+    }
 
     #[test]
     fn tabula_lista_do_clickup() {

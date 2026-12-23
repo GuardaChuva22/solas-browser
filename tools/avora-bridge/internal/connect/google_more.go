@@ -22,42 +22,79 @@ const (
 
 // googleExtraScopes are asked for but not required.
 var googleExtraScopes = []string{
+	// Planilhas, Docs, Slides
 	"https://www.googleapis.com/auth/spreadsheets",
+	"https://www.googleapis.com/auth/documents",
+	"https://www.googleapis.com/auth/presentations",
+	// Agenda completa (listas, horários livres)
+	"https://www.googleapis.com/auth/calendar",
+	// Tarefas e Contatos
 	"https://www.googleapis.com/auth/tasks",
-	"https://www.googleapis.com/auth/contacts.readonly",
-	"https://www.googleapis.com/auth/youtube.readonly",
-}
-
-// googleAPIName is what the owner enables in Google Cloud for each tool group.
-var googleAPIName = map[string]string{
-	"planilhas_": "Google Sheets API",
-	"tarefas_":   "Google Tasks API",
-	"contatos_":  "People API",
-	"youtube_":   "YouTube Data API v3",
-	"gmail_":     "Gmail API",
-	"drive_":     "Google Drive API",
-	"agenda_":    "Google Calendar API",
+	"https://www.googleapis.com/auth/contacts",
+	"https://www.googleapis.com/auth/contacts.other.readonly",
+	// Gmail: filtros, assinatura, férias
+	"https://www.googleapis.com/auth/gmail.settings.basic",
+	// Drive: atividade
+	"https://www.googleapis.com/auth/drive.activity.readonly",
+	// YouTube
+	"https://www.googleapis.com/auth/youtube.force-ssl",
+	"https://www.googleapis.com/auth/youtube.upload",
+	"https://www.googleapis.com/auth/yt-analytics.readonly",
+	"https://www.googleapis.com/auth/yt-analytics-monetary.readonly",
+	// Forms
+	"https://www.googleapis.com/auth/forms.body",
+	"https://www.googleapis.com/auth/forms.responses.readonly",
+	// Meet
+	"https://www.googleapis.com/auth/meetings.space.created",
+	"https://www.googleapis.com/auth/meetings.space.readonly",
+	// Search Console, Analytics, Ads, Perfil da Empresa
+	"https://www.googleapis.com/auth/webmasters",
+	"https://www.googleapis.com/auth/analytics.readonly",
+	"https://www.googleapis.com/auth/analytics.edit",
+	"https://www.googleapis.com/auth/adwords",
+	"https://www.googleapis.com/auth/business.manage",
+	// Tag Manager
+	"https://www.googleapis.com/auth/tagmanager.readonly",
+	"https://www.googleapis.com/auth/tagmanager.edit.containers",
+	"https://www.googleapis.com/auth/tagmanager.edit.containerversions",
+	"https://www.googleapis.com/auth/tagmanager.publish",
+	// Fotos
+	"https://www.googleapis.com/auth/photoslibrary.appendonly",
+	"https://www.googleapis.com/auth/photoslibrary.readonly.appcreateddata",
+	"https://www.googleapis.com/auth/photoslibrary.edit.appcreateddata",
+	"https://www.googleapis.com/auth/photospicker.mediaitems.readonly",
+	// Blogger e AdSense
+	"https://www.googleapis.com/auth/blogger",
+	"https://www.googleapis.com/auth/adsense.readonly",
+	// Sala de Aula
+	"https://www.googleapis.com/auth/classroom.courses",
+	"https://www.googleapis.com/auth/classroom.coursework.students",
+	"https://www.googleapis.com/auth/classroom.coursework.me",
+	"https://www.googleapis.com/auth/classroom.announcements",
+	"https://www.googleapis.com/auth/classroom.rosters.readonly",
 }
 
 // explainGoogle turns the two refusals the owner can fix into what to do.
 func explainGoogle(tool string, err error) error {
 	var api *APIError
-	if !errors.As(err, &api) || api.Status != 403 {
+	if !errors.As(err, &api) {
 		return err
 	}
-	name := ""
-	for prefix, n := range googleAPIName {
-		if strings.HasPrefix(tool, prefix) {
-			name = n
-		}
+	if api.Status == 429 && strings.HasPrefix(tool, "negocio_") {
+		return errors.New("o Google só libera a API do Perfil da Empresa depois de aprovar o projeto: o dono pede acesso em developers.google.com/my-business/content/prereqs e tenta de novo quando a cota sair de 0")
 	}
+	if api.Status != 403 {
+		return err
+	}
+	app, _ := appOfTool(tool)
+	name := app.API
 	switch {
 	case strings.Contains(api.Body, "SERVICE_DISABLED") || strings.Contains(api.Body, "has not been used") || strings.Contains(api.Body, "is disabled"):
 		return fmt.Errorf("a %s está desligada no projeto do Google Cloud do dono: ele ativa em console.cloud.google.com → APIs e serviços → Biblioteca → %s → Ativar, e tenta de novo em 1 minuto", name, name)
 	case strings.Contains(api.Body, "insufficientFilePermissions") || strings.Contains(api.Body, "cannotTrash") || strings.Contains(api.Body, "cannotDelete"):
 		return errors.New("o arquivo não é desta conta (foi compartilhado por outra pessoa ou está num Drive compartilhado sem permissão de organizador): só o dono pode mandar para a lixeira; tente com a conta dona ou peça ao dono")
 	case strings.Contains(api.Body, "insufficient") || strings.Contains(api.Body, "INSUFFICIENT") || strings.Contains(api.Body, "PERMISSION_DENIED") && strings.Contains(api.Body, "scope"):
-		return errors.New("o Google ainda não deu ao Avora a permissão para isso (a conexão é anterior a ela, ou a caixa ficou desmarcada); o dono reconecta o Google em Plugins e marca todas as caixas")
+		return errors.New("o Google ainda não deu ao Avora a permissão para isso (a conexão é anterior a ela, ou a caixa ficou desmarcada); o dono reconecta o Google em Conexões e marca todas as caixas")
 	}
 	return err
 }
@@ -441,6 +478,47 @@ func (g *Google) tasks(ctx context.Context, env *Env, tool string, a Args) (stri
 		}
 		return fmt.Sprintf("Tarefa criada em «%s»: %s (id %s)", l.Title, title, r.ID), nil
 
+	case "tarefas_editar", "tarefas_apagar":
+		id, err := a.Need("id")
+		if err != nil {
+			return "", err
+		}
+		l, err := pickList(lists, a.Str("lista"))
+		if err != nil {
+			return "", err
+		}
+		task := g.url(apisHost, "/tasks/v1/lists/"+url.PathEscape(l.ID)+"/tasks/"+url.PathEscape(id))
+		if tool == "tarefas_apagar" {
+			if err := g.api(ctx, env, request{Method: "DELETE", URL: task}, nil); err != nil {
+				return "", err
+			}
+			return "Tarefa apagada.", nil
+		}
+		body := map[string]any{}
+		if s := a.Str("titulo"); s != "" {
+			body["title"] = s
+		}
+		if s := a.Str("notas"); s != "" {
+			body["notes"] = s
+		}
+		if s := a.Str("prazo"); s != "" {
+			d, err := time.Parse("2006-01-02", s)
+			if err != nil {
+				return "", fmt.Errorf("prazo em AAAA-MM-DD: %q", s)
+			}
+			body["due"] = d.Format(time.RFC3339)
+		}
+		if a.Bool("reabrir") {
+			body["status"], body["completed"] = "needsAction", nil
+		}
+		if len(body) == 0 {
+			return "", errors.New("diga o que mudar na tarefa")
+		}
+		if err := g.api(ctx, env, request{Method: "PATCH", URL: task, Body: body}, nil); err != nil {
+			return "", err
+		}
+		return "Tarefa atualizada.", nil
+
 	case "tarefas_concluir":
 		id, err := a.Need("id")
 		if err != nil {
@@ -470,6 +548,7 @@ func (g *Google) contacts(ctx context.Context, env *Env, a Args) (string, error)
 		return "", err
 	}
 	type person struct {
+		ID    string `json:"resourceName"`
 		Names []struct {
 			Display string `json:"displayName"`
 		} `json:"names"`
@@ -533,7 +612,7 @@ func (g *Google) contacts(ctx context.Context, env *Env, a Args) (string, error)
 				parts = append(parts, fmt.Sprintf("aniversário %02d/%02d", b.Date.Day, b.Date.Month))
 			}
 		}
-		lines = append(lines, "- "+strings.Join(parts, " · "))
+		lines = append(lines, "- "+strings.Join(parts, " · ")+" [id "+p.ID+"]")
 	}
 	return strings.Join(lines, "\n"), nil
 }

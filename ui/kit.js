@@ -176,12 +176,13 @@ const UI = {
   },
 
   /* ── slider ── */
-  slider({ min = 0, max = 1, step = 0.01, value = 0, width = 150, onInput = null, onChange = null, label = '' } = {}) {
-    const r = h('input.range', { type: 'range', min, max, step, value, 'aria-label': label || null, style: `width:${width}px` });
+  slider({ min = 0, max = 1, step = 0.01, value = 0, width = 150, onInput = null, onChange = null, label = '', vertical = false } = {}) {
+    const r = h('input.range' + (vertical ? '.vert' : ''), { type: 'range', min, max, step, value, 'aria-label': label || null, style: `${vertical ? 'height' : 'width'}:${width}px` });
     const fill = () => r.style.setProperty('--p', ((r.value - min) / (max - min)) * 100 + '%');
     fill();
     r.addEventListener('input', () => { fill(); onInput && onInput(+r.value); });
     r.addEventListener('change', () => { onChange && onChange(+r.value); });
+    r.set = (v) => { r.value = v; fill(); };
     return r;
   },
 

@@ -180,6 +180,16 @@ fn create_blur_brush(compositor: &Compositor, sigma: f32) -> WinResult<Compositi
 /// Dark Reader, nem uma mal-intencionada) alcança as telas do Solas, com conversas e senhas.
 pub const UI_PROFILE: &str = "SolasUI";
 
+thread_local! {
+    /// último clique que pede aba em segundo plano (None = o último clique foi comum)
+    static BG_CLICK: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// A janela nova que está abrindo veio de Ctrl+clique ou do botão do meio?
+pub fn background_click() -> bool {
+    BG_CLICK.with(|c| c.take()).is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(1500))
+}
+
 pub fn create_environment(data_dir: &Path, browser_args: &str) -> WinResult<ICoreWebView2Environment> {
     let (tx, rx) = mpsc::channel();
     let options = CoreWebView2EnvironmentOptions::default();
@@ -212,6 +222,28 @@ pub fn create_environment(data_dir: &Path, browser_args: &str) -> WinResult<ICor
         webview2_com::Error::WindowsError(we) => we,
         _ => windows::core::Error::from(E_UNEXPECTED),
     })?
+}
+
+/// Liga o motor de páginas e o perfil dos sites. O WebView2 recusa a pasta (ERROR_INVALID_STATE) enquanto
+/// um motor de uma abertura anterior estiver nela com outros argumentos. Só chame com a pasta reservada a
+/// este processo (instância única): espera o antigo sair e, se ele ficou órfão, encerra e tenta de novo.
+pub fn start_engine(comp: &CompHost, dir: &Path, args: &str) -> WinResult<(ICoreWebView2Environment, CompWebView)> {
+    const BUSY: windows::core::HRESULT = windows::core::HRESULT(0x8007_139Fu32 as i32);
+    let mut tries = 0;
+    loop {
+        let made = create_environment(dir, args).and_then(|env| Ok((comp.create_webview(&env, (0, 0, 0, 0), false, false)?, env)));
+        match made {
+            Ok((web, env)) => return Ok((env, web)),
+            Err(e) if e.code() != BUSY || tries >= 40 => return Err(e),
+            Err(_) => tries += 1,
+        }
+        if tries % 8 == 0 {
+            for pid in crate::system::holders(&dir.join("EBWebView/lockfile")) {
+                if pid != std::process::id() { crate::system::kill_tree(pid); }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
 }
 
 // ───────────────────────── cookie helper (para downloads de vídeo) ─────────────────────────
@@ -743,6 +775,12 @@ unsafe extern "system" fn subclass_proc(
                 msg,
                 WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP
             );
+            if is_up {
+                // Ctrl+clique ou botão do meio (sem Shift): o link que abrir a seguir vai para o fundo.
+                let ctrl = wp.0 & 0x0008 != 0 || msg == WM_MBUTTONUP;
+                let shift = wp.0 & 0x0004 != 0;
+                BG_CLICK.with(|c| c.set((ctrl && !shift).then(std::time::Instant::now)));
+            }
 
             let mouse_data: u32 = match msg {
                 WM_MOUSEWHEEL | WM_MOUSEHWHEEL => ((wp.0 >> 16) as u16 as i16 as i32) as u32,

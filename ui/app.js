@@ -53,7 +53,13 @@ const DEFAULT_SETTINGS = {
   orientation: 'top', vcollapsed: false, railHidden: false, theme: 'auto', glass: true, material: BOOT.material || 'acrylic',
   sounds: true, volume: 0.55, search: 'google', shield: true, exceptions: [], ultraLight: false,
   reduceMotion: false, focus: false, asciiBg: true, suspendBg: true, autoEco: true,
-  bgRun: true, trayHinted: false, capPrtSc: true, capSave: true, colorKey: true, dlWatch: true, dlFx: true, dlQ: 1080, autoUpdate: true, pwOffer: true, pwFill: true, pwAuto: true,
+  bgRun: true, trayHinted: false, capPrtSc: true, capSave: true, colorKey: true, dlWatch: true, dlFx: true, dlQ: 1080, autoUpdate: true, siteZoom: {}, suggest: true, bmBar: false, smartScreen: true,
+  engines: [
+    { k: 'yt', n: 'YouTube', u: 'https://www.youtube.com/results?search_query=%s' },
+    { k: 'wiki', n: 'Wikipédia', u: 'https://pt.wikipedia.org/w/index.php?search=%s' },
+    { k: 'gh', n: 'GitHub', u: 'https://github.com/search?q=%s' },
+    { k: 'maps', n: 'Google Maps', u: 'https://www.google.com/maps/search/%s' },
+  ], pwOffer: true, pwFill: true, pwAuto: true,
   dcDocked: false, dcWidth: 820, dcTheme: 'glass', dcCompact: false, dcAutoConnect: true, dcSounds: true, dcToasts: true,
   dcFontSize: 14, dcMsgGap: 12, dcShowDecos: true, dcShowClan: true, dcAutoGif: true, dcShowEmbeds: true, dcShowReactions: true, dcDevMode: true,
   dcInputDev: '', dcOutputDev: '', dcInputVol: 1, dcOutputVol: 1, dcVadThresh: 0.015, dcPttMode: false, dcPttKey: 'v',
@@ -78,6 +84,9 @@ function freshSession() {
   return { v: 1, seq: 1, activeWs: 'w1', wseq: 2, ws: [{ id: 'w1', name: 'Principal', icon: '✦', active: null, mru: [], tabs: [] }], tabs: {}, closed: [] };
 }
 
+// Volume da aba (0 a 1). 100% não é gravado: fica `undefined`.
+function normVol(v) { return Number.isFinite(v) && v >= 0 && v < 1 ? v : undefined; }
+
 function loadSession() {
   const raw = BOOT.session;
   if (!raw || !Array.isArray(raw.ws) || !raw.ws.length) return freshSession();
@@ -88,7 +97,7 @@ function loadSession() {
   for (const [id, t] of Object.entries(raw.tabs || {})) {
     const nid = id.startsWith('t') ? id : 't' + (s.seq++);
     remap[id] = nid;
-    s.tabs[nid] = { id: nid, url: t.url || '', title: t.title || '', fav: t.fav || '', pinned: !!t.pinned, ws: t.ws };
+    s.tabs[nid] = { id: nid, url: t.url || '', title: t.title || '', fav: t.fav || '', pinned: !!t.pinned, ws: t.ws, vol: normVol(t.vol) };
   }
   for (const w of s.ws) {
     w.tabs = (w.tabs || []).map((i) => remap[i]).filter((i) => s.tabs[i]);
@@ -183,7 +192,7 @@ const saveTimers = {};
 function serialize(key) {
   if (key === 'session') {
     const tabs = {};
-    for (const [id, t] of Object.entries(S.tabs)) if (!t.aiPrivate) tabs[id] = { id, url: t.url, title: t.title, fav: t.fav, pinned: t.pinned, ws: t.ws };
+    for (const [id, t] of Object.entries(S.tabs)) if (!t.aiPrivate) tabs[id] = { id, url: t.url, title: t.title, fav: t.fav, pinned: t.pinned, ws: t.ws, vol: t.vol };
     const keep = id => !!tabs[id];
     return { v: 1, seq: S.seq, wseq: S.wseq, activeWs: S.activeWs, ws: S.ws.map((w) => ({ id: w.id, name: w.name, icon: w.icon, aiSpace: w.aiSpace, active: keep(w.active) ? w.active : null, mru: w.mru.filter(keep), tabs: w.tabs.filter(keep) })), tabs, closed: S.closed };
   }
@@ -193,17 +202,29 @@ function serialize(key) {
   if (key === 'downloads') return typeof DownloadsUI !== 'undefined' ? DownloadsUI.serialize() : [];
 }
 function save(key, delay = 600) {
-  if (key === 'settings') syncSys();
+  if (key === 'settings') { syncSys(); SettingsUI.sync(); }
   clearTimeout(saveTimers[key]);
-  saveTimers[key] = setTimeout(() => { delete saveTimers[key]; send({ t: 'save', key, data: serialize(key) }); }, delay);
+  saveTimers[key] = setTimeout(() => { delete saveTimers[key]; writeKey(key); }, delay);
+}
+// A janela anônima é outro processo com uma cópia da lista: envia só as mudanças, nunca a lista toda.
+const bmSeen = new Map(bookmarks.map((b) => [b.u, JSON.stringify(b)]));
+function writeKey(key) {
+  if (!BOOT.incognito || key !== 'bookmarks') { send({ t: 'save', key, data: serialize(key) }); return; }
+  const now = new Map(bookmarks.map((b) => [b.u, JSON.stringify(b)]));
+  const ops = [...bmSeen.keys()].filter((u) => !now.has(u)).map((u) => ({ del: u }));
+  for (const b of bookmarks) if (bmSeen.get(b.u) !== now.get(b.u)) ops.push({ put: b });
+  bmSeen.clear(); for (const [u, j] of now) bmSeen.set(u, j);
+  if (ops.length) send({ t: 'bookmarkOps', ops });
 }
 function flushAll() {
-  for (const k of ['session', 'history', 'bookmarks', 'settings', 'downloads']) { clearTimeout(saveTimers[k]); send({ t: 'save', key: k, data: serialize(k) }); }
+  for (const k of ['session', 'history', 'bookmarks', 'settings', 'downloads']) { clearTimeout(saveTimers[k]); writeKey(k); }
 }
 
 /* ───────────────────────────── utilidades de URL ───────────────────────────── */
 
 function parseUrl(u) { try { return new URL(u); } catch { return null; } }
+// Sites antigos usam %E7 (latin-1) e % solto: decodeURI lança erro nesses casos.
+function safeDecode(s) { try { return decodeURI(s); } catch { return s; } }
 function hostOf(u) { const p = parseUrl(u); return p ? p.hostname.replace(/^www\./, '') : u; }
 function searchUrl(q) { return (SEARCH[settings.search] || SEARCH.google).url + encodeURIComponent(q); }
 function resolveInput(q) {
@@ -215,6 +236,9 @@ function resolveInput(q) {
   return searchUrl(q);
 }
 function isDownloadsUrl(u) { return u === 'solas://downloads'; }
+/* páginas do próprio Solas: desenhadas na moldura, sem WebView */
+function isInternalUrl(u) { return isDownloadsUrl(u) || isSettingsUrl(u); }
+const internalTitle = (u) => (isSettingsUrl(u) ? 'Configurações' : 'Downloads');
 function isSearchUrl(u) { return Object.values(SEARCH).some((s) => u.startsWith(s.url)); }
 function letterColor(s) {
   let x = 0; for (const c of s) x = (x * 31 + c.charCodeAt(0)) | 0;
@@ -226,6 +250,7 @@ function favEl(fav, url, title, loading) {
   const letter = () => h('span.letter', { style: `--c:${letterColor(name)}` }, (name[0] || '•').toUpperCase());
   if (!url) wrap.append(h('span.letter', { style: '--c:var(--accent);color:var(--accent-ink)' }, '✦'));
   else if (isDownloadsUrl(url)) wrap.append(h('span.letter', { style: '--c:var(--accent);color:var(--accent-ink)' }, svg(I.download)));
+  else if (isSettingsUrl(url)) wrap.append(h('span.letter', { style: '--c:var(--accent);color:var(--accent-ink)' }, svg(I.cog)));
   else if (fav) {
     const img = h('img', { src: fav, alt: '', draggable: 'false' });
     img.onerror = () => img.replaceWith(letter());
@@ -302,13 +327,18 @@ function insets() {
   const waW = typeof WhatsappUI !== 'undefined' ? WhatsappUI.dockedWidth() : 0;
   const aiW = typeof AiUI !== 'undefined' ? AiUI.dockedWidth() : 0;
   const sideW = Math.max(dcW, waW, aiW);
-  if (settings.orientation === 'side') return { l: rail + (settings.vcollapsed ? 52 : 236) + sideW, t: 48, r: 8, b: 8 };
-  return { l: (rail || 8) + sideW, t: 88, r: 8, b: 8 };
+  const bm = BmBar.on() ? 32 : 0;
+  if (settings.orientation === 'side') return { l: rail + (settings.vcollapsed ? 52 : 236) + sideW, t: 48 + bm, r: 8, b: 8 };
+  return { l: (rail || 8) + sideW, t: 88 + bm, r: 8, b: 8 };
 }
 function layout() {
   const i = insets();
   const st = $('#stage').style;
   st.left = i.l + 'px'; st.top = i.t + 'px'; st.right = i.r + 'px'; st.bottom = i.b + 'px';
+  const bb = $('#bmbar').style;
+  bb.left = i.l + 'px'; bb.right = i.r + 'px'; bb.top = i.t - 32 + 'px';
+  $('#status').style.left = i.l + 'px'; $('#status').style.bottom = i.b + 'px';
+  BmBar.render();
   if (settings.railHidden && settings.orientation !== 'side') $('#bar').style.left = '8px'; else $('#bar').style.left = '';
   // Nota: usa `top` em vez de `t` para não sobrescrever `t: 'insets'` no JSON!
   send({ t: 'insets', l: i.l, top: i.t, r: i.r, b: i.b });
@@ -346,7 +376,7 @@ const BlurSync = {
   /* Áreas com página ao vivo por baixo da moldura. */
   live() {
     const out = [];
-    if (!body.classList.contains('home') && !body.classList.contains('downloads-view')) out.push($('#stage').getBoundingClientRect());
+    if (!body.classList.contains('home') && !body.classList.contains('internal-view')) out.push($('#stage').getBoundingClientRect());
     const wa = typeof WhatsappUI !== 'undefined' && WhatsappUI.pageBelow();
     if (wa) out.push(wa);
     return out;
@@ -519,17 +549,17 @@ function rt(t) { // campos de execução (não persistidos)
 function touchMru(ws, id) { ws.mru = [id, ...ws.mru.filter((x) => x !== id)].slice(0, 200); }
 function pinnedCount(ws) { return ws.tabs.filter((i) => S.tabs[i]?.pinned).length; }
 
-function newTab(url = '', { activate = true, after = null, ws = null, silent = false } = {}) {
+function newTab(url = '', { activate = true, after = null, ws = null, silent = false, vol } = {}) {
   const w = ws ? S.ws.find((x) => x.id === ws) : curWs();
   const id = 't' + S.seq++;
-  const isDl = isDownloadsUrl(url);
-  const t = { id, url: url || '', title: isDl ? 'Downloads' : (url ? hostOf(url) : 'Nova aba'), fav: '', pinned: false, ws: w.id };
+  const internal = isInternalUrl(url);
+  const t = { id, url: url || '', title: internal ? internalTitle(url) : (url ? hostOf(url) : 'Nova aba'), fav: '', pinned: false, ws: w.id, vol: normVol(vol) };
   S.tabs[id] = t;
   let idx = after ? w.tabs.indexOf(after) + 1 : w.tabs.length;
   idx = Math.max(idx, pinnedCount(w));
   if (idx <= 0 || idx > w.tabs.length) idx = after ? w.tabs.length : w.tabs.length;
   w.tabs.splice(idx, 0, id);
-  if (url && !isDl) { rt(t).live = true; rt(t).loading = true; send({ t: 'nav', id, url, show: false }); }
+  if (url && !internal) { rt(t).live = true; rt(t).loading = true; send({ t: 'nav', id, url, show: false, vol: t.vol }); }
   if (!silent) Sound.play('pop');
   if (activate) activate_(id); else { touchMru(w, id); w.mru.push(w.mru.shift()); render(); }
   save('session');
@@ -550,10 +580,15 @@ function activate_(id, { sound = false } = {}) {
   save('session');
 }
 
+function rememberClosed(t, max = 25) {
+  if (!t.url || t.aiPrivate) return;
+  S.closed.unshift({ url: t.url, title: t.title, fav: t.fav, ws: t.ws, vol: t.vol });
+  S.closed.length = Math.min(S.closed.length, max);
+}
 function closeTab(id, { sound = true } = {}) {
   const t = S.tabs[id]; if (!t) return;
   const ws = wsOf(t);
-  if (t.url && !t.aiPrivate) { S.closed.unshift({ url: t.url, title: t.title, fav: t.fav, ws: t.ws }); S.closed.length = Math.min(S.closed.length, 25); }
+  rememberClosed(t);
   if (rt(t).live) send({ t: 'close', id });
   const pos = ws.tabs.indexOf(id);
   ws.tabs = ws.tabs.filter((x) => x !== id);
@@ -571,7 +606,7 @@ function reopenClosed() {
   const c = S.closed.shift(); if (!c) { Sound.play('error'); return; }
   const target = S.ws.some((w) => w.id === c.ws) ? c.ws : S.activeWs;
   if (target !== S.activeWs) switchWs(target);
-  newTab(c.url, { activate: true });
+  newTab(c.url, { activate: true, vol: c.vol });
 }
 
 function go(url, t = activeTab()) {
@@ -581,8 +616,8 @@ function go(url, t = activeTab()) {
   t.url = url;
   const r = rt(t);
   r.crashed = false;
-  if (isDownloadsUrl(url)) {
-    t.title = 'Downloads';
+  if (isInternalUrl(url)) {
+    t.title = internalTitle(url);
     t.fav = '';
     r.loading = false;
     if (t.id === curWs().active) syncStage();
@@ -590,9 +625,9 @@ function go(url, t = activeTab()) {
     save('session');
     return;
   }
-  if (!t.title || t.title === 'Nova aba' || t.title === 'Downloads') t.title = hostOf(url);
+  if (!t.title || t.title === 'Nova aba' || t.title === 'Downloads' || t.title === 'Configurações') t.title = hostOf(url);
   r.loading = true;
-  send({ t: 'nav', id: t.id, url, show: t.id === curWs().active });
+  send({ t: 'nav', id: t.id, url, show: t.id === curWs().active, vol: t.vol });
   r.live = true;
   if (t.id === curWs().active) syncStage();
   render();
@@ -600,6 +635,7 @@ function go(url, t = activeTab()) {
 }
 
 function togglePin(id) {
+  unfreezeTabs();
   const t = S.tabs[id]; const ws = wsOf(t);
   ws.tabs = ws.tabs.filter((x) => x !== id);
   t.pinned = !t.pinned;
@@ -634,6 +670,46 @@ function toggleMute(id) {
   Sound.play('toggle'); render();
 }
 
+const tabVol = (t) => t.vol ?? 1;
+const volLabel = (t) => (rt(t).muted ? 0 : Math.round(tabVol(t) * 100)) + '%';
+function setTabVol(id, v, keep) {
+  const t = S.tabs[id]; if (!t) return;
+  const r = rt(t);
+  if (r.managed) return;
+  v = clamp(Math.round(v * 100) / 100, 0, 1);
+  t.vol = normVol(v);
+  if (r.muted) { r.muted = false; send({ t: 'mute', id, v: false }); }
+  send({ t: 'volume', id, v, keep });
+  const el = tabEls.get(id); if (el) updateTabEl(el, t);
+  renderAddress();
+  if (keep) save('session');
+}
+
+/* controle vertical de volume de uma aba; `anchor` = botão da barra ou da própria aba */
+function volumePanel(id, anchor) {
+  const t = S.tabs[id]; if (!t || !t.url || isInternalUrl(t.url)) return;
+  if (rt(t).managed) return toast('Interrompa o acesso da IA antes de ativar o som');
+  const val = h('span.vol-val');
+  const range = UI.slider({ value: tabVol(t), vertical: true, width: 130, label: 'Volume da aba', onInput: (v) => { setTabVol(id, v, false); sync(); }, onChange: (v) => { setTabVol(id, v, true); sync(); } });
+  const mute = UI.iconButton(I.vol, { label: 'Silenciar aba', size: 'sm', onClick: () => { toggleMute(id); sync(); } });
+  function sync() {
+    const m = rt(t).muted;
+    val.textContent = volLabel(t);
+    mute.replaceChildren(svg(m || !tabVol(t) ? I.mute : I.vol));
+    mute.setAttribute('aria-label', m ? 'Ativar som' : 'Silenciar aba');
+    range.set(m ? 0 : tabVol(t));
+  }
+  let wheelT = 0;
+  const el = h('div.glass.vol-panel', { onwheel: (e) => {
+    e.preventDefault();
+    setTabVol(id, (rt(t).muted ? 0 : tabVol(t)) + (e.deltaY < 0 ? 0.05 : -0.05), false); sync();
+    clearTimeout(wheelT); wheelT = setTimeout(() => setTabVol(id, tabVol(t), true), 200);
+  } }, val, range, mute);
+  sync();
+  Pop.show(el, { mode: 'dim', anchor, align: 'center', focus: () => range.focus() });
+  Sound.play('open');
+}
+
 /* ───────────────────────────── espaços ───────────────────────────── */
 
 function switchWs(id, tabId = null) {
@@ -663,7 +739,7 @@ function deleteWs(id, mode, target) {
   const ws = S.ws.find((w) => w.id === id);
   for (const tid of [...ws.tabs]) {
     if (mode === 'move') moveTabToWs(tid, target);
-    else { const t = S.tabs[tid]; if (rt(t).live) send({ t: 'close', id: tid }); delete S.tabs[tid]; }
+    else { const t = S.tabs[tid]; rememberClosed(t, 25 + ws.tabs.length); if (rt(t).live) send({ t: 'close', id: tid }); delete S.tabs[tid]; }
   }
   S.ws = S.ws.filter((w) => w.id !== id);
   if (S.activeWs === id) switchWs(mode === 'move' ? target : S.ws[0].id);
@@ -677,19 +753,24 @@ function syncStage() {
   const t = activeTab();
   const r = t && rt(t);
   const home = !t || !t.url;
-  const isDl = !!(t && isDownloadsUrl(t.url));
+  const internal = !!(t && isInternalUrl(t.url));
+  const isDl = internal && isDownloadsUrl(t.url), isSet = internal && !isDl;
   body.classList.toggle('home', home);
+  body.classList.toggle('internal-view', internal);
   body.classList.toggle('downloads-view', isDl);
-  $('#crash').hidden = !(r && r.crashed && !isDl);
+  const entered = isSet && !body.classList.contains('settings-view');
+  body.classList.toggle('settings-view', isSet);
+  $('#crash').hidden = !(r && r.crashed && !internal);
   let msg;
-  if (!t || home || isDl || r.crashed) msg = { t: 'show', id: '' };
-  else { msg = { t: 'show', id: t.id, url: t.url }; r.live = true; }
+  if (!t || home || internal || r.crashed) msg = { t: 'show', id: '' };
+  else { msg = { t: 'show', id: t.id, url: t.url, vol: t.vol }; r.live = true; }
   const key = msg.id + '|' + (msg.url || '');
   if (key !== lastShow || msg.id) { lastShow = key; send(msg); }
-  body.classList.toggle('loading', !!(r && r.loading && !home && !isDl));
+  body.classList.toggle('loading', !!(r && r.loading && !home && !internal));
   if (home) { renderHome(); Ascii.kick(); }
   else { Ascii.pause?.(); }
   if (isDl && typeof DownloadsUI !== 'undefined') DownloadsUI.renderPage();
+  if (isSet) entered ? SettingsUI.enter() : SettingsUI.renderPage();
   renderAddress();
 }
 
@@ -702,11 +783,11 @@ function buildTabEl(t, vertical) {
   const el = h(vertical ? 'div.vtab' : 'div.tab', { role: 'tab', dataset: { id: t.id } },
     h('span.favslot'),
     h('span.t-title'),
-    h('button.t-audio', { 'aria-label': 'Som da aba', onmousedown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); toggleMute(t.id); } }),
-    h('button.t-close', { 'aria-label': 'Fechar aba', onmousedown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); closeTabAnimated(t.id); } }, svg(I.x)),
+    h('button.t-audio', { 'aria-label': 'Volume da aba', onmousedown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); volumePanel(t.id, e.currentTarget); } }),
+    h('button.t-close', { 'aria-label': 'Fechar aba', onmousedown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); closeTabAnimated(t.id, true); } }, svg(I.x)),
   );
   el.addEventListener('pointerdown', (e) => onTabPointerDown(e, el, vertical));
-  el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); closeTabAnimated(el.dataset.id); } });
+  el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); closeTabAnimated(el.dataset.id, true); } });
   el.addEventListener('contextmenu', (e) => { e.preventDefault(); tabMenu(el.dataset.id, { x: e.clientX, y: e.clientY }); });
   el.addEventListener('mouseenter', () => { const tt = S.tabs[el.dataset.id]; if (tt && (tt.pinned || vertical && settings.vcollapsed || el.querySelector('.t-title').scrollWidth > el.querySelector('.t-title').clientWidth)) Tip.show(el, tt.title || tt.url, vertical ? 'side' : 'below'); });
   el.addEventListener('mouseleave', () => Tip.hide());
@@ -719,7 +800,8 @@ function updateTabEl(el, t) {
   el.classList.toggle('active', ws && ws.active === t.id);
   el.classList.toggle('pinned', !!t.pinned && !el.classList.contains('vtab'));
   el.classList.toggle('audible', r.audio && !r.muted);
-  el.classList.toggle('muted', r.muted);
+  const quiet = !!t.url && t.vol !== undefined && !r.managed;
+  el.classList.toggle('muted', r.muted || quiet);
   el.classList.toggle('zz', !!r.zz && !(ws && ws.active === t.id));
   el.setAttribute('aria-selected', ws && ws.active === t.id ? 'true' : 'false');
   const title = (r.shared ? 'IA · Compartilhada · ' : r.managed ? 'IA · ' : '') + (t.url ? (t.title || hostOf(t.url)) : 'Nova aba');
@@ -727,12 +809,44 @@ function updateTabEl(el, t) {
   const sig = `${t.fav}|${t.url ? 1 : 0}|${r.loading}|${hostOf(t.url)}`;
   if (el._sig !== sig) { el._sig = sig; el.querySelector('.favslot').replaceChildren(favEl(t.fav, t.url, t.title, r.loading && !!t.url)); }
   const au = el.querySelector('.t-audio');
-  const asig = r.muted ? 'm' : r.audio ? 'a' : '';
-  if (au._s !== asig) { au._s = asig; au.replaceChildren(asig ? svg(r.muted ? I.mute : I.vol) : ''); }
+  const off = r.muted || t.vol === 0;
+  const asig = r.muted || r.audio || quiet ? (off ? 'm' : 'a') + volLabel(t) : '';
+  if (au._s !== asig) { au._s = asig; au.replaceChildren(...(asig ? [svg(off ? I.mute : I.vol), h('span', null, volLabel(t))] : [])); }
 }
 
-function closeTabAnimated(id) {
+/* Fechando com o mouse, as larguras ficam travadas até o cursor sair da faixa: a próxima aba
+ * desliza para baixo do ponteiro e dá para fechar várias seguidas (igual Chrome/Brave). */
+let frozenW = 0;
+const TAB_W = 220, TAB_GAP = 2; // --w e gap do #tabstrip
+function freezeTabs(closing) {
+  if (settings.orientation === 'side' || S.tabs[closing.dataset.id]?.pinned) return;
+  const els = $$('#tabstrip .tab').filter((e) => !e.classList.contains('leaving') && !S.tabs[e.dataset.id]?.pinned);
+  if (!frozenW) {
+    frozenW = closing.getBoundingClientRect().width;
+    for (const e of els) { e.style.transition = 'none'; e.style.flex = `0 0 ${frozenW}px`; }
+    void closing.offsetWidth; // aplica sem animar
+    for (const e of els) e.style.transition = '';
+  }
+  // Fechou a última: as que sobram crescem para a borda direita continuar sob o cursor.
+  const n = els.length - 1;
+  if (n > 0 && els[n] === closing) {
+    frozenW = Math.max(frozenW, Math.min(TAB_W, ((n + 1) * frozenW + TAB_GAP) / n));
+    for (const e of els.slice(0, n)) e.style.flex = `0 0 ${frozenW}px`;
+  }
+}
+function unfreezeTabs() {
+  if (!frozenW) return;
+  frozenW = 0;
+  for (const e of $$('#tabstrip .tab')) e.style.flex = '';
+}
+$('#tabstrip').addEventListener('pointerleave', unfreezeTabs);
+// Botão do meio em lista rolável ligaria a rolagem automática do Chromium.
+for (const s of ['#tabstrip', '#vtab-list']) $(s).addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); }, true);
+
+function closeTabAnimated(id, mouse = false) {
   const el = tabEls.get(id);
+  Tip.hide();
+  if (el && mouse) freezeTabs(el);
   if (el && !settings.reduceMotion) {
     el.style.setProperty('--w', el.getBoundingClientRect().width + 'px');
     el.classList.add('leaving');
@@ -754,7 +868,10 @@ function renderTabs() {
   const ids = ws.tabs.filter((i) => S.tabs[i]);
   const keep = new Set(ids);
   for (const [id, el] of tabEls) if (!keep.has(id)) { el.remove(); tabEls.delete(id); }
-  let prev = null;
+  let prev = null, vsep = null;
+  // Abas saindo ficam no lugar enquanto encolhem; não contam na ordem.
+  const skip = (n) => { while (n?.classList?.contains('leaving')) n = n.nextSibling; return n; };
+  if (ids.some((id) => !tabEls.has(id))) unfreezeTabs();
   const pins = pinnedCount(ws);
   ids.forEach((id, i) => {
     const t = S.tabs[id];
@@ -762,13 +879,13 @@ function renderTabs() {
     const fresh = !el;
     if (fresh) { el = buildTabEl(t, vertical); tabEls.set(id, el); }
     updateTabEl(el, t);
-    const want = prev ? prev.nextSibling : list.firstChild;
+    const want = skip(prev ? prev.nextSibling : list.firstChild);
     if (want !== el) list.insertBefore(el, want);
     prev = el;
     if (vertical && i === pins - 1 && pins > 0 && ids.length > pins) {
-      let sep = el.nextSibling;
-      if (!sep || !sep.classList?.contains('vsep')) { sep = h('div.vsep'); list.insertBefore(sep, el.nextSibling); }
-      prev = sep;
+      let sep = skip(el.nextSibling);
+      if (!sep || !sep.classList?.contains('vsep')) { sep = h('div.vsep'); list.insertBefore(sep, skip(el.nextSibling)); }
+      prev = vsep = sep;
     }
     if (fresh && !settings.reduceMotion && renderTabs.ready) {
       el.classList.add('entering');
@@ -776,7 +893,7 @@ function renderTabs() {
     }
   });
   // remove separadores órfãos
-  for (const s of $$('.vsep', list)) if (s !== prev && !(s.previousSibling && s.previousSibling.classList?.contains('vtab') && S.tabs[s.previousSibling.dataset.id]?.pinned && pins && ids.length > pins)) s.remove();
+  for (const s of $$('.vsep', list)) if (s !== vsep) s.remove();
   if (!vertical) {
     let nb = $('#tabstrip .newtab-btn');
     if (!nb) nb = h('button.ib.newtab-btn', { 'aria-label': 'Nova aba', onclick: () => { newTab(''); openOmni(''); } }, svg(I.plus));
@@ -823,9 +940,11 @@ function onTabPointerDown(e, el, vertical) {
       if (center < mid) { target = s; break; }
     }
     const t = S.tabs[id];
-    const ok = (s) => !s || !!S.tabs[s.dataset.id]?.pinned === !!t.pinned || (!t.pinned && S.tabs[s.dataset.id]?.pinned === false);
+    // Fixadas ficam sempre antes das comuns: quem passa do limite para na fronteira.
+    const free = sibs.find((s) => !S.tabs[s.dataset.id]?.pinned) || null;
+    if (t.pinned ? !target || target !== free && !S.tabs[target.dataset.id]?.pinned : target && S.tabs[target.dataset.id]?.pinned) target = free;
     const currentNext = (() => { let n = el.nextSibling; while (n && !(n.classList?.contains('tab') || n.classList?.contains('vtab'))) n = n.nextSibling; return n; })();
-    if (target !== currentNext && ok(target)) {
+    if (target !== currentNext) {
       // FLIP: anima os vizinhos deslocados
       const before = new Map(sibs.map((s) => [s, s.getBoundingClientRect()]));
       list.insertBefore(el, target || (vertical ? null : $('#tabstrip .newtab-btn')));
@@ -891,23 +1010,29 @@ function renderRail() {
 
 function renderAddress() {
   const t = activeTab(), r = t && rt(t);
-  const isDl = !!(t && isDownloadsUrl(t.url));
+  const internal = !!(t && isInternalUrl(t.url));
   const omni = $('#omni');
-  $('#b-back').disabled = !(r && r.back) || isDl;
-  $('#b-fwd').disabled = !(r && r.fwd) || isDl;
-  $('#b-reload').disabled = !(t && t.url) || isDl;
+  $('#b-back').disabled = !(r && r.back) || internal;
+  $('#b-fwd').disabled = !(r && r.fwd) || internal;
+  $('#b-reload').disabled = !(t && t.url) || internal;
   const star = $('#b-star');
-  star.classList.toggle('on', !!t && !isDl && isBookmarked(t.url));
-  star.style.display = t && t.url && !isDl ? '' : 'none';
+  star.classList.toggle('on', !!t && !internal && isBookmarked(t.url));
+  star.style.display = t && t.url && !internal ? '' : 'none';
   const z = $('#o-zoom');
-  z.classList.toggle('on', !!r && !isDl && Math.abs(r.zoom - 1) > 0.01);
+  z.classList.toggle('on', !!r && !internal && Math.abs(r.zoom - 1) > 0.01);
   z.textContent = r ? Math.round(r.zoom * 100) + '%' : '';
   const sh = $('#b-shield');
-  const host = t && t.url && !isDl ? hostOf(t.url) : '';
+  const host = t && t.url && !internal ? hostOf(t.url) : '';
   const off = !settings.shield;
   sh.classList.toggle('on', !off && !!host);
   sh.classList.toggle('off', off);
-  const n = !isDl && r ? r.blocked : 0;
+  const n = !internal && r ? r.blocked : 0;
+  const vb = $('#b-vol');
+  const silent = !!host && (r.muted || t.vol === 0);
+  vb.disabled = !host;
+  vb.classList.toggle('on', !!host && (r.muted || t.vol !== undefined));
+  vb.setAttribute('aria-label', host ? `Volume da aba: ${volLabel(t)}` : 'Volume da aba');
+  if (vb._s !== silent) { vb._s = silent; vb.replaceChildren(svg(silent ? I.mute : I.vol)); }
   const badge = $('#shield-count');
   badge.textContent = n > 99 ? '99+' : n;
   badge.classList.toggle('show', false);
@@ -916,7 +1041,7 @@ function renderAddress() {
   const d = $('#o-display');
   if (!t || !t.url) { omni.classList.add('blank'); d.innerHTML = '<span class="ph">Pesquise ou digite um endereço</span>'; return; }
   omni.classList.remove('blank');
-  if (isDl) { omni.classList.remove('insecure'); d.innerHTML = '<span class="host">solas://downloads</span>'; return; }
+  if (internal) { omni.classList.remove('insecure'); d.innerHTML = `<span class="host">${escapeHtml(t.url)}</span>`; return; }
   const u = parseUrl(t.url);
   omni.classList.toggle('insecure', !!u && u.protocol === 'http:' && !/^(localhost|127\.)/.test(u.hostname));
   if (!u || !/^https?:$/.test(u.protocol)) { d.textContent = t.url; return; }
@@ -925,7 +1050,7 @@ function renderAddress() {
     if (q) { d.innerHTML = `<span class="host">${escapeHtml(q)}</span> <span>— ${escapeHtml(hostOf(t.url))}</span>`; return; }
   }
   const rest = (u.pathname === '/' ? '' : u.pathname) + u.search + u.hash;
-  d.innerHTML = `<span class="host">${escapeHtml(u.hostname.replace(/^www\./, ''))}</span><span>${escapeHtml(decodeURI(rest).slice(0, 300))}</span>`;
+  d.innerHTML = `<span class="host">${escapeHtml(u.hostname.replace(/^www\./, ''))}</span><span>${escapeHtml(safeDecode(rest).slice(0, 300))}</span>`;
 }
 
 function render() {
@@ -991,13 +1116,19 @@ const COMMANDS = [
   { n: 'Histórico', k: 'Ctrl+H', i: I.hist, run: () => historyPanel() },
   { n: 'Favoritos', k: 'Ctrl+Shift+O', i: I.star, run: () => bookmarksPanel() },
   { n: 'Extensões', i: ICONS.puzzle, run: () => ExtUI.panel() },
+  { n: 'Barra de favoritos (mostrar / esconder)', k: 'Ctrl+Shift+B', i: I.star, run: () => BmBar.toggle() },
+  { n: 'Limpar dados de navegação', i: I.trash, run: () => clearDataPanel() },
+  { n: 'Buscas com atalho', i: I.search, run: () => enginesPanel() },
+  { n: 'Vídeo em janela flutuante (Picture-in-Picture)', i: I.full, run: () => activeTab()?.url && send({ t: 'pip', id: activeTab().id }) },
+  { n: 'Traduzir página para português', i: I.globe, run: () => /^https?:/.test(activeTab()?.url || '') && translatePage(activeTab()) },
   { n: 'Importar de outro navegador', i: I.download, run: () => ImportUI.panel() },
   { n: 'Downloads', k: 'Ctrl+J', i: I.download, run: () => typeof DownloadsUI !== 'undefined' && DownloadsUI.openManager() },
   { n: 'Discord (abrir / fechar)', k: 'Ctrl+Shift+D', i: I.discord, run: () => typeof DiscordUI !== 'undefined' && DiscordUI.toggle() },
   { n: 'Cofre de senhas e autenticador', i: ICONS.lock, run: () => VaultUI.toggle() },
   { n: 'Área de IA (abrir / fechar)', k: 'Ctrl+Shift+A', i: I.ai, run: () => typeof AiUI !== 'undefined' && AiUI.toggle() },
   { n: 'WhatsApp (abrir / fechar)', k: 'Ctrl+Shift+W', i: I.whatsapp, run: () => typeof WhatsappUI !== 'undefined' && WhatsappUI.toggle() },
-  { n: 'Configurações', k: 'Ctrl+,', i: I.cog, run: () => settingsPanel() },
+  { n: 'Configurações', k: 'Ctrl+,', i: I.cog, run: () => SettingsUI.open() },
+  { n: 'Guardar esta página nos Documentos', i: ICONS.book, run: () => { const t = activeTab(); if (/^https?:/.test(t?.url || '')) send({ t: 'docPage', id: t.id }); else toast('Abra uma página da web primeiro'); } },
   { n: 'Print rápido (copia na hora)', k: 'PrtSc', i: I.capture, run: () => send({ t: 'capture', quick: true }) },
   { n: 'Capturar e editar', k: 'Shift+PrtSc', i: I.edit, run: () => send({ t: 'capture' }) },
   { n: 'Seletor de cor (conta-gotas)', k: 'Win+C', i: I.picker, run: () => send({ t: 'capture', mode: 'color' }) },
@@ -1066,7 +1197,11 @@ function updatePalette(event) {
     const raw = q.trim().replace(/^@\s*/, '');
     const url = resolveInput(raw || q);
     const direct = url && !isSearchUrl(url);
+    const eng = engineMatch(q);
+    if (eng) out.push(eng);
     if (!ql.startsWith('@')) out.push(direct ? { kind: 'go', url } : { kind: 'search', q: q.trim() });
+    Suggest.ask(q, direct);
+    if (Suggest.q === q.trim()) for (const s of Suggest.list.filter((s) => s.toLowerCase() !== ql).slice(0, 5)) out.push({ kind: 'search', q: s, sug: true });
     const tabs = tabsPool.filter((x) => m(x.title) || m(x.url)).slice(0, 5);
     for (const x of tabs) { out.push({ kind: 'tab', tab: x }); seen.add(x.url); }
     const bms = bookmarks.filter((b) => !seen.has(b.u) && (m(b.t) || m(b.u))).slice(0, 4);
@@ -1106,7 +1241,8 @@ function drawPalette() {
     if (it.head) return h('div.sg-head', null, it.head);
     let icon, title, sub = '', tag = '';
     if (it.kind === 'go') { icon = svg(I.globe); title = it.url.replace(/^https:\/\//, ''); tag = 'Abrir'; }
-    else if (it.kind === 'search') { icon = svg(I.search); title = it.q; sub = '— ' + (SEARCH[settings.search] || SEARCH.google).name; tag = 'Pesquisar'; }
+    else if (it.kind === 'eng') { icon = svg(I.search); title = it.q; sub = '— ' + it.e.n; tag = it.e.k; }
+    else if (it.kind === 'search') { icon = svg(I.search); title = it.q; sub = it.sug ? '' : '— ' + (SEARCH[settings.search] || SEARCH.google).name; tag = it.sug ? '' : 'Pesquisar'; }
     else if (it.kind === 'tab') {
       icon = favEl(it.tab.fav, it.tab.url, it.tab.title); title = it.tab.title || hostOf(it.tab.url); sub = hostOf(it.tab.url);
       const w = wsOf(it.tab); tag = w && w.id !== S.activeWs ? `${w.icon} ${w.name}` : 'Ir para a aba';
@@ -1144,6 +1280,7 @@ function choosePalette(it, e = {}) {
   switch (it.kind) {
     case 'go': open(it.url); break;
     case 'search': open(searchUrl(it.q)); break;
+    case 'eng': open(engineUrl(it.e, it.q)); break;
     case 'tab': activate_(it.tab.id, { sound: true }); break;
     case 'bm': open(it.b.u); break;
     case 'hist': open(it.e.u); break;
@@ -1153,6 +1290,7 @@ function choosePalette(it, e = {}) {
 
 $('#omni').addEventListener('mousedown', (e) => {
   if (e.target.closest('button') || e.target.id === 'o-zoom') return;
+  if (e.target.closest('#o-lock')) { e.preventDefault(); SitePanel.open(); return; }
   if (!$('#omni').classList.contains('editing')) { e.preventDefault(); openOmni(); }
 });
 $('#o-zoom').addEventListener('click', () => { const t = activeTab(); if (t) send({ t: 'zoom', id: t.id, v: 1 }); });
@@ -1171,7 +1309,7 @@ $('#o-input').addEventListener('keydown', (e) => {
   };
   if (e.key === 'ArrowDown') { e.preventDefault(); sel(1); }
   else if (e.key === 'ArrowUp') { e.preventDefault(); sel(-1); }
-  else if (e.key === 'Enter') { e.preventDefault(); const it = Pal.items[Pal.sel]; choosePalette(e.altKey || e.shiftKey ? null : it, e); }
+  else if (e.key === 'Enter') { e.preventDefault(); const it = Pal.items[Pal.sel]; choosePalette(e.shiftKey ? null : it, e); }
   else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeOmni(); }
 });
 $('#o-input').addEventListener('blur', () => setTimeout(() => {
@@ -1260,6 +1398,7 @@ function tabMenu(id, at) {
     !r.managed && { label: r.muted ? 'Ativar som' : 'Silenciar aba', icon: r.muted ? I.vol : I.mute, run: () => toggleMute(id) },
     { label: 'Mover para outro espaço…', icon: I.move, run: () => moveMenu(id, at) },
     t.url && { label: 'Copiar endereço', icon: I.copy, run: () => { navigator.clipboard.writeText(t.url); toast('Endereço copiado'); } },
+    /^https?:/.test(t.url || '') && { label: 'Guardar nos Documentos', icon: ICONS.book, run: () => send({ t: 'docPage', id }) },
     '-',
     { label: 'Fechar aba', icon: I.x, key: 'Ctrl+W', run: () => closeTabAnimated(id) },
     wsOf(t).tabs.length > 1 && { label: 'Fechar outras abas', icon: I.trash, danger: true, run: () => { for (const x of [...wsOf(t).tabs]) if (x !== id && !S.tabs[x].pinned) closeTab(x, { sound: false }); Sound.play('close'); activate_(id); } },
@@ -1311,9 +1450,13 @@ function mainMenu() {
     t && t.url && { el: zoomRow },
     t && t.url && { label: 'Localizar na página', icon: I.find, key: 'Ctrl+F', run: openFind },
     t && t.url && { label: 'Imprimir…', icon: I.print, key: 'Ctrl+P', run: () => send({ t: 'print', id: t.id }) },
+    t && /^https?:/.test(t.url) && { label: 'Traduzir para português', icon: I.globe, run: () => translatePage(t) },
+    t && t.url && { label: 'Vídeo em janela flutuante', icon: I.full, run: () => send({ t: 'pip', id: t.id }) },
     t && t.url && '-',
     { label: 'Histórico', icon: I.hist, key: 'Ctrl+H', run: historyPanel },
     { label: 'Favoritos', icon: I.star, key: 'Ctrl+Shift+O', run: () => bookmarksPanel() },
+    !BOOT.incognito && { label: settings.bmBar ? 'Esconder barra de favoritos' : 'Mostrar barra de favoritos', icon: I.star, key: 'Ctrl+Shift+B', run: () => BmBar.toggle() },
+    { label: 'Limpar dados…', icon: I.trash, run: clearDataPanel },
     { label: 'Extensões', icon: ICONS.puzzle, run: () => ExtUI.panel() },
     { label: 'Downloads', icon: I.download, key: 'Ctrl+J', run: () => typeof DownloadsUI !== 'undefined' && DownloadsUI.openManager() },
     { label: settings.orientation === 'side' ? 'Abas no topo' : 'Abas na lateral', icon: settings.orientation === 'side' ? I.topb : I.side, key: 'Ctrl+B', run: toggleOrientation },
@@ -1325,7 +1468,7 @@ function mainMenu() {
     { label: 'Seletor de cor', icon: I.picker, key: sysStatus.prt !== false && settings.colorKey ? 'Win+C' : null, run: () => send({ t: 'capture', mode: 'color' }) },
     { label: 'Desempenho e memória', icon: I.chip, run: perfPanel },
     t && t.url && { label: 'Ferramentas do desenvolvedor', icon: I.code, key: 'F12', run: () => send({ t: 'devtools', id: t.id }) },
-    { label: 'Configurações', icon: I.cog, key: 'Ctrl+,', run: settingsPanel },
+    { label: 'Configurações', icon: I.cog, key: 'Ctrl+,', run: () => SettingsUI.open() },
     { label: 'Sair do Solas', icon: I.exit, run: () => quit(true) },
   ], $('#b-menu'), { align: 'right' });
 }
@@ -1339,87 +1482,6 @@ function sheet(title, content, { width = 560, onClose } = {}) {
   Pop.show(el, { mode: 'blur', onClose });
   Sound.play('open');
   return el;
-}
-
-function defaultBrowserRow(active) {
-  return UI.row('Navegador padrão', active ? 'O Solas abre links HTTP e HTTPS' : 'Confirme a escolha nas configurações do Windows',
-    UI.button(active ? 'Gerenciar' : 'Definir como padrão', {
-      variant: active ? '' : 'primary', onClick: () => send({ t: 'defaultBrowser', open: true })
-    }));
-}
-
-function settingsPanel() {
-  const browser = h('div.sec', null, h('h3', null, 'Navegação'), defaultBrowserRow(sysStatus.defaultBrowser));
-  browser.id = 'default-browser';
-  send({ t: 'defaultBrowser' });
-  const apply = () => { applyAppearance(); render(); save('settings'); };
-  const vol = UI.slider({ min: 0, max: 1, step: 0.05, value: settings.volume, label: 'Volume', onInput: (v) => { settings.volume = v; save('settings'); }, onChange: () => Sound.play('star') });
-  const search = UI.select(Object.entries(SEARCH).map(([k, v]) => [k, v.name, { hint: new URL(v.url).hostname.replace(/^www\./, '') }]), settings.search, (v) => { settings.search = v; save('settings'); }, { label: 'Mecanismo de pesquisa' });
-  sheet('Configurações', [
-    browser,
-    h('div.sec', null, h('h3', null, 'Aparência'),
-      UI.row('Posição das abas', 'Vale para todos os espaços', UI.seg([['top', 'No topo'], ['side', 'Na lateral']], settings.orientation, (v) => { settings.orientation = v; apply(); })),
-      UI.row('Tema', null, UI.seg([['auto', 'Sistema'], ['dark', 'Escuro'], ['light', 'Claro']], settings.theme, (v) => { settings.theme = v; apply(); })),
-      UI.row('Material da janela', 'Acrylic desfoca o que está atrás · Mica tinge com o papel de parede', UI.seg([['acrylic', 'Acrylic'], ['mica', 'Mica'], ['solid', 'Sólido']], settings.material, (v) => { settings.material = v; send({ t: 'material', v, dark: body.classList.contains('dark') }); apply(); })),
-      UI.row('Lateral de espaços', null, UI.toggle(!settings.railHidden, (v) => { settings.railHidden = !v; apply(); })),
-      UI.row('Fundo ASCII na página inicial', 'Animado e reage ao mouse · pausa fora da home', UI.toggle(settings.asciiBg, (v) => { settings.asciiBg = v; apply(); })),
-      UI.row('Reduzir movimento', null, UI.toggle(settings.reduceMotion, (v) => { settings.reduceMotion = v; apply(); }))),
-    h('div.sec', null, h('h3', null, 'Busca'), UI.row('Mecanismo de pesquisa', null, search)),
-    h('div.sec', null, h('h3', null, 'Sons da interface'),
-      UI.row('Sons', 'Cliques, abas e transições', UI.toggle(settings.sounds, (v) => { settings.sounds = v; save('settings'); })),
-      UI.row('Volume', null, vol)),
-    h('div.sec', null, h('h3', null, 'Senhas e importação'),
-      UI.row('Cofre', 'Senhas, autenticador 2FA e notas seguras com senha mestra (AES-256)', UI.button('Abrir Cofre', { icon: ICONS.shieldCheck, onClick: () => { Pop.hide({ instant: true, silent: true }); VaultUI.open(); } })),
-      UI.row('Senhas salvas', 'Criptografadas com o Windows (DPAPI) · só este usuário do PC abre', UI.button('Gerenciar', { icon: ICONS.lock, onClick: () => PwUI.panel() })),
-      UI.row('Importar de outro navegador', 'Favoritos com pastas, histórico, senhas, abas, endereços e extensões', UI.button('Importar', { icon: I.download, onClick: () => ImportUI.panel() })),
-      UI.row('Endereços salvos', 'Aparecem ao preencher um formulário de entrega ou cadastro', UI.button('Gerenciar', { icon: ICONS.mapPin, onClick: () => addressPanel() })),
-      UI.row('Oferecer para salvar senhas', 'Pergunta depois de entrar num site, só se a senha for nova ou tiver mudado', UI.toggle(settings.pwOffer, (v) => { settings.pwOffer = v; save('settings'); PwUI.sync(); })),
-      UI.row('Preencher logins', 'Ao clicar no campo de login aparecem as contas salvas daquele site', UI.toggle(settings.pwFill, (v) => { settings.pwFill = v; save('settings'); PwUI.sync(); })),
-      UI.row('Preencher sozinho', 'Usuário e senha entram assim que a página de login abre', UI.toggle(settings.pwAuto !== false, (v) => { settings.pwAuto = v; save('settings'); PwUI.sync(); }))),
-    h('div.sec', null, h('h3', null, 'Extensões'),
-      UI.row('Extensões do Chrome', 'Instale da Chrome Web Store, fixe na barra, ligue e desligue', UI.button('Gerenciar', { icon: ICONS.puzzle, onClick: () => ExtUI.panel() }))),
-    h('div.sec', null, h('h3', null, 'Proteção'),
-      UI.row('Bloquear anúncios (uBlock Origin)', shieldReady ? 'uBlock Origin ativo em todas as abas' : 'Baixando o uBlock Origin…', UI.toggle(settings.shield, (v) => { settings.shield = v; syncShield(); renderAddress(); })),
-      shieldReady ? UI.row('Painel do uBlock', 'Listas, filtros e sites liberados', UI.button('Abrir', { onClick: openUbo })) : null),
-    h('div.sec', null, h('h3', null, 'Sistema'),
-      UI.row('Continuar na bandeja ao fechar', 'O que está tocando segue tocando · a captura fica sempre à mão', UI.toggle(settings.bgRun, (v) => { settings.bgRun = v; save('settings'); })),
-      UI.row('Iniciar com o Windows', 'Abre discreto, direto na bandeja', UI.toggle(!!sysStatus.autostart, (v) => { sysStatus.autostart = v; send({ t: 'autostart', v }); }))),
-    h('div.sec', null, h('h3', null, 'Captura de tela'),
-      UI.row('Capturar agora', 'Funciona em qualquer lugar do Windows, não só no Solas', UI.button('Capturar', { icon: I.capture, onClick: () => { Pop.hide({ instant: true, silent: true }); send({ t: 'capture' }); } })),
-      UI.row('Tecla Print Screen', prtNote(), UI.toggle(settings.capPrtSc, (v) => { settings.capPrtSc = v; save('settings', 0); })),
-      UI.row('Atalho alternativo', 'Abre o editor · sempre ativo', UI.kbd('Alt+Shift+S')),
-      UI.row('Salvar uma cópia', 'Além de copiar, guarda o PNG em Imagens › Solas', UI.toggle(settings.capSave, (v) => { settings.capSave = v; save('settings'); }))),
-    h('div.sec', null, h('h3', null, 'Seletor de cor'),
-      UI.row('Win+C abre o conta-gotas', 'Clique copia a cor · botão direito abre o painel completo', UI.toggle(settings.colorKey, (v) => { settings.colorKey = v; save('settings', 0); })),
-      UI.row('Painel de cores', 'Roda de cor, variações, contraste e todos os formatos', UI.button('Abrir', { icon: I.picker, onClick: () => { Pop.hide({ instant: true, silent: true }); send({ t: 'picker' }); } }))),
-    h('div.sec', null, h('h3', null, 'Vídeos de links copiados'),
-      UI.row('Oferecer download ao copiar um link', 'YouTube, X, Instagram, TikTok, Facebook, Pinterest, Reddit, Vimeo, Twitch, Threads, Bluesky e outros · salva em Downloads', UI.toggle(settings.dlWatch, (v) => { settings.dlWatch = v; save('settings', 0); })),
-      UI.row('Qualidade preferida', 'O card sempre deixa trocar na hora', UI.seg([['0', 'Máxima'], ['1080', '1080p'], ['720', '720p'], ['480', '480p']], String(settings.dlQ), (v) => { settings.dlQ = Number(v); save('settings', 0); }, { size: 'sm' })),
-      UI.row('Plano B no X (fxtwitter)', 'Se o X esconder o vídeo, pergunta ao fxtwitter.com pelo endereço do MP4 · só o link do post é enviado', UI.toggle(settings.dlFx, (v) => { settings.dlFx = v; save('settings', 0); })),
-      UI.row('Posts que pedem login', 'Entre no site pelo Solas uma vez: o download usa a sua sessão daqui, sem senha', null),
-      UI.row('Ferramentas', 'yt-dlp, FFmpeg e Deno ficam em AppData › Solas › tools · o yt-dlp se atualiza todo dia', UI.actions(
-        UI.button('Atualizar agora', { size: 'sm', onClick: () => send({ t: 'dlUpdate' }) }),
-        UI.button('Abrir Downloads', { size: 'sm', onClick: () => send({ t: 'dlFolder' }) })))),
-    h('div.sec', null, h('h3', null, 'Área de IA Agêntica'),
-      UI.row('Central multi-assinaturas de IA', 'Conecte múltiplas contas Claude Code e OpenAI Codex com medidor de quota ao vivo', UI.button('Abrir Área de IA', { icon: I.ai, onClick: () => { Pop.hide({ instant: true, silent: true }); AiUI.open(); } }))),
-    h('div.sec', null, h('h3', null, 'Discord integrado'),
-      UI.row('Cliente Discord nativo em Rust', 'Conexão direta via Gateway zlib-stream · sem Discord Web · token em Windows DPAPI', UI.button('Abrir Discord', { icon: I.discord, onClick: () => { Pop.hide({ instant: true, silent: true }); DiscordUI.open(); } })),
-      UI.row('Estilo visual do Discord', null, UI.seg([['glass', 'Vidro Solas'], ['classic', 'Clássico']], settings.dcTheme || 'glass', (v) => { settings.dcTheme = v; DiscordUI.syncLayoutVars(); save('settings'); })),
-      UI.row('Conectar automaticamente ao iniciar', 'Mantém notificações de DMs e menções em segundo plano', UI.toggle(settings.dcAutoConnect !== false, (v) => { settings.dcAutoConnect = v; save('settings'); }))),
-    h('div.sec', null, h('h3', null, 'WhatsApp integrado'),
-      UI.row('WhatsApp Web na gaveta', 'A página oficial, com a sua sessão guardada só neste PC · Ctrl+Shift+W', UI.button('Abrir WhatsApp', { icon: I.whatsapp, onClick: () => { Pop.hide({ instant: true, silent: true }); WhatsappUI.open(); } })),
-      UI.row('Receber em segundo plano', 'Avisos de mensagem e agentes com a gaveta fechada · desligado, fecha após 2 min e libera a memória', UI.toggle(settings.waAutoConnect !== false, (v) => { settings.waAutoConnect = v; WhatsappUI.setKeep(v); save('settings'); }))),
-    h('div.sec', null, h('h3', null, 'Desempenho'),
-      UI.row('Suspender abas em segundo plano', 'Abas paradas há 30 s dormem e acordam na hora · nunca as que tocam som', UI.toggle(settings.suspendBg, (v) => { settings.suspendBg = v; save('settings'); syncPower(); })),
-      UI.row('Ultraeconomia automática', 'Ao abrir jogo ou app em tela cheia, ou com a memória apertada · não pausa vídeo, música ou podcast', UI.toggle(settings.autoEco, (v) => { settings.autoEco = v; save('settings'); syncPower(); })),
-      UI.row('Modo ultraleve', 'Menos processos e rasterização econômica. Vale após reiniciar.', UI.toggle(settings.ultraLight, (v) => { settings.ultraLight = v; save('settings', 0); toast('Reinicie o Solas para aplicar'); })),
-      UI.row('Medidor de memória', null, h('button.btn', { onclick: () => perfPanel() }, 'Abrir'))),
-    h('div.sec', null, h('h3', null, 'Sobre'),
-      UI.row('Atualizar automaticamente', 'Baixa as versões novas em segundo plano e aplica ao reiniciar · nunca interrompe o que você faz', UI.toggle(settings.autoUpdate !== false, (v) => { settings.autoUpdate = v; save('settings'); syncSys(); })),
-      UI.row('Atualizações', 'Verifica agora se há uma versão nova no GitHub', UI.button('Checar agora', { icon: I.download, onClick: () => { send({ t: 'updateCheck' }); toast('Procurando atualizações…'); } })),
-      UI.row('Boas-vindas', 'Refaça a apresentação e a importação inicial', UI.button('Rever', { onClick: () => Onboarding.open() })),
-      h('div', { style: 'color:var(--text2);font-size:12px;line-height:1.6' }, `Solas ${BOOT.version || ''} · motor WebView2 (Chromium do sistema) · bloqueio adblock-rust.`, h('br'), 'Dados em %LOCALAPPDATA%\\Solas.')),
-  ]);
 }
 
 function addressPanel() {
@@ -1438,22 +1500,6 @@ function syncSys() {
     dlWatch: settings.dlWatch, dlFx: settings.dlFx, dlQ: settings.dlQ, autoUpdate: settings.autoUpdate !== false,
     sounds: settings.sounds, volume: settings.volume, dark: !body.classList.contains('light') });
 }
-// A tecla pode estar reservada pela Ferramenta de Captura do Windows: avisa e leva até a opção.
-function prtNote() {
-  const el = h('span.prt-note');
-  const fix = h('button.linkish', { type: 'button', onclick: () => send({ t: 'openKeyboardSettings' }) }, 'Abrir essa opção');
-  const draw = () => {
-    const taken = settings.capPrtSc && sysStatus.prt === false;
-    el.replaceChildren(
-      !settings.capPrtSc ? 'Desligada: a tecla volta para o Windows'
-        : taken ? 'Não deu para pegar a tecla. Se o Windows abrir a Ferramenta de Captura, desligue “Usar a tecla Print Screen para abrir a captura de tela”. '
-          : 'PrtSc copia na hora · Shift+PrtSc abre o editor',
-      taken ? fix : '');
-  };
-  draw(); prtNote.draw = draw;
-  return el;
-}
-
 function syncPower() { send({ t: 'power', suspend: settings.suspendBg, eco: settings.autoEco }); }
 
 function syncShield() {
@@ -1531,7 +1577,8 @@ function historyPanel() {
       const label = d.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
       if (label !== day) { day = label; out.push(h('div.hist-day', null, label)); }
       const it = h('div.hist-item', null, favEl(e.f, e.u, e.t), h('span.ht', null, e.t || hostOf(e.u)), h('span.hu', null, hostOf(e.u)),
-        h('span.hm', null, d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })));
+        h('span.hm', null, d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })),
+        UI.iconButton(I.x, { label: 'Remover do histórico', onClick: (ev) => { ev.stopPropagation(); history = history.filter((x) => x !== e); histIdx.delete(e.u); save('history'); draw(); } }));
       it.addEventListener('click', () => { Pop.hide({ instant: true }); const t = activeTab(); if (t && !t.url) go(e.u); else newTab(e.u); });
       out.push(it);
     }
@@ -1541,8 +1588,8 @@ function historyPanel() {
   q.addEventListener('input', draw);
   draw();
   sheet('Histórico', [qF, list, h('div.dlg-actions', null, h('button.btn.danger', {
-    onclick: () => { history = []; histIdx.clear(); save('history', 0); draw(); toast('Histórico apagado'); },
-  }, 'Limpar histórico'))], { width: 640 });
+    onclick: () => clearDataPanel(),
+  }, 'Limpar dados…'))], { width: 640 });
   setTimeout(() => q.focus(), 60);
 }
 
@@ -1633,13 +1680,16 @@ const Switcher = {
     }
   },
   draw() {
-    const visible = this.list.slice(0, 9);
-    this.el.replaceChildren(...visible.map((id, i) => {
+    const MAX = 9, from = clamp(this.idx - 4, 0, Math.max(0, this.list.length - MAX));
+    const rest = this.list.length - from - MAX;
+    const more = (n) => (n > 0 ? [h('div.sw-more', null, `+${n}`)] : []);
+    this.el.replaceChildren(...more(from), ...this.list.slice(from, from + MAX).map((id, k) => {
+      const i = from + k;
       const t = S.tabs[id];
       const c = h('div.sw' + (i === this.idx ? '.sel' : ''), { role: 'option' }, favEl(t.fav, t.url, t.title), h('span', null, t.url ? (t.title || hostOf(t.url)) : 'Nova aba'));
       c.addEventListener('click', () => { this.idx = i; this.commit(); });
       return c;
-    }));
+    }), ...more(rest));
     if (this.el.isConnected) placeAt(this.el, null);
   },
   commit() {
@@ -1657,7 +1707,7 @@ function toggleBookmark() {
   const t = activeTab(); if (!t || !t.url) return;
   if (isBookmarked(t.url)) { bookmarks = bookmarks.filter((b) => b.u !== t.url); Sound.play('unstar'); toast('Removido dos favoritos'); }
   else { bookmarks.unshift({ u: t.url, t: t.title, f: t.fav }); Sound.play('star'); toast('★ Adicionado aos favoritos'); }
-  save('bookmarks'); renderAddress();
+  saveBookmarks();
 }
 function toggleOrientation() {
   settings.orientation = settings.orientation === 'side' ? 'top' : 'side';
@@ -1678,6 +1728,7 @@ function quit(force = false) {
 
 function recordVisit(t) {
   if (!t.url || !/^https?:/.test(t.url)) return;
+  rt(t).seen = t.url;
   let e = histIdx.get(t.url);
   if (e) { e.n = (e.n || 1) + 1; e.ts = Date.now(); e.t = t.title || e.t; e.f = t.fav || e.f; history = [e, ...history.filter((x) => x !== e)]; }
   else { e = { u: t.url, t: t.title, f: t.fav, ts: Date.now(), n: 1 }; history.unshift(e); histIdx.set(t.url, e); }
@@ -1728,12 +1779,14 @@ function handleCombo(k) {
       if (typeof AiUI !== 'undefined' && AiUI.isOpen() && (AiUI.isFloatingOpen() || $('#ai-drawer')?.contains(document.activeElement))) {
         if (AiUI.openSearch()) return true;
       }
+      if (SettingsUI.visible()) { SettingsUI.focusSearch(); return true; }
       openFind(); return true;
     case 'ctrl+h': historyPanel(); return true;
     case 'ctrl+shift+o': bookmarksPanel(); return true;
+    case 'ctrl+shift+b': BmBar.toggle(); return true;
     case 'ctrl+j': if (typeof DownloadsUI !== 'undefined') DownloadsUI.openManager(); return true;
     case 'ctrl+b': toggleOrientation(); return true;
-    case 'ctrl+,': settingsPanel(); return true;
+    case 'ctrl+,': SettingsUI.open(); return true;
     case 'f11': send({ t: 'fullscreen' }); return true;
     case 'ctrl+shift+m': if (t) toggleMute(t.id); return true;
     case 'ctrl+shift+s': toggleFocus(); return true;
@@ -1790,9 +1843,10 @@ $('#b-reload').onclick = () => { const t = activeTab(); if (!t) return; send({ t
 $('#b-star').onclick = toggleBookmark;
 $('#b-geo').onclick = () => typeof GeoUI !== 'undefined' && GeoUI.open();
 $('#b-shield').onclick = shieldPanel;
+$('#b-vol').onclick = () => { const t = activeTab(); if (t) volumePanel(t.id, $('#b-vol')); };
 $('#b-downloads').onclick = () => typeof DownloadsUI !== 'undefined' && DownloadsUI.openPopover();
 $('#b-menu').onclick = mainMenu;
-$('#b-settings').onclick = settingsPanel;
+$('#b-settings').onclick = () => SettingsUI.open();
 $('#b-vault').onclick = () => VaultUI.toggle();
 $('#ws-add').onclick = () => wsDialog();
 $('#vnew').onclick = () => { newTab(''); openOmni(''); };
@@ -1859,9 +1913,23 @@ window.solas = {
         if (t && t.url !== m.v) DevPanel.close(m.id);
         if (!t || !m.v || m.v === 'about:blank' && t.url) return;
         t.url = m.v;
-        if (isActive) renderAddress();
+        if (m.doc === false && !t.aiPrivate) {
+          // Espera o site trocar o título e ignora trocas em sequência (mapas, filtros) e só de #âncora.
+          clearTimeout(r.spa);
+          r.spa = setTimeout(() => {
+            const base = (u) => (u || '').split('#')[0];
+            if (S.tabs[t.id] === t && t.url === m.v && !r.loading && base(r.seen) !== base(m.v)) recordVisit(t);
+          }, 1200);
+        }
+        if (isActive) { showStatus(''); renderAddress(); }
         if (!t.aiPrivate) save('session');
         break;
+      case 'status': if (isActive) showStatus(m.v); break;
+      case 'siteInfo': SitePanel.recv(m); break;
+      case 'suggest': Suggest.recv(m); break;
+      case 'bookmarkOps': applyBookmarkOps(m.ops); break;
+      case 'cleared': toast(m.ok ? 'Dados apagados' : 'Não foi possível apagar os dados'); break;
+      case 'pipNone': toast('Nenhum vídeo para destacar nesta página'); break;
       case 'loading':
         if (!t) return;
         r.loading = m.v;
@@ -1920,6 +1988,12 @@ window.solas = {
         if (!t) return;
         r.zoom = m.v; if (isActive) renderAddress();
         break;
+      case 'siteZoom': {
+        const z = { ...settings.siteZoom };
+        if (Math.abs(m.v - 1) < 0.001) delete z[m.host]; else z[m.host] = m.v;
+        settings.siteZoom = z; save('settings');
+        break;
+      }
       case 'closeReq':
         if (t) closeTabAnimated(t.id);
         break;
@@ -1932,12 +2006,12 @@ window.solas = {
         const idx = opener ? w.tabs.indexOf(opener.id) + 1 : w.tabs.length;
         w.tabs.splice(Math.max(idx, pinnedCount(w)), 0, m.id);
         Sound.play('pop');
-        activate_(m.id);
+        if (m.bg) { w.mru.push(m.id); render(); save('session'); } else activate_(m.id);
         break;
       }
       case 'openUrl': {
         const opener = S.tabs[m.opener];
-        newTab(m.url, { after: opener ? opener.id : null, ws: opener ? opener.ws : null });
+        newTab(m.url, { after: opener ? opener.id : null, ws: opener ? opener.ws : null, activate: !m.bg });
         break;
       }
       case 'accel':
@@ -1949,7 +2023,7 @@ window.solas = {
         body.classList.toggle('fs', m.fs);
         break;
       case 'focus':
-        if (m.v && $('#default-browser')) send({ t: 'defaultBrowser' });
+        if (m.v && SettingsUI.visible()) send({ t: 'defaultBrowser' });
         body.classList.toggle('unfocused', !m.v);
         break;
       case 'requestClose': quit(!!m.quit); break;
@@ -1957,20 +2031,20 @@ window.solas = {
         body.classList.toggle('intray', !!m.v);
         if (!m.v && typeof Ascii !== 'undefined') Ascii.kick();
         break;
-      case 'openSettings': Pop.hide({ instant: true, silent: true }); settingsPanel(); break;
+      case 'openSettings': SettingsUI.open(); break;
       case 'openWhatsapp': typeof WhatsappUI !== 'undefined' && WhatsappUI.openChat(m.jid); break;
       case 'openDiscord': typeof DiscordUI !== 'undefined' && DiscordUI.openChannel(m.channelId); break;
       case 'defaultBrowser':
         if (m.error) { toast('Não foi possível registrar o Solas no Windows'); break; }
         sysStatus.defaultBrowser = m.active;
-        $('#default-browser')?.lastElementChild?.replaceWith(defaultBrowserRow(m.active));
+        SettingsUI.sync();
         break;
       case 'sysStatus':
         Object.assign(sysStatus, m);
-        prtNote.draw && prtNote.draw();
+        SettingsUI.sync();
         break;
       case 'shieldReady':
-        shieldReady = true; uboId = m.id || uboId;
+        shieldReady = true; uboId = m.id || uboId; SettingsUI.sync();
         break;
       case 'geoState': case 'geoSearch': case 'geoReverse':
         typeof GeoUI !== 'undefined' && GeoUI.recv(m);

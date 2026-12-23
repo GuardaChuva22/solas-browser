@@ -5,7 +5,7 @@
 //! - Agentes: o MCP Hub (`solas.exe --mcp-hub`) chama uma ponte HTTP em 127.0.0.1 com segredo no caminho
 //!   (`<data>/ai/whatsapp.json`). A ponte lê a página (`wa_page.js`, mundo isolado) e age com mouse e
 //!   teclado reais. A lista de conversas vem do banco local da página, sem abrir nem marcar nada como lido.
-//! - Envio NUNCA é direto: sempre passa pelo cartão de confirmação.
+//! - Envio NUNCA é direto: sempre passa pelo cartão de confirmação daqui ou pelo de aprovações (`ai/guard.rs`).
 use super::*;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -89,6 +89,19 @@ fn token() -> String {
         let _ = BCryptGenRandom(None, &mut b, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
     }
     b.iter().map(|x| format!("{:02x}", x)).collect()
+}
+
+/// Argumento com a senha de uso único de uma mensagem que o usuário já aprovou no cartão do agente.
+pub const APPROVED: &str = "_approved";
+static APPROVALS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Só o processo do Solas gera e confere; um agente não tem como inventar uma.
+pub fn approve_once() -> String {
+    let t = token();
+    if let Ok(mut l) = APPROVALS.lock() { l.push(t.clone()); }
+    t
+}
+fn approved(t: &str) -> bool {
+    APPROVALS.lock().is_ok_and(|mut l| l.iter().position(|x| x == t).map(|i| l.remove(i)).is_some())
 }
 
 /// Página do painel. Em desenvolvimento dá para apontar para uma cópia de teste.
@@ -690,26 +703,28 @@ fn run(sh: &Shared, tool: &str, a: &Value) -> std::result::Result<String, String
             Ok(if out.is_empty() { format!("Nenhuma mensagem com \"{q}\".") } else { out.join("\n") })
         }
         // A espera pela confirmação não pode segurar as leituras.
-        "whatsapp_send" => { drop(turn); send(sh, &list, &s("chat"), a["text"].as_str().unwrap_or("").trim_end()) }
+        "whatsapp_send" => { drop(turn); send(sh, &list, &s("chat"), a["text"].as_str().unwrap_or("").trim_end(), approved(&s(APPROVED))) }
         _ => Err(format!("Ferramenta desconhecida: {tool}")),
     }
 }
 
-fn send(sh: &Shared, list: &[Chat], chat: &str, text: &str) -> std::result::Result<String, String> {
+fn send(sh: &Shared, list: &[Chat], chat: &str, text: &str, approved: bool) -> std::result::Result<String, String> {
     if read_only(&sh.dir) {
         return Err("O WhatsApp está em \"Só leitura\" nas Conexões do Solas: envio desligado pelo usuário.".into());
     }
     if text.trim().is_empty() { return Err("Informe `text`.".into()); }
     let c = resolve(list, chat)?;
-    let id = token();
-    let (tx, rx) = mpsc::channel();
-    if let Ok(mut m) = sh.pending.lock() { m.insert(id.clone(), tx); }
-    sh.emit("aiConfirm", json!({ "id": id, "to": c.name, "phone": if c.phone.is_empty() { String::new() } else { format!("+{}", c.phone) }, "text": text, "secs": CONFIRM_SECS }));
-    let ok = rx.recv_timeout(Duration::from_secs(CONFIRM_SECS)).unwrap_or(false);
-    if let Ok(mut m) = sh.pending.lock() { m.remove(&id); }
-    sh.emit("aiConfirmClose", json!({ "id": id }));
-    if !ok {
-        return Ok(format!("NÃO enviado: o usuário recusou (ou não respondeu em {CONFIRM_SECS} s). Não tente de novo sem ele pedir."));
+    if !approved {
+        let id = token();
+        let (tx, rx) = mpsc::channel();
+        if let Ok(mut m) = sh.pending.lock() { m.insert(id.clone(), tx); }
+        sh.emit("aiConfirm", json!({ "id": id, "to": c.name, "phone": if c.phone.is_empty() { String::new() } else { format!("+{}", c.phone) }, "text": text, "secs": CONFIRM_SECS }));
+        let ok = rx.recv_timeout(Duration::from_secs(CONFIRM_SECS)).unwrap_or(false);
+        if let Ok(mut m) = sh.pending.lock() { m.remove(&id); }
+        sh.emit("aiConfirmClose", json!({ "id": id }));
+        if !ok {
+            return Ok(format!("NÃO enviado: o usuário recusou (ou não respondeu em {CONFIRM_SECS} s). Não tente de novo sem ele pedir."));
+        }
     }
     let _turn = sh.turn.lock().unwrap_or_else(|e| e.into_inner());
     sh.work(list, || {

@@ -37,6 +37,8 @@ type request struct {
 	Header      map[string]string
 	Body        any
 	ContentType string
+	// Big allows bodies past maxBody and a longer wait (attachments, media).
+	Big bool
 }
 
 // do sends req, retrying rate limits, server errors and dropped connections
@@ -59,6 +61,10 @@ func do(ctx context.Context, req request) ([]byte, http.Header, error) {
 	if req.Method == "" {
 		req.Method = http.MethodGet
 	}
+	client, limit := httpClient, int64(maxBody)
+	if req.Big {
+		client, limit = longClient, 64<<20
+	}
 	var last error
 	for attempt := 0; attempt < 3; attempt++ {
 		var body io.Reader
@@ -76,7 +82,7 @@ func do(ctx context.Context, req request) ([]byte, http.Header, error) {
 		for k, v := range req.Header {
 			r.Header.Set(k, v)
 		}
-		resp, err := httpClient.Do(r)
+		resp, err := client.Do(r)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, nil, ctx.Err()
@@ -87,12 +93,12 @@ func do(ctx context.Context, req request) ([]byte, http.Header, error) {
 			}
 			continue
 		}
-		data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+		data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		resp.Body.Close()
 		if err != nil {
 			return nil, nil, err
 		}
-		if len(data) > maxBody {
+		if int64(len(data)) > limit {
 			return nil, nil, errors.New("a resposta da API é grande demais")
 		}
 		switch {

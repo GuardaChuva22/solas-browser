@@ -150,7 +150,7 @@ const ImportUI = (() => {
       if (history.length > HIST_MAX) for (const x of history.splice(HIST_MAX)) histIdx.delete(x.u);
       save('history', 0);
     }
-    if ((m.bookmarks || []).length) save('bookmarks', 0);
+    if ((m.bookmarks || []).length) { save('bookmarks', 0); BmBar.render(); }
     // abas: um espaço próprio; cada uma só carrega quando for aberta
     const open = new Set(Object.values(S.tabs).map((t) => t.url));
     const tabs = (m.tabs || []).filter((t) => !open.has(t.u));
@@ -276,7 +276,8 @@ function bookmarksPanel() {
   const open = (u) => { Pop.hide({ instant: true }); const t = activeTab(); if (t && !t.url) go(u); else newTab(u); };
   const row = (b, depth) => {
     const el = h('div.hist-item.bm-item', { style: `--d:${depth}`, title: b.u }, favEl(b.f, b.u, b.t), h('span.ht', null, b.t || hostOf(b.u)), h('span.hu', null, hostOf(b.u)),
-      UI.iconButton(ICONS.trash, { label: 'Remover', onClick: (e) => { e.stopPropagation(); bookmarks = bookmarks.filter((x) => x !== b); save('bookmarks'); renderAddress(); draw(); } }));
+      UI.iconButton(ICONS.pencil, { label: 'Editar', onClick: (e) => { e.stopPropagation(); bookmarkEdit(b, () => bookmarksPanel()); } }),
+      UI.iconButton(ICONS.trash, { label: 'Remover', onClick: (e) => { e.stopPropagation(); bookmarks = bookmarks.filter((x) => x !== b); saveBookmarks(); draw(); } }));
     el.addEventListener('click', () => open(b.u));
     return el;
   };

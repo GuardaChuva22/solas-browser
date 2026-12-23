@@ -155,7 +155,7 @@ body.max .wc[data-a="max"] svg rect { transform: translate(1px, -1px) scale(.85)
   display: flex; align-items: center; gap: 8px; padding: 0 6px 0 10px;
   border-radius: 9px 9px 9px 9px;
   color: var(--text2);
-  transition: background-color .15s var(--ease), color .15s var(--ease), flex-basis .22s var(--ease), min-width .22s var(--ease), opacity .2s var(--ease), transform .16s var(--ease);
+  transition: background-color .15s var(--ease), color .15s var(--ease), flex-basis .22s var(--ease), min-width .22s var(--ease), margin .22s var(--ease), opacity .2s var(--ease), transform .16s var(--ease);
   contain: layout paint;
 }
 .tab:hover { background: var(--hover); color: var(--text); }
@@ -172,7 +172,7 @@ body.max .wc[data-a="max"] svg rect { transform: translate(1px, -1px) scale(.85)
 .tab.zz .t-title, .vtab.zz .t-title { opacity: .7; }
 .tab.pinned .t-title, .tab.pinned .t-close { display: none; }
 .tab.entering { flex-basis: 0 !important; min-width: 0 !important; opacity: 0; }
-.tab.leaving { flex-basis: 0 !important; min-width: 0 !important; opacity: 0; padding: 0; pointer-events: none; }
+.tab.leaving { flex-basis: 0 !important; min-width: 0 !important; margin-right: -2px; opacity: 0; padding: 0; pointer-events: none; }
 .tab.dragging { z-index: 5; transition: none; opacity: .95; box-shadow: var(--shadow); background: var(--tab-active); }
 .tab + .tab:not(.active):not(:hover)::before {
   content: ""; position: absolute; left: -1px; top: 9px; bottom: 9px; width: 1px; background: var(--line);
@@ -194,7 +194,10 @@ body.max .wc[data-a="max"] svg rect { transform: translate(1px, -1px) scale(.85)
 @keyframes spin { to { transform: rotate(360deg); } }
 .t-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; font-size: 13px;
   mask-image: linear-gradient(90deg, #000 calc(100% - 18px), transparent); }
-.t-audio { display: none; color: var(--text2); width: 20px; height: 20px; place-items: center; border-radius: 5px; }
+.t-audio { display: none; flex: none; grid-auto-flow: column; gap: 3px; color: var(--text2); min-width: 20px; height: 20px; padding: 0 3px; place-items: center; border-radius: 5px; }
+.t-audio span { font-size: 10.5px; line-height: 1; font-variant-numeric: tabular-nums; }
+.tab.pinned .t-audio { padding: 0; }
+.tab.pinned .t-audio span { display: none; }
 .t-audio:hover { background: var(--hover); }
 .tab.audible .t-audio, .vtab.audible .t-audio, .tab.muted .t-audio, .vtab.muted .t-audio { display: grid; }
 .t-audio svg { width: 14px; height: 14px; }
@@ -326,6 +329,7 @@ body.norail #rail { display: none; }
 .vtab.active { background: var(--tab-active); color: var(--text); box-shadow: inset 0 1px 0 var(--glass-hi); }
 .vtab.active::after { content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 2px; border-radius: 2px; background: var(--accent); }
 .vtab.entering, .vtab.leaving { height: 0; opacity: 0; }
+.vtab.leaving { margin-bottom: -2px; pointer-events: none; }
 .vtab.dragging { z-index: 5; transition: none; box-shadow: var(--shadow); background: var(--tab-active); }
 .vsep { height: 1px; background: var(--line); margin: 4px 8px; flex: none; }
 .vnew { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px; border-radius: var(--r-ctl); color: var(--text2); transition: background-color .15s; }
@@ -356,7 +360,7 @@ body.vcollapsed .vtab, body.vcollapsed .vnew { justify-content: center; padding:
 .light #stage::after { background: rgba(0, 0, 0, .06); }
 body.stage-dim #stage::after { opacity: 1; }
 
-#home, #downloads-page, #crash { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; }
+#home, #downloads-page, #settings-page, #crash { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; }
 #crash { display: grid; place-items: center; z-index: 2; background: var(--surface); }
 #crash[hidden] { display: none; }
 .crash-card { text-align: center; max-width: 360px; animation: rise .4s var(--ease); }
@@ -436,7 +440,7 @@ body.home #home { display: flex; }
 }
 /* Quando há aba no palco, o desfoque vem da GPU nativa (blur_slot em comp.rs) sem passe duplo no Chromium. */
 body.home:not(.noglass) .glass,
-body.downloads-view:not(.noglass) .glass {
+body.internal-view:not(.noglass) .glass {
   -webkit-backdrop-filter: blur(24px) saturate(165%) brightness(.92);
   backdrop-filter: blur(24px) saturate(165%) brightness(.92);
 }
@@ -483,7 +487,7 @@ body.noglass .glass { background: var(--surface); }
 .sw.sel { background: var(--tab-active); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 .sw.sel span { color: var(--text); }
 
-/* painéis (configurações, histórico, desempenho, diálogos) */
+/* painéis (histórico, desempenho, diálogos) */
 .sheet { width: 560px; max-width: 92vw; max-height: 82vh; display: flex; flex-direction: column; overflow: hidden; }
 .sheet-h { display: flex; align-items: center; gap: 10px; padding: 16px 16px 10px 20px; }
 .sheet-h h2 { margin: 0; flex: 1; font: 600 17px/1.2 var(--font-d); }
@@ -529,6 +533,11 @@ body.noglass .glass { background: var(--surface); }
 .mem-proc .sw2 { width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; }
 .mem-proc .mp-lbl { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mem-proc b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+
+/* volume da aba */
+#b-vol.on { color: var(--accent); }
+.vol-panel { width: 52px; padding: 12px 0 8px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.vol-val { font-size: 11.5px; color: var(--text2); font-variant-numeric: tabular-nums; }
 
 /* painel do escudo */
 .shield-panel { width: 320px; padding: 16px; }

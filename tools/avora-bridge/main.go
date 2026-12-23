@@ -53,11 +53,13 @@ func buildConnectors(envMap map[string]string) *connect.Registry {
 		return strings.TrimSpace(os.Getenv(k))
 	}
 	apify := &connect.Apify{}
+	google := &connect.Google{
+		ClientID:     get("AVORA_GOOGLE_CLIENT_ID"),
+		ClientSecret: get("AVORA_GOOGLE_CLIENT_SECRET"),
+		AdsToken:     get("AVORA_GOOGLE_ADS_TOKEN"),
+	}
 	all := []connect.Connector{
-		&connect.Google{
-			ClientID:     get("AVORA_GOOGLE_CLIENT_ID"),
-			ClientSecret: get("AVORA_GOOGLE_CLIENT_SECRET"),
-		},
+		google,
 		&connect.Tinder{
 			WebFetchFile: get("SOLAS_WEBFETCH_FILE"),
 		},
@@ -80,7 +82,7 @@ func buildConnectors(envMap map[string]string) *connect.Registry {
 		&connect.Deepgram{},
 		apify,
 	}
-	return connect.NewRegistry(all...)
+	return connect.NewRegistry(append(all, connect.GoogleApps(google)...)...)
 }
 
 func solasCategory(kind, fallback string) string {
@@ -539,7 +541,12 @@ func cmdCall() {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
+	limit := 110 * time.Second
+	switch req.Tool {
+	case "drive_enviar", "drive_baixar", "youtube_enviar", "fotos_baixar", "fotos_enviar":
+		limit = 30 * time.Minute // large files
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 
 	var lastErr error

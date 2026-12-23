@@ -57,7 +57,7 @@ fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
-fn download(url: &str, dest: &Path, label: &str, progress: &dyn Fn(&str, f64)) -> Result<(), String> {
+pub(super) fn download(url: &str, dest: &Path, label: &str, progress: &dyn Fn(&str, f64)) -> Result<(), String> {
     let resp = ureq::get(url)
         .timeout(std::time::Duration::from_secs(60 * 60))
         .call()

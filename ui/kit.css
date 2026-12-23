@@ -96,6 +96,9 @@
 }
 .range:hover::-webkit-slider-thumb { box-shadow: 0 1px 4px rgba(0, 0, 0, .3), 0 0 0 6px color-mix(in srgb, var(--accent) 16%, transparent); }
 .range:active::-webkit-slider-thumb { transform: scale(1.18); }
+.range.vert { writing-mode: vertical-lr; direction: rtl; width: 22px; }
+.range.vert::-webkit-slider-runnable-track { width: 4px; height: 100%; background: linear-gradient(to top, var(--accent) var(--p), var(--press) var(--p)); }
+.range.vert::-webkit-slider-thumb { margin: 0 -6px; }
 
 /* ── campo de texto ── */
 .field {

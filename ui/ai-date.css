@@ -1,0 +1,114 @@
+/* ═══════════════════════════ Solas — Fichas de contato no chat (ui/ai-date.js) ═══════════════════════════ */
+
+.ai-rich-card.ai-date { border: 0; border-radius: 0; background: none; overflow: visible; container-type: inline-size; }
+
+.ai-date-card {
+  --st: var(--ai-text3);
+  display: flex; flex-direction: column; gap: 10px;
+  max-width: 480px; min-width: 0; box-sizing: border-box; padding: 14px 14px 8px;
+  border: 1px solid var(--ai-line-s); border-radius: 13px; background: var(--ai-elev);
+  font: 400 13px/1.45 var(--font); color: var(--ai-text);
+}
+.ai-date-card.st-hot { --st: var(--ai-ok); }
+.ai-date-card.st-warm { --st: var(--ai-warn); }
+.ai-date-card.st-date { --st: var(--ai-claude); }
+.ai-date-card.st-new { --st: var(--ai-antigravity); }
+
+/* cabeçalho */
+.ai-date-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.ai-date-id { flex: 1; min-width: 0; }
+.ai-date-name { font: 600 15px/1.3 var(--font-d); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ai-date-name span { font-weight: 400; color: var(--ai-text2); }
+.ai-date-sub { display: flex; align-items: center; gap: 5px; margin-top: 2px; font-size: 12px; color: var(--ai-text2); min-width: 0; }
+.ai-date-sub > span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ai-date-brand { display: inline-grid; place-items: center; width: 13px; height: 13px; flex: none; }
+.ai-date-brand svg, .ai-date-brand img { width: 100%; height: 100%; display: block; }
+.ai-date-status {
+  flex: none; align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px;
+  border-radius: 11px; font-size: 11.5px; font-weight: 600; color: var(--ai-text);
+  background: color-mix(in srgb, var(--st) 16%, transparent);
+}
+.ai-date-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--st); }
+
+/* foto, com iniciais por baixo */
+.ai-date-av {
+  position: relative; display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 50%;
+  overflow: hidden; background: hsl(var(--h) 38% 34%); color: #fff; font: 600 13px/1 var(--font); user-select: none;
+}
+.ai-date-av.lg { width: 48px; height: 48px; font-size: 16px; }
+.ai-date-av.sm { width: 24px; height: 24px; font-size: 9.5px; }
+.ai-date-av.more { background: var(--ai-active); color: var(--ai-text2); font-size: 11.5px; }
+.ai-date-av img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; animation: ai-date-in .2s var(--ease); }
+.ai-date-av.has-img { cursor: zoom-in; }
+.ai-date-av.quiet img, .ai-date-person.quiet .ai-date-av { filter: grayscale(1); opacity: .6; }
+.ai-date-stack { display: flex; flex: none; }
+.ai-date-stack .ai-date-av { width: 40px; height: 40px; box-shadow: 0 0 0 2px var(--surface); }
+.ai-date-stack .ai-date-av + .ai-date-av { margin-left: -12px; }
+@keyframes ai-date-in { from { opacity: 0; } }
+
+/* estágio e dial */
+.ai-date-meter { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--ai-text2); }
+.ai-date-stage { font-weight: 600; color: var(--ai-text); }
+.ai-date-dial { display: flex; flex: 1; gap: 3px; }
+.ai-date-dial i { flex: 1; height: 4px; border-radius: 2px; background: var(--ai-track); }
+.ai-date-dial i.on { background: var(--st); }
+.ai-date-num { font-variant-numeric: tabular-nums; }
+
+/* grupo */
+.ai-date-people { display: flex; flex-direction: column; gap: 6px; }
+.ai-date-person { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; }
+.ai-date-pname { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ai-date-prole { font-size: 12px; color: var(--ai-text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ai-date-pstate { margin-left: auto; flex: none; font-size: 11.5px; color: var(--ai-text2); }
+.ai-date-pstate.on { color: var(--ai-ok); }
+
+/* última mensagem */
+.ai-date-last { padding: 9px 11px; border-radius: 9px; background: var(--ai-hover); }
+.ai-date-card .ai-date-last p { margin: 0 0 5px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; user-select: text; }
+.ai-date-last b { font-weight: 600; }
+.ai-date-when { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--ai-text2); }
+.ai-date-when time { margin-left: auto; color: var(--ai-text2); }
+.ai-date-turn { display: inline-flex; align-items: center; gap: 5px; }
+.ai-date-turn svg { width: 12px; height: 12px; }
+.ai-date-last.mine .ai-date-turn { font-weight: 600; color: var(--ai-text); }
+
+.ai-date-line { display: flex; gap: 8px; color: var(--ai-text2); overflow-wrap: anywhere; user-select: text; }
+.ai-date-line svg { width: 14px; height: 14px; flex: none; margin-top: 2.5px; color: var(--ai-text3); }
+.ai-date-line > span { min-width: 0; }
+
+/* interesses e perfis */
+.ai-date-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.ai-date-chip {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%; box-sizing: border-box; height: 23px; padding: 0 8px;
+  border: 0; border-radius: 6px; background: var(--ai-hover); color: var(--ai-text2); font: 400 11.5px/1 var(--font); white-space: nowrap;
+}
+.ai-date-chip > span:last-child { overflow: hidden; text-overflow: ellipsis; line-height: 1.4; padding-right: 1px; }
+.ai-date-chip svg { width: 12px; height: 12px; flex: none; }
+.ai-date-chip.link { color: var(--ai-text); cursor: pointer; transition: background .15s; }
+.ai-date-chip.link:hover { background: var(--ai-active); }
+.ai-date-chip.link:focus-visible, .ai-date-av.has-img:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* detalhes e rodapé */
+.ai-date-more { padding-top: 10px; border-top: 1px solid var(--ai-line); animation: ai-date-in .2s var(--ease); user-select: text; }
+.ai-date-card .ai-date-bio { margin: 0 0 10px; color: var(--ai-text2); overflow-wrap: anywhere; }
+.ai-date-more .ai-md { padding: 0; font-size: 13px; }
+.ai-date-foot { display: flex; flex-wrap: wrap; gap: 2px; margin: auto -6px 0; }
+
+/* erro */
+.ai-date-card.err { padding: 10px 12px; }
+.ai-date-err { display: flex; align-items: center; gap: 10px; }
+.ai-date-err > svg { width: 16px; height: 16px; flex: none; color: var(--ai-warn); }
+.ai-date-err > div { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ai-date-err b { font-weight: 600; }
+.ai-date-err span { color: var(--ai-text2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+
+/* grade */
+.ai-date-ghead { display: flex; align-items: center; gap: 8px; min-height: 30px; margin-bottom: 8px; font: 400 13px/1.3 var(--font); color: var(--ai-text2); }
+.ai-date-ghead b { font: 600 14px/1.3 var(--font-d); color: var(--ai-text); }
+.ai-date-ghead .seg { margin-left: auto; }
+.ai-date-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+.ai-date-grid .ai-date-card { max-width: none; }
+@container (min-width: 580px) { .ai-date-grid { grid-template-columns: 1fr 1fr; } }
+@container (min-width: 960px) { .ai-date-grid { grid-template-columns: repeat(3, 1fr); } }
+
+body.reduce .ai-date-av img, body.reduce .ai-date-more { animation: none; }

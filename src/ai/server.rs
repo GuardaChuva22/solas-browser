@@ -43,12 +43,24 @@ pub struct ServerCfg {
 }
 
 static SCHED_DIRTY: AtomicBool = AtomicBool::new(true);
+/// Já buscamos no servidor o que ele fez com o PC desligado.
+static SYNCED: AtomicBool = AtomicBool::new(false);
+static SINCE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 const HUB_JS: &str = include_str!("../../tools/solas-hub/hub.js");
 
 /// Agendados devem rodar no servidor (o agendador local só avança os horários).
 pub fn schedules_on_hub(base: &Path) -> bool {
     let c = load(base);
     c.connected && c.run_schedules
+}
+
+/// Radar e missões esperam a primeira coleta do servidor, para não refazer o que ele fez. Sem resposta, seguem.
+pub fn ready(base: &Path) -> bool {
+    SYNCED.load(Ordering::SeqCst) || !load(base).connected || SINCE.get_or_init(std::time::Instant::now).elapsed().as_secs() > 180
+}
+
+fn hub_version() -> &'static str {
+    HUB_JS.split("const VERSION = '").nth(1).and_then(|s| s.split('\'').next()).unwrap_or("")
 }
 
 /// Chamado sempre que schedules.json muda no PC → reenvio ao Hub no próximo ciclo.
@@ -658,6 +670,10 @@ fn push_schedules(base: &Path) -> Result<(), String> {
     if !c.connected {
         return Ok(());
     }
+    // As instruções daqui contam com o porteiro de aprovações do Hub desta versão: espera ele se atualizar.
+    if c.hub_status["version"].as_str() != Some(hub_version()) {
+        return Ok(());
+    }
     let accs = accounts(base);
     let default_acc = accs.iter().find(|a| matches!(a["provider"].as_str(), Some("claude" | "codex" | "antigravity")))
         .and_then(|a| a["id"].as_str()).unwrap_or("").to_string();
@@ -666,27 +682,30 @@ fn push_schedules(base: &Path) -> Result<(), String> {
         .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     SCHED_DIRTY.store(false, Ordering::SeqCst);
     let list: Vec<Value> = if c.run_schedules {
-        super::scheduler::load_schedules(base).iter().filter_map(|t| {
-            let mut t = t.clone();
+        let missions = super::missions::for_hub(base);
+        super::scheduler::load_schedules(base).iter().map(|t| (t.clone(), None)).chain(missions.into_iter().map(|(t, at)| (t, Some(at)))).filter_map(|(t, mission)| {
+            let mut t = t;
             t.runs.clear();
             let mut extra = None;
             if !t.agent_id.is_empty() {
                 let ag = team.iter().find(|a| a.id == t.agent_id)?;
                 super::autonomy::adopt(&mut t, ag, &[]);
                 t.prompt = format!("{}{}", super::autonomy::RUN_RULES, t.prompt);
-                let mut sys = super::agents::build_agent_system_prompt(base, ag, &team, &projects);
-                sys.push_str(HUB_AGENT);
-                extra = Some((json!({ "id": ag.id, "name": ag.name }), sys));
+                // O servidor não tem o cérebro: leva daqui o que a tarefa precisa lembrar.
+                let known = super::brain::for_task(base, &ag.id, &t.prompt);
+                extra = Some((json!({ "id": ag.id, "name": ag.name }), format!("{}\n\n{known}", hub_prompt(base, ag, &team, &projects)).trim_end().to_string()));
             }
             if t.account_id.is_empty() { t.account_id = default_acc.clone(); }
             let mut v = serde_json::to_value(&t).ok()?;
             if let Some((agent, sys)) = extra { v["agent"] = agent; v["sys"] = json!(sys); }
+            if let Some(at) = mission { v["missionAt"] = json!(at); }
             Some(v)
         }).collect()
     } else {
         Vec::new()
     };
-    let payload = json!({ "tzOffset": super::scheduler::local_utc_offset_secs(), "schedules": list, "pushedAt": now() });
+    let pools: serde_json::Map<String, Value> = accs.iter().filter_map(|a| Some((a["id"].as_str()?.to_string(), a["poolId"].clone()))).collect();
+    let payload = json!({ "tzOffset": super::scheduler::local_utc_offset_secs(), "schedules": list, "pushedAt": now(), "trust": super::guard::export(base), "pools": pools });
     if let Err(e) = ssh_run(base, &c, "node ~/.solas-hub/hub.js put-schedules", payload.to_string().as_bytes()) {
         SCHED_DIRTY.store(true, Ordering::SeqCst);
         return Err(e);
@@ -694,8 +713,41 @@ fn push_schedules(base: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn hub_prompt(base: &Path, ag: &super::agents::AiAgent, team: &[super::agents::AiAgent], projects: &[super::AiProject]) -> String {
+    let mut sys = super::agents::build_agent_system_prompt(base, ag, team, projects);
+    sys.push_str(HUB_AGENT);
+    sys
+}
+
+/// Entrega o Radar ao servidor: vigias, o que já foi visto e quem acordar. Só envia o que mudou.
+fn push_radar(base: &Path) -> Result<(), String> {
+    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let c = load(base);
+    if !c.connected || !c.sync_connections || c.hub_status["version"].as_str() != Some(hub_version()) {
+        return Ok(());
+    }
+    let mut v = if c.run_schedules { super::radar::export(base) } else { json!({ "watches": [] }) };
+    let team = super::agents::load_agents(base);
+    let projects: Vec<super::AiProject> = std::fs::read_to_string(base.join("projects.json")).ok()
+        .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let agents: serde_json::Map<String, Value> = super::radar::watchers(base).iter().filter_map(|id| team.iter().find(|a| a.id == *id)).map(|ag| (ag.id.clone(), json!({
+        "name": ag.name, "role": ag.role, "accountId": ag.account_id, "model": ag.model, "effort": ag.effort, "permMode": ag.perm_mode,
+        "sys": hub_prompt(base, ag, &team, &projects),
+    }))).collect();
+    v["agents"] = json!(agents);
+    v["runRules"] = json!(super::autonomy::RUN_RULES);
+    v["light"] = super::oneshot::ranked(&super::AiClient::load_accounts(base)).iter().map(|(a, m)| json!({
+        "accountId": a.id, "provider": a.provider, "model": if a.provider == "antigravity" { super::oneshot::agy_id(a, m) } else { m.clone() } })).collect();
+    let body = v.to_string();
+    let Ok(mut last) = LAST.lock() else { return Ok(()) };
+    if *last == body { return Ok(()); }
+    ssh_run(base, &c, "umask 077; node ~/.solas-hub/hub.js put-radar", body.as_bytes())?;
+    *last = body;
+    Ok(())
+}
+
 /// O PC desligou e o agente está rodando no servidor: o que muda para ele.
-const HUB_AGENT: &str = "\n\n## Agora: rodando no servidor do usuário\nO PC dele pode estar desligado. Você não tem os arquivos, pastas nem o navegador do PC, e os caminhos do Windows acima não existem aqui. Ferramentas do Solas que funcionam: `solas_tools`, `solas_call` (os mesmos apps conectados) e `agent_memory_save`. As demais citadas acima, não. Se a tarefa depender do PC, diga isso em uma frase.\n";
+const HUB_AGENT: &str = "\n\n## Agora: rodando no servidor do usuário\nO PC dele pode estar desligado. Você não tem os arquivos, pastas nem o navegador do PC, e os caminhos do Windows acima não existem aqui. Ferramentas do Solas que funcionam: `solas_tools`, `solas_call` (os mesmos apps conectados, com a mesma aprovação por cartão), `agent_memory_save` e, numa sessão de missão, `agent_mission_manage` (plan, progress, finish, block). As demais citadas acima, não. Se a tarefa depender do PC, diga isso em uma frase.\n";
 
 /// Reserva um horário de rotina de agente, para PC e servidor nunca rodarem o mesmo. Sem resposta, roda aqui.
 pub fn claim(base: &Path, id: &str, due: u64) -> bool {
@@ -727,7 +779,7 @@ fn linux_bridge(base: &Path, c: &ServerCfg) -> Option<PathBuf> {
 /// Mantém o Hub na versão deste Solas (daemon e conectores nativos). Espera terminar o que estiver rodando.
 fn upgrade(base: &Path) -> Result<bool, String> {
     let c = load(base);
-    let want = HUB_JS.split("const VERSION = '").nth(1).and_then(|s| s.split('\'').next()).unwrap_or("");
+    let want = hub_version();
     let st = &c.hub_status;
     if !c.connected || st["alive"].as_bool() != Some(true) || st["running"].as_array().is_some_and(|r| !r.is_empty()) || st["queued"].as_u64().unwrap_or(0) > 0 {
         return Ok(false);
@@ -758,11 +810,21 @@ fn pull(base: &Path) -> Result<Vec<Value>, String> {
     if !c.connected {
         return Ok(Vec::new());
     }
-    let cmd = format!("node ~/.solas-hub/hub.js status pc; echo; node ~/.solas-hub/hub.js runs {}", c.runs_since);
+    let cmd = format!("node ~/.solas-hub/hub.js status pc; echo; node ~/.solas-hub/hub.js runs {}; echo; node ~/.solas-hub/hub.js out", c.runs_since);
     let out = ssh_run(base, &c, &cmd, b"")?;
     let mut lines = out.lines().filter(|l| !l.trim().is_empty());
     let status: Value = lines.next().and_then(|l| serde_json::from_str(l).ok()).unwrap_or(Value::Null);
     let runs: Vec<Value> = lines.next().and_then(|l| serde_json::from_str(l).ok()).unwrap_or_default();
+    // Cartões e novidades primeiro: as conversas das execuções, logo abaixo, apontam para eles.
+    let extra: Value = lines.next().and_then(|l| serde_json::from_str(l).ok()).unwrap_or(Value::Null);
+    let cards = extra["approvals"].as_array().cloned().unwrap_or_default();
+    super::guard::import(base, &cards);
+    super::radar::merge(base, &extra["radar"]);
+    if !cards.is_empty() || extra["radar"].is_object() {
+        // Só depois de gravar aqui o servidor pode esquecer.
+        let ids: Vec<&Value> = cards.iter().map(|a| &a["id"]).collect();
+        let _ = ssh_run(base, &c, "node ~/.solas-hub/hub.js ack", json!({ "approvals": ids, "radar": extra["radar"]["stamp"] }).to_string().as_bytes());
+    }
     let mut c = load(base);
     c.hub_status = status;
     if let Some(mx) = runs.iter().filter_map(|r| r["finishedAt"].as_u64()).max() {
@@ -779,6 +841,7 @@ pub fn start_background(base: PathBuf, emit: Emit, on_runs: OnRuns) {
     std::thread::Builder::new().name("solas-hub-sync".into()).spawn(move || {
         let mut n: u64 = 0;
         let mut conns_seen = None;
+        SINCE.get_or_init(std::time::Instant::now);
         loop {
             std::thread::sleep(std::time::Duration::from_secs(20));
             n += 1;
@@ -796,7 +859,10 @@ pub fn start_background(base: PathBuf, emit: Emit, on_runs: OnRuns) {
                     }
                     if !BUSY.load(Ordering::SeqCst) { let _ = upgrade(&base); }
                     emit_state(&emit, &base);
+                    // Só depois de receber o que o servidor viu, para não apagar a memória dele.
+                    let _ = push_radar(&base);
                 }
+                SYNCED.store(true, Ordering::SeqCst);
             }
             if n % 9 == 0 {
                 let _ = reconcile_creds(&base);

@@ -19,6 +19,7 @@ const AiUI = (() => {
     accounts: [],
     projects: [],
     agents: [],
+    side: {}, // ordem manual da barra lateral
     teamMemoryCount: 0,
     conversations: [],
     schedules: [],
@@ -61,13 +62,15 @@ const AiUI = (() => {
     ultraEfficient: false,
 
     runningConvs: new Set(),
+    doneUnseen: new Set(), // terminaram enquanto você olhava outra conversa
+    actAll: new Set(), // turnos ao vivo com todas as etapas à mostra
     questions: new Map(), // id da solicitação → pergunta e rascunho enquanto a IA aguarda
     ctxCompacting: new Set(),
     rotationDisabled: new Set(),
     projectSkills: [],
     projectSkillsKey: '',
     projectSkillsReq: { key: '', at: 0 },
-    expandedShowAll: new Set(),
+    projShown: new Map(), // projectId -> quantos chats mostrar (padrão 5, +5 por clique)
     searchQuery: '',
     atBottom: true,
 
@@ -82,7 +85,6 @@ const AiUI = (() => {
     connExpanded: '',
     connError: '',
     connErrorKind: '',
-    connCustomTab: 'http',
     connConfirmDis: '',
     connSheetKind: '',
 
@@ -471,6 +473,9 @@ const AiUI = (() => {
               onclick: () => send({ t: 'revealPath', path: cur.src }),
             }, svg(ICONS.folder), h('span', null, 'Pasta'))
           : null,
+        cur.source === 'local'
+          ? h('button.ai-lb-btn', { title: 'Guardar nos Documentos', onclick: () => Docs.saveFiles([cur.src]) }, svg(ICONS.book), h('span', null, 'Guardar'))
+          : null,
         h('button.ai-lb-btn', {
           title: cur.source === 'local' ? 'Abrir no visualizador padrão' : 'Abrir em nova aba',
           onclick: () => {
@@ -767,6 +772,7 @@ const AiUI = (() => {
   function beamShouldRun() {
     return AI.open
       && !!refs.composer
+      && (DM.on() || refs.composer.classList.contains('working'))
       && !refs.questionSlot?.firstElementChild
       && !document.hidden
       && !['unfocused', 'intray', 'eco', 'reduce'].some((c) => body.classList.contains(c));
@@ -822,7 +828,9 @@ const AiUI = (() => {
     if (typeof DiscordUI !== 'undefined' && DiscordUI.isOpen()) DiscordUI.close({ silent: true });
     if (typeof WhatsappUI !== 'undefined' && WhatsappUI.isOpen()) WhatsappUI.close({ silent: true });
     AI.open = true;
+    AI.doneUnseen.delete(AI.activeConvId);
     buildShell();
+    aiSend('docsOpen');
     syncLayoutVars();
     drawerEl.classList.add('open');
     scrimEl.classList.toggle('on', !isDocked());
@@ -927,6 +935,10 @@ const AiUI = (() => {
       title: 'Tarefas agendadas e automações recorrentes',
       onclick: () => setView(AI.view === 'schedules' ? 'chat' : 'schedules'),
     }, svg(ICONS.calendarClock), h('span', null, 'Agendados'), schedNavBadge);
+    const docsNavBtn = h('button.ai-nav-btn', {
+      title: 'Notas, páginas, imagens e arquivos seus e dos agentes',
+      onclick: () => setView(AI.view === 'docs' ? 'chat' : 'docs'),
+    }, svg(ICONS.book), h('span', null, 'Documentos'));
     const skillsNavBadge = h('span.ai-nav-badge', { hidden: true }, '0');
     const skillsNavBtn = h('button.ai-nav-btn', {
       title: 'Skills universais para todos os agentes e provedores',
@@ -938,18 +950,18 @@ const AiUI = (() => {
       onclick: () => setView(AI.view === 'connections' ? 'chat' : 'connections'),
     }, svg(ICONS.plug), h('span', null, 'Conexões'), connNavBadge);
     const srvNavDot = h('span.ai-srv-dot', { hidden: true });
-    const srvNavBtn = h('button.ai-nav-btn', {
+    const srvNavBtn = h('button.ai-mini-ib.ai-srv-btn', {
       title: 'Servidor próprio / VPS para o Solas AI Hub',
       onclick: () => setView(AI.view === 'server' ? 'chat' : 'server'),
-    }, svg(ICONS.server), h('span', null, 'Servidor'), srvNavDot);
+    }, svg(ICONS.server), srvNavDot);
     const setNavBtn = h('button.ai-nav-btn', {
       title: 'Instruções e configurações dos agentes',
       onclick: () => setView(AI.view === 'settings' ? 'chat' : 'settings'),
     }, svg(ICONS.sliders), h('span', null, 'Configurações'));
-    const sideNav = h('div.ai-side-nav', null, schedNavBtn, skillsNavBtn, connNavBtn, srvNavBtn, setNavBtn);
+    const sideNav = h('nav.ai-side-nav', { 'aria-label': 'Área de IA' }, docsNavBtn, schedNavBtn, skillsNavBtn, connNavBtn);
 
     const refreshBtn = h('button.ai-mini-ib', {
-      title: 'Atualizar quotas',
+      title: 'Atualizar limites',
       onclick: () => {
         refreshBtn.classList.add('spinning');
         aiSend('refreshAllQuotas', { force: true });
@@ -962,12 +974,9 @@ const AiUI = (() => {
     }, svg(ICONS.plus));
 
     const gaugeStrip = h('div.ai-gauge-strip');
-    const quotaDock = h('div.ai-quota-dock', null,
-      h('div.ai-dock-head', null,
-        h('span.ai-dock-label', null, 'Assinaturas'),
-        h('div.ai-dock-acts', null, refreshBtn, addAccBtn),
-      ),
+    const sideFoot = h('footer.ai-side-foot', null,
       gaugeStrip,
+      h('div.ai-side-foot-row', null, setNavBtn, srvNavBtn, refreshBtn, addAccBtn),
     );
 
     const searchField = UI.field({
@@ -1006,8 +1015,15 @@ const AiUI = (() => {
         else rows[e.key === 'ArrowDown' ? 0 : rows.length - 1]?.focus();
       }
     });
+    convList.addEventListener('pointerdown', sideDown);
+    convList.addEventListener('dragstart', e => e.preventDefault()); // a foto do agente não vira arraste nativo
     convList.addEventListener('keydown', e => {
       if (!e.target.matches('.ai-conv-row, .ai-ag-row')) return;
+      if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        e.preventDefault();
+        sideNudge(e.target, e.key === 'ArrowDown' ? 1 : -1);
+        return;
+      }
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         e.target.click();
@@ -1020,7 +1036,7 @@ const AiUI = (() => {
       }
     });
     const manageCount = null;
-    const side = h('aside.ai-side', null, sideTop, sideNav, quotaDock, convList);
+    const side = h('aside.ai-side', null, sideTop, sideNav, convList, sideFoot);
 
     // ── Área Principal ──
     const topBar = h('header.ai-topbar');
@@ -1028,10 +1044,17 @@ const AiUI = (() => {
     const feedInner = h('div.ai-feed-inner');
     const feed = h('div.ai-feed', {
       onscroll: () => {
-        const dist = (DM.on() ? DM.bottom() : feed.scrollHeight - feed.clientHeight) - feed.scrollTop;
-        AI.atBottom = dist < 64;
-        jumpBtn.classList.toggle('show', !AI.atBottom && !!AI.activeConv?.messages?.length);
+        if (!feed.clientHeight) return; // gaveta escondida
+        // Só solta do fim quem rolou para cima; conteúdo que cresce depois (imagens, cards) não conta.
+        const top = feed.scrollTop, up = top < feedTop - 1;
+        feedTop = top;
+        if (feedDist() < 64) AI.atBottom = true;
+        else if (up) AI.atBottom = false;
+        syncJump();
+        syncOutline();
       },
+      onpointerdown: () => { feedTouch = performance.now(); },
+      onkeydown: () => { feedTouch = performance.now(); },
     }, feedInner);
 
     const jumpBtn = h('button.ai-jump-btn', {
@@ -1039,7 +1062,8 @@ const AiUI = (() => {
       onclick: () => { AI.atBottom = true; feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' }); },
     }, svg(ICONS.arrowDown));
 
-    const feedWrap = h('div.ai-feed-wrap', null, feed, jumpBtn);
+    const outline = h('nav.ai-outline', { hidden: true, 'aria-label': 'Perguntas desta conversa' });
+    const feedWrap = h('div.ai-feed-wrap', null, feed, outline, jumpBtn);
 
     const textarea = h('div.ai-input', {
       contentEditable: 'true',
@@ -1084,6 +1108,7 @@ const AiUI = (() => {
     const compBar = h('div.ai-comp-bar');
     const voiceBar = h('div.ai-voice', { hidden: true });
     const composerInner = h('div.ai-composer-inner', null, textarea, compBar, voiceBar);
+    const compFoot = h('div.ai-comp-foot');
     const composer = h('div.ai-composer', null,
       h('span.ai-beam', { 'aria-hidden': 'true' }, h('i')), composerInner,
       h('span.ai-beam.ring', { 'aria-hidden': 'true' }, h('i')));
@@ -1092,7 +1117,7 @@ const AiUI = (() => {
     const questionSlot = h('div.ai-question-slot', { 'aria-live': 'polite' });
     const queueSlot = h('div.ai-queue', { 'aria-live': 'polite' });
     const replySlot = h('div.dm-reply-slot');
-    const composerWrap = h('div.ai-composer-wrap', null, questionSlot, queueSlot, attachTray, replySlot, composer, onboardSlot);
+    const composerWrap = h('div.ai-composer-wrap', null, questionSlot, queueSlot, attachTray, replySlot, composer, compFoot, onboardSlot);
 
     const dropOverlay = h('div.ai-drop-overlay', { 'aria-hidden': 'true' },
       h('div.ai-drop-card', null,
@@ -1204,51 +1229,49 @@ const AiUI = (() => {
     window.addEventListener('blur', clearDragVisual);
 
     // ── Página Conexões / Marketplace MCP ──
-    const connTopSlot = h('div', { style: 'display:flex;flex-direction:column;gap:22px' });
+    const connHeadEl = h('div.ai-cn-stack');
+    const connTopSlot = h('div.ai-cn-stack');
     const connSearchInput = h('input', {
       type: 'text',
-      placeholder: 'Buscar conexão ou MCP…',
+      placeholder: 'Buscar app',
       spellcheck: 'false',
       oninput: (e) => {
         AI.connQuery = e.target.value;
+        renderConnectionsTop();
         renderConnectionsCatalog();
       },
       onkeydown: (e) => {
         if (e.key === 'Escape' && AI.connQuery) {
           AI.connQuery = '';
           connSearchInput.value = '';
+          renderConnectionsTop();
           renderConnectionsCatalog();
           e.stopPropagation();
         }
       },
     });
-    const connCatsEl = h('div.ai-conn-cats');
-    const connToolbar = h('div.ai-conn-toolbar', null,
-      h('div.ai-conn-search-row', null,
-        h('div.ai-conn-search', null, svg(ICONS.search), connSearchInput),
-      ),
-      connCatsEl,
-    );
-    const connCatalogEl = h('div', { style: 'display:flex;flex-direction:column;gap:22px' });
+    const connToolbar = h('div.ai-conn-search', null, svg(ICONS.search), connSearchInput);
+    const connCatalogEl = h('div');
     const connDetectEl = h('div');
-    const connCustomEl = h('div');
     const connPage = h('div.ai-conn-page', { hidden: true },
-      h('div.ai-conn-inner', null, connTopSlot, connToolbar, connCatalogEl, connDetectEl, connCustomEl),
+      h('div.ai-conn-inner', null, connHeadEl, connToolbar, connTopSlot, connCatalogEl, connDetectEl),
     );
 
     const schedPage = h('div.ai-conn-page.ai-sched-page', { hidden: true }, h('div.ai-conn-inner'));
     const skillsPage = h('div.ai-conn-page.ai-skills-page', { hidden: true }, h('div.ai-conn-inner'));
-    const setPage = h('div.ai-conn-page', { hidden: true }, h('div.ai-conn-inner'));
-    const srvPage = h('div.ai-conn-page', { hidden: true }, h('div.ai-conn-inner'));
-    const main = h('section.ai-main', null, topBar, bodyArea, schedPage, skillsPage, connPage, srvPage, setPage);
+    const setPage = h('div.ai-conn-page', { hidden: true }, h('div.ai-conn-inner.slim'));
+    const docsPage = h('div.ai-conn-page.dx-page', { hidden: true }, h('div.ai-conn-inner'));
+    Docs.wirePage(docsPage);
+    const srvPage = h('div.ai-conn-page', { hidden: true }, h('div.ai-conn-inner.slim'));
+    const main = h('section.ai-main', null, topBar, bodyArea, docsPage, schedPage, skillsPage, connPage, srvPage, setPage);
     const shell = h('div.ai-shell', null, side, main);
 
     drawerEl.append(shell, attachResizeHandle());
 
     refs = {
       side, schedNavBtn, schedNavBadge, skillsNavBtn, skillsNavBadge, connNavBtn, connNavBadge, searchBtn, searchWrap, searchInput, searchField, searchFilter, searchCount, gaugeStrip, refreshBtn, convList, manageCount,
-      main, topBar, bodyArea, feed, feedInner, jumpBtn, attachTray, dropOverlay, dropRippleCanvas, questionSlot, queueSlot, composer, replySlot, input: textarea, compBar, voiceBar, onboardSlot,
-      schedPage, skillsPage, connPage, connTopSlot, connSearchInput, connCatsEl, connCatalogEl, connDetectEl, connCustomEl,
+      main, topBar, bodyArea, compFoot, outline, feed, feedInner, jumpBtn, attachTray, dropOverlay, dropRippleCanvas, questionSlot, queueSlot, composer, replySlot, input: textarea, compBar, voiceBar, onboardSlot,
+      docsPage, docsNavBtn, schedPage, skillsPage, connPage, connHeadEl, connTopSlot, connSearchInput, connCatalogEl, connDetectEl,
       setPage, setNavBtn, srvPage, srvNavBtn, srvNavDot,
     };
 
@@ -1261,6 +1284,8 @@ const AiUI = (() => {
           if (dropRipple.gl) resizeDropRipple();
         }
       }).observe(drawerEl);
+      const feedRo = new ResizeObserver(onFeedResize);
+      feedRo.observe(refs.feed); feedRo.observe(refs.feedInner);
     }
     window.addEventListener('resize', () => { if (AI.open) syncAiDropRect(); });
     renderAll();
@@ -1572,7 +1597,7 @@ void main() {
   }
 
   function setView(view) {
-    const next = ['connections', 'settings', 'schedules', 'skills', 'server'].includes(view) ? view : 'chat';
+    const next = ['docs', 'connections', 'settings', 'schedules', 'skills', 'server'].includes(view) ? view : 'chat';
     if (AI.view === next && refs.connPage) {
       if (next === 'connections') renderConnectionsPage();
       else if (next === 'schedules') renderSchedulesPage();
@@ -1580,7 +1605,10 @@ void main() {
       return;
     }
     closePopover(); closeMentionMenu(); closeCtx();
+    if (AI.view === 'docs') Docs.leave();
     AI.view = next;
+    if (refs.docsPage) refs.docsPage.hidden = next !== 'docs';
+    refs.docsNavBtn?.classList.toggle('active', next === 'docs');
     if (refs.bodyArea) refs.bodyArea.hidden = next !== 'chat';
     if (refs.schedPage) refs.schedPage.hidden = next !== 'schedules';
     if (refs.skillsPage) refs.skillsPage.hidden = next !== 'skills';
@@ -1592,9 +1620,13 @@ void main() {
     renderSchedulesNav();
     renderSkillsNav();
     renderConnectionsNav();
+    renderConvList();
     renderTopBar();
     if (schedTickTimer) { clearInterval(schedTickTimer); schedTickTimer = 0; }
-    if (next === 'schedules') {
+    if (next === 'docs') {
+      Docs.enter();
+      if (drawerEl?.classList.contains('tiny')) { AI._tinySideOpen = false; syncLayoutVars(); }
+    } else if (next === 'schedules') {
       aiSend('listSchedules');
       renderSchedulesPage();
       schedTickTimer = setInterval(() => {
@@ -1665,8 +1697,8 @@ void main() {
   function renderConnectionsNav() {
     if (!refs.connNavBtn || !refs.connNavBadge) return;
     refs.connNavBtn.classList.toggle('active', AI.view === 'connections');
-    const activeCount = AI.connections.filter((c) => c.connected && c.enabled).length;
-    const totalConn = AI.connections.filter((c) => c.connected).length;
+    const activeCount = AI.connections.filter((c) => c.connected && c.enabled && !isGoogleApp(c)).length;
+    const totalConn = AI.connections.filter((c) => c.connected && !isGoogleApp(c)).length;
     if (totalConn > 0) {
       refs.connNavBadge.hidden = false;
       refs.connNavBadge.textContent = String(totalConn);
@@ -1692,6 +1724,7 @@ void main() {
     if (AI.view === 'connections') renderConnectionsPage();
     else if (AI.view === 'schedules') renderSchedulesPage();
     else if (AI.view === 'skills') renderSkillsPage();
+    else if (AI.view === 'docs') Docs.render();
     renderRailButton();
   }
 
@@ -1839,7 +1872,7 @@ void main() {
           },
         },
           h('div.ai-gauge-ring-wrap', null,
-            buildQuotaSvg(local ? (pctLabel === 'Pronto' ? 100 : acc.status === 'connected' || acc.status === 'empty' ? 40 : 10) : acc.status === 'connected' ? rem : 15, 38, 2.4),
+            buildQuotaSvg(local ? (pctLabel === 'Pronto' ? 100 : acc.status === 'connected' || acc.status === 'empty' ? 40 : 10) : acc.status === 'connected' ? rem : 15, 26, 2),
             h('div.ai-gauge-core', null, svg(providerIcon(acc.provider))),
           ),
           h('span.ai-gauge-val', null, pctLabel),
@@ -1877,7 +1910,7 @@ void main() {
         onclick: (e) => { e.stopPropagation(); openQuotaPopover(grp, item); },
       },
         h('div.ai-gauge-ring-wrap', null,
-          buildQuotaSvg(conn.length ? rem : 15, 38, 2.4),
+          buildQuotaSvg(conn.length ? rem : 15, 26, 2),
           h('div.ai-gauge-core', null, svg(providerIcon(provider))),
           h('span.ai-gauge-cnt', null, String(accounts.length)),
         ),
@@ -1905,7 +1938,6 @@ void main() {
   }
 
   function questionContent(text) {
-    if (String(text).startsWith('LM Studio · autorizar uma vez?')) return h('pre.ai-lm-approval', null, text);
     // Também aceita as referências locais que o agente já envia como pílulas.
     const md = String(text || '').split(/(\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\n]*\x60)/g).map((part, i) =>
       i % 2 ? part : part.replace(/\["([^"\r\n]+)"\]/g, (token, path) => {
@@ -1948,6 +1980,7 @@ void main() {
         item, actions, start, thinking: text.slice(start, end),
         tools: start ? actions.map((t) => Number.isFinite(t.at) ? { ...t, at: Math.max(0, t.at - start) } : t) : actions,
         content: item ? '' : msg.content, media: msg.media,
+        ts: item ? 0 : msg.ts, durationMs: item || items.length ? 0 : msg.durationMs,
       });
       start = end;
       first = last;
@@ -1973,9 +2006,13 @@ void main() {
           && prev.actions.length === part.actions.length && prev.actions.every((t, i) => t === part.actions[i])) return;
       const old = slot.querySelector(':scope > .ai-activity');
       const openStepIds = old ? new Set(Array.from(old.querySelectorAll('details.ai-act-step[open]'), (d) => d.dataset.stepKey)) : null;
-      const act = DM.on() ? DM.thought(old, part, streaming && !item, openStepIds) : buildActivityEl(part, streaming && !item, {
-        prevOpen: old?.open ?? null, openStepIds,
-      });
+      // Texto chegando não muda as etapas: manter o bloco preserva cliques e evita refazer a lista a cada trecho.
+      const sig = DM.on() ? '' : JSON.stringify([part.thinking.length, part.actions.map((t) => [t.id, t.status, t.summary, (t.output || '').length]),
+        (part.media || []).map((m) => m.status), streaming && !item, !!pendingQuestion(AI.activeConvId), !!part.content?.trim(), part.durationMs]);
+      const act = DM.on() ? DM.thought(old, part, streaming && !item, openStepIds)
+        : old && old._sig === sig ? old
+          : buildActivityEl(part, streaming && !item, { prevOpen: old?._touched ? old.open : null, openStepIds });
+      if (act && act !== old && !DM.on()) { act._sig = sig; act._touched = old?._touched; }
       if (old !== act) {
         old?.remove();
         if (act) slot.prepend(act);
@@ -2045,13 +2082,15 @@ void main() {
         address.textContent = chosen?.url.slice(0, 240) || '';
       }, { label: 'Aba pessoal', placeholder: 'Escolher uma aba carregada' });
       const address = UI.note('');
-      const card = h('section.ai-question.ai-thread-approval', { dataset: { id: q.id } },
-        h('div.ai-question-head', null, svg(ICONS.ai), 'Compartilhar uma aba com a IA'),
-        UI.note('A IA poderá ler dados da conta exibidos nesta aba, capturar a tela e consultar metadados de rede e console. O acesso termina ao mudar a URL ou concluir a resposta. Revogue pelo menu da aba.'),
+      const card = h('section.ai-question', { dataset: { id: q.id }, tabindex: -1, 'aria-label': 'Compartilhar uma aba com a IA' },
+        h('div.ai-question-body', null,
+        h('div.ai-question-head', null, svg(ICONS.eye), 'Permissão'),
+        h('div.ai-thread-title', null, 'Compartilhar uma aba com a IA?'),
+        UI.note('A IA vai ler o que aparece nesta aba, inclusive dados da sua conta, tirar capturas de tela e ver a atividade de rede e do console. O acesso acaba quando a aba muda de endereço ou a resposta termina. Dá para revogar no menu da aba.'),
         tabs.length ? picker : UI.empty('Nenhuma aba pessoal carregada e disponível.'),
         address,
-        tabs.length && q.browserWrite ? UI.row('Permitir interações', 'Inclui cliques, formulários, edições visuais e teste de tamanhos. O acesso e os overrides pessoais expiram neste turno.', UI.toggle(false, v => { write = v; }, { label: 'Permitir interações' })) : null,
-        UI.actions(UI.button('Recusar', { onClick: () => submit(false) }),
+        tabs.length && q.browserWrite ? UI.row('Permitir interações', 'Clicar, preencher formulários, editar o visual e testar tamanhos. Vale só nesta resposta.', UI.toggle(false, v => { write = v; }, { label: 'Permitir interações' })) : null),
+        h('div.ai-question-actions', null, UI.button('Recusar', { variant: 'ghost', onClick: () => submit(false) }),
           UI.button('Compartilhar', { variant: 'primary', disabled: !tabs.length, onClick: () => submit(true) })));
       slot.append(card);
       scrollBottomIfPinned();
@@ -2073,6 +2112,31 @@ void main() {
     stopBeamLoop();
     closeMentionMenu();
 
+    // Autorização do LM Studio: só há duas respostas, então vira aprovar ou recusar, com o comando inteiro à vista.
+    const LM = 'LM Studio · autorizar uma vez?\n';
+    if (String(q.question).startsWith(LM) && q.options.length === 2) {
+      const [tool, dir, ...detail] = q.question.slice(LM.length).split('\n');
+      const reply = (answer) => {
+        if (q.busy || pendingQuestion(AI.activeConvId) !== q) return;
+        q.busy = true;
+        card.querySelectorAll('.btn').forEach((b) => { b.disabled = true; });
+        aiSend('answerQuestion', { id: q.id, convId: q.convId, answer });
+      };
+      const card = h('section.ai-question', { dataset: { id: q.id }, tabindex: -1, 'aria-label': 'Autorização do LM Studio' },
+        h('div.ai-question-body', null,
+          h('div.ai-question-head', null, svg(ICONS.terminal), `LM Studio · ${tool}`),
+          h('div.ai-thread-title', null, tool === 'powershell' ? 'Rodar este comando?' : 'Autorizar esta ação?'),
+          h('pre.ai-lm-approval', null, detail.join('\n')),
+          UI.note(dir)),
+        h('div.ai-question-actions', null,
+          UI.button('Recusar', { variant: 'ghost', onClick: () => reply(q.options[0]) }),
+          UI.button(q.options[1], { variant: 'primary', onClick: () => reply(q.options[1]) })));
+      slot.append(card);
+      if (AI.open && AI.view === 'chat' && !AI.modalEl && (document.activeElement === body || document.activeElement === refs.input)) card.focus({ preventScroll: true });
+      scrollBottomIfPinned();
+      return;
+    }
+
     const { id, convId, options } = q;
     const custom = () => !options.length || q.choice === options.length;
     const answer = () => custom() ? q.text.trim() : options[q.choice];
@@ -2092,10 +2156,12 @@ void main() {
         aiSend('stopTurn', { convId, questionId: id });
       },
     });
+    const pickOther = () => { if (options.length && q.choice !== options.length) { q.choice = options.length; refresh(); } };
     const field = UI.field({
-      placeholder: 'Digite sua resposta…', value: q.text,
-      onInput: (text) => { q.text = text; refresh(); },
+      placeholder: options.length ? 'Ou escreva outra resposta…' : 'Digite sua resposta…', value: q.text, icon: options.length ? ICONS.pencil : null,
+      onInput: (text) => { q.text = text; pickOther(); refresh(); },
     });
+    field.classList.add('ai-question-other');
     field.input.maxLength = 4000;
     field.input.setAttribute('aria-label', 'Sua resposta');
     field.input.addEventListener('keydown', (e) => {
@@ -2104,13 +2170,9 @@ void main() {
         sendAnswer();
       }
     });
-    const labels = options.length ? [...options, 'Outro (digite)'] : [];
-    const choices = labels.map((label, i) => {
-      const btn = UI.button(label, { onClick: () => {
-        q.choice = i;
-        refresh();
-        if (custom()) field.input.focus();
-      } });
+    const choices = options.map((label, i) => {
+      const btn = UI.button(label, { onClick: () => { q.choice = i; refresh(); } });
+      btn.addEventListener('dblclick', sendAnswer);
       btn.prepend(UI.kbd(String(i + 1)));
       btn.append(svg(ICONS.check));
       return btn;
@@ -2120,16 +2182,16 @@ void main() {
         btn.setAttribute('aria-pressed', String(q.choice === i));
         btn.disabled = !!q.busy;
       });
-      field.hidden = !custom();
+      field.classList.toggle('on', !!options.length && custom());
       field.inert = !!q.busy;
       stop.disabled = !!q.busy;
       submit.disabled = !!q.busy || !answer();
     }
     const card = h('section.ai-question', { dataset: { id }, tabindex: -1, 'aria-label': 'Pergunta da IA' },
       h('div.ai-question-body', null,
-        h('div.ai-question-head', null, questionDot(), 'Aguardando sua resposta'),
+        h('div.ai-question-head', null, svg(ICONS.messageSquare), 'A IA precisa da sua resposta'),
         h('div.ai-question-text', null, questionContent(q.question)),
-        choices, field,
+        options.length ? h('div.ai-question-opts', null, choices) : null, field,
       ),
       h('div.ai-question-actions', null, stop, submit),
     );
@@ -2138,7 +2200,7 @@ void main() {
       if (/^[1-9]$/.test(e.key) && choices[e.key - 1]) {
         e.preventDefault();
         choices[e.key - 1].click();
-        if (!custom()) submit.focus();
+        submit.focus();
       }
     });
     refresh();
@@ -2151,7 +2213,7 @@ void main() {
   }
 
   function buildConvRow(c, kids = []) {
-    const active = c.id === AI.activeConvId;
+    const active = AI.view === 'chat' && c.id === AI.activeConvId;
     const running = AI.runningConvs.has(c.id);
     const waiting = pendingQuestion(c.id);
 
@@ -2176,14 +2238,16 @@ void main() {
         : h(`span.ai-conv-ico.${c.provider || ''}`, null, svg(c.provider ? providerIcon(c.provider) : ICONS.messageSquare)),
       h('span.ai-conv-title', null, c.title || 'Nova conversa'),
       c.pinned ? (() => { const s = svg(ICONS.pin); s.classList.add('ai-conv-pin'); return s; })() : null,
-      moreBtn,
+      h('span.ai-conv-end', null,
+        waiting ? h('span.ai-conv-st.ask', null, 'Responder')
+          : !running && AI.doneUnseen.has(c.id) ? h('span.ai-conv-st.done', { title: 'Terminou e você ainda não viu' }, 'Pronto')
+            : running ? null : h('time.ai-conv-time', null, fmtRelTime(c.updatedAt || c.createdAt)),
+        moreBtn),
     );
-    if (c.parentId) return row;
+    row.dataset.key = 'chat:' + c.id;
+    if (c.parentId) return [row];
     kids.sort((a, b) => a.createdAt - b.createdAt);
-    if (!kids.length) return row;
-    const frag = document.createDocumentFragment();
-    frag.append(row, ...kids.map(child => buildConvRow(child)));
-    return frag;
+    return [row, ...kids.flatMap(child => buildConvRow(child))];
   }
 
   /* ── Threads: sub-conversas aninhadas sob uma conversa-mãe ── */
@@ -2252,16 +2316,18 @@ void main() {
         const mdl = match(account, q.pickedModel);
         const { levels, current } = resolveEffortForModel(mdl, q.pickedEffort || (mdl.id === suggestion && thread.effort) || mdl.defaultEffort);
         q.pickedEffort = current?.id || '';
+        const lbl = (text, sel) => h('div.ai-thread-field', null, h('span', null, text), sel);
+        const refocus = (i) => fields.querySelectorAll('.select')[i]?.focus();
         fields.replaceChildren(
-          UI.select(accounts.map((a) => [a.id, a.label, { icon: providerIcon(a.provider), hint: providerTitle(a.provider) }]),
-            q.pickedAccount, (v) => { account = accounts.find((a) => a.id === v); renderFields(); fields.firstElementChild?.focus(); },
-            { label: 'Assinatura da thread' }),
-          UI.select(account.models.map((m) => [m.id, m.name || m.id]), q.pickedModel, (v) => { q.pickedModel = v; renderFields(); fields.children[1]?.focus(); },
-            { label: 'Modelo da thread' }),
+          lbl('Assinatura', UI.select(accounts.map((a) => [a.id, a.label, { icon: providerIcon(a.provider), hint: providerTitle(a.provider) }]),
+            q.pickedAccount, (v) => { account = accounts.find((a) => a.id === v); renderFields(); refocus(0); },
+            { label: 'Assinatura da thread' })),
+          lbl('Modelo', UI.select(account.models.map((m) => [m.id, m.name || m.id]), q.pickedModel, (v) => { q.pickedModel = v; renderFields(); refocus(1); },
+            { label: 'Modelo da thread' })),
         );
-        if (levels.length) fields.append(UI.select(
-          levels.map(l => [l.id, 'Raciocínio · ' + (l.label || effortLabelFor(l.id))]),
-          current.id, v => { q.pickedEffort = v; }, { label: 'Raciocínio da thread' }));
+        if (levels.length) fields.append(lbl('Raciocínio', UI.select(
+          levels.map(l => [l.id, l.label || effortLabelFor(l.id)]),
+          current.id, v => { q.pickedEffort = v; }, { label: 'Raciocínio da thread' })));
       }
       approve.disabled = !account;
       if (q.busy) card.querySelectorAll('button').forEach((b) => { b.disabled = true; });
@@ -2274,7 +2340,7 @@ void main() {
         thread.resumeId
           ? UI.button('Ver histórico', { icon: ICONS.thread, variant: 'ghost', size: 'sm', onClick: () => openConversation(thread.resumeId) })
           : h('div.ai-thread-hint', null, 'Começa sem o histórico deste chat e devolve o resultado aqui.'),
-        suggestion ? h('div.ai-thread-hint', null, suggested ? 'Modelo sugerido · ' : 'Sugestão indisponível · ', h('b', null, suggestion)) : null,
+        suggestion && !suggested ? h('div.ai-thread-hint', null, 'Modelo sugerido indisponível: ', h('b', null, suggestion)) : null,
         fields,
       ),
       h('div.ai-question-actions', null, decline, approve),
@@ -2319,9 +2385,451 @@ void main() {
     }
   }
 
+  /* ───────────────────────────── Barra lateral: ordem e arrastar ───────────────────────────── */
+
+  // Listas: 'sections', 'projects', 'team', 'agents:<projeto>', 'chats:<projeto>', 'pinned', 'recent:<faixa de data>'.
+  // A ordem manual fica em AI.side[lista] = { ids, at }; lista ausente segue a ordem automática.
+  const SIDE_SECS = [['team', 'Equipe'], ['projects', 'Projetos'], ['chats', 'Conversas']];
+  const DAY_GROUPS = ['Hoje', 'Ontem', 'Últimos 7 dias', 'Mais antigas'];
+  let SD = null; // arraste em andamento
+  let sideLand = ''; // item pousando depois de solto
+  let sideKeep = ''; // chat recém-movido: fica à vista mesmo além do "Mostrar mais"
+
+  const chatTs = (c) => c.updatedAt || c.createdAt || 0;
+  const chatProject = (c) => (c.projectId && findProject(c.projectId) ? c.projectId : '');
+  const agentHome = (a) => (a.homeProjectId && findProject(a.homeProjectId) ? a.homeProjectId : '');
+  const dayGroup = (c) => {
+    const day0 = new Date().setHours(0, 0, 0, 0) / 1000, ts = chatTs(c);
+    return ts >= day0 ? 0 : ts >= day0 - 86400 ? 1 : ts >= day0 - 7 * 86400 ? 2 : 3;
+  };
+  /** Conversas de primeiro nível: sem agentes e sem threads. */
+  function sideRoots() {
+    const byId = new Map(AI.conversations.map((c) => [c.id, c]));
+    return AI.conversations
+      .filter((c) => !c.agentId && !(byId.get(c.parentId) && !byId.get(c.parentId).agentId))
+      .sort((a, b) => chatTs(b) - chatTs(a));
+  }
+  /** Aplica a ordem manual. Quem ainda não está nela entra no começo (ou no fim). */
+  function sideOrdered(key, items, newLast = false) {
+    const ids = AI.side[key]?.ids;
+    if (!ids) return items;
+    const pos = new Map(ids.map((id, i) => [id, i]));
+    const at = new Map(items.map((x, i) => [x, pos.get(x.id) ?? (newLast ? 1e6 : -1e6) + i]));
+    return [...items].sort((a, b) => at.get(a) - at.get(b));
+  }
+  /** Soltas: a posição manual vale até a conversa ser usada de novo; aí volta a subir sozinha. */
+  function sideRecent(items) {
+    const { ids, at } = AI.side.recent || {};
+    if (!ids) return items;
+    const pos = new Map(ids.map((id, i) => [id, i]));
+    const held = items.filter((c) => pos.has(c.id) && chatTs(c) <= at).sort((a, b) => pos.get(a.id) - pos.get(b.id));
+    const out = [...held];
+    for (const c of items) {
+      if (held.includes(c)) continue;
+      const i = out.findIndex((x) => chatTs(x) < chatTs(c));
+      out.splice(i < 0 ? out.length : i, 0, c);
+    }
+    return out;
+  }
+  function sideItems(list, roots) {
+    const [kind, id] = list.split(/:(.*)/);
+    if (kind === 'sections') return sideOrdered(kind, SIDE_SECS.map(([sid, label]) => ({ id: sid, label })), true);
+    if (kind === 'projects') return sideOrdered(kind, AI.projects);
+    if (kind === 'team') return sideOrdered(kind, AI.agents.filter((a) => !agentHome(a)), true);
+    if (kind === 'agents') return sideOrdered(list, AI.agents.filter((a) => agentHome(a) === id), true);
+    roots ||= sideRoots();
+    if (kind === 'chats') {
+      const all = sideOrdered(list, roots.filter((c) => chatProject(c) === id));
+      return [...all.filter((c) => c.pinned), ...all.filter((c) => !c.pinned)];
+    }
+    const loose = roots.filter((c) => !chatProject(c));
+    if (kind === 'pinned') return sideOrdered(kind, loose.filter((c) => c.pinned));
+    return sideRecent(loose.filter((c) => !c.pinned && dayGroup(c) === +id));
+  }
+  function saveSideOrder(key, ids) {
+    if (ids.length) AI.side[key] = { ids, at: Date.now() / 1000 };
+    else delete AI.side[key];
+    aiSend('setSideOrder', { key, ids });
+  }
+
+  /** Muda a conversa (e as threads dela) de projeto; '' = fora de projetos. */
+  function moveChat(c, pid, pinned = !!c.pinned) {
+    const p = findProject(pid);
+    const msg = { convId: c.id };
+    if ((c.projectId || '') !== pid) msg.projectId = pid;
+    if (!!c.pinned !== pinned) msg.pinned = pinned;
+    aiSend('updateConv', msg);
+    c.pinned = pinned;
+    c.projectId = pid;
+    for (const t of AI.conversations) if (t.parentId === c.id && !t.agentId) t.projectId = pid;
+    const open = AI.activeConv;
+    if (msg.projectId != null && open && (open.id === c.id || open.parentId === c.id)) {
+      open.projectId = pid;
+      AI.activeProjectId = pid;
+      if (p?.folders?.length) open.cwd = p.folders[0];
+      renderTopBar();
+      renderComposerBar();
+    }
+    if (msg.projectId != null) toast(p ? `Movido para ${p.name}` : 'Fora do projeto');
+    else if (msg.pinned != null) toast(pinned ? 'Fixado' : 'Desafixado');
+  }
+  /** Coloca o agente dentro de um projeto; '' = universal. */
+  function moveAgent(ag, pid) {
+    if (agentHome(ag) === pid) return;
+    const p = findProject(pid);
+    ag.homeProjectId = pid;
+    aiSend('moveAgent', { agentId: ag.id, projectId: pid });
+    renderTopBar();
+    toast(!p ? `${ag.name} voltou a ser universal`
+      : p.folders?.length ? `${ag.name} agora trabalha em ${p.name}`
+        : `${ag.name} entrou em ${p.name}. Sem pasta no projeto, vale a pasta do agente`, p && !p.folders?.length ? 3600 : 2200);
+  }
+
+  /** Grava o resultado de um arraste: muda de lugar e, quando a posição importa, salva a ordem. */
+  function sideCommit(kind, id, to, from) {
+    const [k, pid] = to.list.split(/:(.*)/);
+    const place = () => {
+      const ids = sideItems(to.list).map((x) => x.id).filter((x) => x !== id);
+      const i = to.after == null ? 0 : (ids.indexOf(to.after) + 1 || ids.length);
+      ids.splice(i, 0, id);
+      return ids;
+    };
+    if (kind === 'sec' || kind === 'proj') {
+      saveSideOrder(k, place());
+      if (kind === 'proj') AI.projects = sideItems('projects');
+      return;
+    }
+    if (kind === 'agent') {
+      moveAgent(findAgent(id), pid || '');
+      if (!to.into) saveSideOrder(to.list, place());
+      return;
+    }
+    const c = AI.conversations.find((x) => x.id === id);
+    if (!c) return;
+    if (to.list !== from.list) moveChat(c, k === 'chats' ? pid : '', k === 'chats' ? !!c.pinned : k === 'pinned');
+    sideKeep = id;
+    if (k === 'recent') saveSideOrder('recent', DAY_GROUPS.flatMap((_, i) => (String(i) === pid ? place() : sideItems(`recent:${i}`).map((x) => x.id))));
+    else if (k === 'pinned') saveSideOrder('pinned', place());
+    else if (!to.into && (to.list === from.list || AI.side[to.list])) {
+      if (!AI.side[to.list]) toast(`${findProject(pid).name} agora segue a sua ordem`, 2600);
+      saveSideOrder(to.list, place());
+    }
+  }
+
+  const sideKey = (kind, id) => `${kind}:${id}`;
+  const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const SIDE_EASE = 'cubic-bezier(.22, .9, .28, 1)';
+
+  /** Refaz a lista e desliza cada item do lugar antigo para o novo. */
+  function sideFlip(build) {
+    const L = refs.convList;
+    const searching = AI.searchQuery.trim() || refs.searchFilter.value !== 'all';
+    const on = AI.open && L.offsetParent && !searching && !L._wasSearch && !reducedMotion();
+    L._wasSearch = searching;
+    const first = new Map();
+    if (on) for (const el of L.querySelectorAll('[data-key]')) first.set(el.dataset.key, el.getBoundingClientRect().top);
+    const st = L.scrollTop;
+    build();
+    if (SD?.kind !== 'sec' && L.scrollTop !== st) L.scrollTop = st;
+    if (!first.size) return;
+    const box = L.getBoundingClientRect();
+    const items = [...L.querySelectorAll('[data-key]')].map((el) => ({ el, key: el.dataset.key, top: el.getBoundingClientRect().top }));
+    const shift = new Map();
+    for (const it of items) {
+      const was = first.get(it.key);
+      const parent = it.el.parentElement.closest('[data-key]');
+      const base = (parent && shift.get(parent.dataset.key)) || 0;
+      if (was == null) {
+        shift.set(it.key, base);
+        if (it.key !== sideLand) it.el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
+        continue;
+      }
+      const seen = (y) => y > box.top - 60 && y < box.bottom + 20;
+      const d = it.key === sideLand || !(seen(was) || seen(it.top)) ? base : was - it.top;
+      shift.set(it.key, d);
+      if (Math.abs(d - base) > .5) it.el.animate([{ transform: `translateY(${d - base}px)` }, { transform: 'none' }], { duration: 230, easing: SIDE_EASE });
+    }
+  }
+
   function renderConvList() {
     if (!refs.convList) return;
-    refs.convList.replaceChildren();
+    if (!SD?.on) return sideFlip(buildConvList);
+    sideFlip(() => { sideMeasure(); SD.target = sideTarget(); buildConvList(); });
+  }
+
+  /** Mede a lista sem o item arrastado. O alvo sai sempre daqui, então nunca oscila com a prévia. */
+  function sideMeasure() {
+    const L = refs.convList;
+    const scroll = L.scrollTop;
+    SD.target = null;
+    buildConvList();
+    const off = L.scrollTop - L.getBoundingClientRect().top;
+    const box = (el) => { const r = el.getBoundingClientRect(); return { top: r.top + off, bottom: r.bottom + off }; };
+    SD.rows = {};
+    for (const el of L.querySelectorAll('[data-list]')) {
+      let last = el;
+      while (last.nextElementSibling?.dataset.of === el.dataset.id) last = last.nextElementSibling;
+      (SD.rows[el.dataset.list] ||= []).push({ id: el.dataset.id, pinned: 'pinned' in el.dataset, top: box(el).top, bottom: box(last).bottom });
+    }
+    SD.zones = [...L.querySelectorAll('[data-zone]')].map((el) => ({ id: el.dataset.zone, closed: 'closed' in el.dataset, ...box(el) }));
+    L.scrollTop = scroll;
+  }
+
+  function sideTarget() {
+    const L = refs.convList, r = L.getBoundingClientRect(), home = SD.home;
+    if (SD.x > r.right + 90 || SD.x < r.left - 90) return home; // longe da barra: desiste
+    const y = SD.y - r.top + L.scrollTop, top = y - SD.grab;
+    const chat = SD.kind === 'chat' ? SD.item : null;
+    /** Vaga mais próxima dentro da lista, respeitando a divisão entre fixados e soltos. */
+    const near = (list) => {
+      const all = SD.rows[list] || [];
+      const rows = chat && list.startsWith('chats:') ? all.filter((x) => x.pinned === !!chat.pinned) : all;
+      const before = rows.length ? all[all.indexOf(rows[0]) - 1] : chat?.pinned ? null : all.at(-1);
+      const slots = [{ after: before?.id ?? null, y: rows[0]?.top ?? 0 }, ...rows.map((x, i) => ({ after: x.id, y: rows[i + 1]?.top ?? x.bottom }))];
+      const best = slots.reduce((a, b) => (Math.abs(b.y - top) < Math.abs(a.y - top) ? b : a));
+      return { list, after: best.after };
+    };
+    if (SD.kind === 'sec') return near('sections');
+    if (SD.kind === 'proj') return near('projects');
+    const dist = (z) => Math.max(z.top - y, y - z.bottom, 0);
+    const z = SD.zones.reduce((a, b) => (!a || dist(b) < dist(a) ? b : a), null);
+    if (!z) return home;
+    const pid = z.id.startsWith('proj:') ? z.id.slice(5) : '';
+    if (!chat) {
+      if (z.id === 'team') return near('team');
+      if (!pid) return home;
+      return z.closed ? { list: `agents:${pid}`, after: null, into: true } : near(`agents:${pid}`);
+    }
+    if (z.id === 'team') return home;
+    if (z.id === 'pinned') return near('pinned');
+    if (!pid) return near(`recent:${dayGroup(chat)}`);
+    const list = `chats:${pid}`;
+    if (z.closed) return { list, after: null, into: true };
+    if (home.list === list || AI.side[list]) return near(list);
+    // Projeto em ordem automática: mostra onde a conversa vai ficar pela data
+    const above = sideItems(list).filter((c) => c.id !== chat.id && (c.pinned === chat.pinned ? chatTs(c) >= chatTs(chat) : c.pinned));
+    return { list, after: above.at(-1)?.id ?? null };
+  }
+
+  function sideRetarget() {
+    const t = sideTarget(), cur = SD.target;
+    if (t.list === cur?.list && t.after === cur.after && !!t.into === !!cur.into) return;
+    SD.target = t;
+    clearTimeout(SD.spring);
+    if (t.into) {
+      const pid = t.list.split(/:(.*)/)[1];
+      SD.spring = setTimeout(() => { SD?.opened.add(pid); if (SD) renderConvList(); }, 550);
+    }
+    sideFlip(buildConvList);
+  }
+
+  function sideStart() {
+    const { row, kind, id } = SD, L = refs.convList;
+    const r = row.getBoundingClientRect();
+    const list = row.closest('[data-list]').dataset.list;
+    const peers = [...L.querySelectorAll('[data-list]')].filter((el) => el.dataset.list === list).map((el) => el.dataset.id);
+    closeCtx();
+    SD.on = true;
+    SD.item = kind === 'chat' ? AI.conversations.find((c) => c.id === id) : null;
+    SD.grab = SD.y0 - r.top;
+    SD.h = r.height;
+    SD.home = { list, after: peers[peers.indexOf(id) - 1] ?? null };
+    SD.opened = new Set();
+    SD.key = sideKey(kind, id);
+    sideKeep = '';
+    const copy = row.cloneNode(true);
+    copy.classList.remove('active');
+    SD.ghost = h('div.ai-side-ghost', { style: `width:${r.width}px`, 'aria-hidden': 'true' }, h('div', null, copy));
+    drawerEl.append(SD.ghost);
+    const g = SD.ghost.getBoundingClientRect(); // a gaveta pode ter transform: corrige a origem do fixed
+    SD.ox = r.left - g.left;
+    SD.oy = r.top - g.top;
+    drawerEl.classList.add('side-drag');
+    try { L.setPointerCapture(SD.pid); } catch { /* ponteiro já solto */ }
+    sideGhost();
+    if (kind !== 'sec') renderConvList();
+    else sideFlip(() => {
+      // Só os títulos: o que está na mão continua embaixo do ponteiro
+      sideMeasure();
+      const rows = SD.rows.sections, i = rows.findIndex((x) => x.id === SD.home.after);
+      L.scrollTop = 0;
+      L.style.paddingTop = `${Math.max(4, 4 + r.top - L.getBoundingClientRect().top - (i < 0 ? rows[0].top : rows[i].bottom))}px`;
+      sideMeasure();
+      SD.target = sideTarget();
+      buildConvList();
+    });
+    const edge = () => {
+      if (!SD) return;
+      const b = L.getBoundingClientRect(), zone = 38;
+      const v = SD.y < b.top + zone ? SD.y - b.top - zone : SD.y > b.bottom - zone ? SD.y - b.bottom + zone : 0;
+      if (v) {
+        const was = L.scrollTop;
+        L.scrollTop += clamp(v / 4, -11, 11);
+        if (L.scrollTop !== was) sideRetarget();
+      }
+      SD.raf = requestAnimationFrame(edge);
+    };
+    SD.raf = requestAnimationFrame(edge);
+  }
+  function sideGhost() {
+    SD.ghost.style.transform = `translate3d(${SD.ox + clamp(SD.x - SD.x0, -28, 28)}px, ${SD.oy + SD.y - SD.y0}px, 0)`;
+  }
+
+  function sideDown(e) {
+    if (SD || e.button !== 0 || e.pointerType === 'touch' || AI.searchQuery.trim() || refs.searchFilter.value !== 'all') return;
+    const row = e.target.closest('[data-drag]');
+    if (!row || e.target.closest('button, input, a')) return;
+    const [kind, id] = row.dataset.drag.split(/:(.*)/);
+    SD = { on: false, row, kind, id, pid: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY };
+    addEventListener('pointermove', sideMove, true);
+    addEventListener('pointerup', sideUp, true);
+    addEventListener('pointercancel', sideCancel, true);
+    addEventListener('blur', sideCancel);
+  }
+  function sideMove(e) {
+    if (!SD || e.pointerId !== SD.pid) return;
+    SD.x = e.clientX;
+    SD.y = e.clientY;
+    if (!SD.on) {
+      if (Math.hypot(SD.x - SD.x0, SD.y - SD.y0) < 5) return;
+      if (!SD.row.isConnected) SD.row = refs.convList.querySelector(`[data-drag="${CSS.escape(SD.row.dataset.drag)}"]`);
+      if (!SD.row) return sideEnd(false);
+      return sideStart();
+    }
+    e.preventDefault();
+    sideGhost();
+    sideRetarget();
+  }
+  const sideUp = (e) => { if (e.pointerId === SD?.pid) sideEnd(true); };
+  const sideCancel = () => sideEnd(false);
+
+  function sideEnd(commit) {
+    const s = SD;
+    if (!s) return;
+    removeEventListener('pointermove', sideMove, true);
+    removeEventListener('pointerup', sideUp, true);
+    removeEventListener('pointercancel', sideCancel, true);
+    removeEventListener('blur', sideCancel);
+    clearTimeout(s.spring);
+    cancelAnimationFrame(s.raf);
+    SD = null;
+    if (!s.on) return;
+    // O clique que o navegador dispara ao soltar não abre nada
+    const eat = (e) => { e.stopPropagation(); e.preventDefault(); };
+    addEventListener('click', eat, { capture: true, once: true });
+    setTimeout(() => removeEventListener('click', eat, true), 60);
+    const L = refs.convList, to = s.target;
+    try { L.releasePointerCapture(s.pid); } catch { /* já solto */ }
+    drawerEl.classList.remove('side-drag');
+    if (commit && to && (to.list !== s.home.list || (to.after !== s.home.after && !to.into))) {
+      const p = s.opened.has(to.list.split(/:(.*)/)[1]) && findProject(to.list.split(/:(.*)/)[1]);
+      if (p) { p.collapsed = false; aiSend('updateProject', { projectId: p.id, collapsed: false }); }
+      sideCommit(s.kind, s.id, to, s.home);
+      Sound.play('tick');
+    }
+    sideLand = s.key;
+    renderConvList();
+    const find = (key) => L.querySelector(`[data-key="${CSS.escape(key)}"]`);
+    const el = find(s.key), inside = !el && to && find(sideKey('proj', to.list.split(/:(.*)/)[1]));
+    el?.scrollIntoView({ block: 'nearest' });
+    const from = s.ghost.getBoundingClientRect(), dest = (el || inside)?.getBoundingClientRect();
+    const done = () => {
+      s.ghost.remove();
+      if (sideLand === s.key) sideLand = '';
+      find(s.key)?.classList.remove('landing');
+    };
+    if (!dest || reducedMotion()) return done();
+    const now = new DOMMatrix(getComputedStyle(s.ghost).transform);
+    s.ghost.classList.add('drop');
+    const move = s.ghost.animate([
+      { transform: `translate3d(${now.e}px, ${now.f}px, 0)`, opacity: 1 },
+      { transform: `translate3d(${now.e + dest.left - from.left}px, ${now.f + dest.top - from.top}px, 0)`, opacity: el ? 1 : 0 },
+    ], { duration: 200, easing: SIDE_EASE, fill: 'forwards' });
+    move.onfinish = move.oncancel = done;
+    setTimeout(done, 400); // janela oculta não termina animações
+  }
+
+  /** Alt+↑/↓ move o item focado dentro da própria lista. */
+  function sideNudge(row, step) {
+    const list = row.dataset.list, id = row.dataset.id;
+    if (!list || !row.dataset.drag) return;
+    const items = sideItems(list), i = items.findIndex((x) => x.id === id), other = items[i + step];
+    if (!other || !!other.pinned !== !!items[i].pinned) return;
+    sideCommit(row.dataset.drag.split(':')[0], id, { list, after: (step > 0 ? other : items[i - 2])?.id ?? null }, { list });
+    renderConvList();
+    refs.convList.querySelector(`[data-key="${CSS.escape(row.dataset.key)}"]`)?.focus();
+  }
+
+  function buildAgentRow(ag, list) {
+    const mini = list !== 'team';
+    const isAct = AI.view === 'chat' && (AI.activeAgentId === ag.id || AI.activeConv?.agentId === ag.id);
+    const isRun = ag.running || (ag.dmConvId && AI.runningConvs.has(ag.dmConvId));
+    const size = mini ? '.xs' : '';
+    const home = findProject(agentHome(ag));
+    const moreBtn = h('button.ai-mini-ib', {
+      title: 'Opções do agente',
+      onclick: (e) => {
+        e.stopPropagation();
+        const r = moreBtn.getBoundingClientRect();
+        openAgentContextMenu(ag, r.right, r.bottom + 4);
+      },
+    }, svg(ICONS.ellipsis));
+    const key = sideKey('agent', ag.id);
+    return h(`div.ai-ag-row${isAct ? '.active' : ''}${ag.isRightHand ? '.rh' : ''}${mini ? '.mini' : ''}${sideLand === key ? '.landing' : ''}`, {
+      tabindex: 0, role: 'group', 'aria-label': home ? `${ag.name}, agente em ${home.name}` : ag.name,
+      dataset: { key, drag: key, list, id: ag.id },
+      title: `${ag.name}${ag.role ? ' — ' + ag.role : ''}${home ? `\nTrabalha em: ${home.name}` : ''}\nModelo: ${ag.model || 'Padrão'}\nMemórias: ${ag.memoryCount || 0}`,
+      onclick: () => openAgentDm(ag.id),
+      oncontextmenu: (e) => { e.preventDefault(); openAgentContextMenu(ag, e.clientX, e.clientY); },
+    },
+      pendingQuestion(ag.dmConvId) ? h(`span.ai-ag-av${size}`, null, questionDot()) : isRun
+        ? h(`span.ai-ag-av.busy${size}`, { style: ag.color ? `--ag-c:${ag.color}` : null }, h('span.ai-spinner', { style: 'width:12px;height:12px;border-width:1.6px' }))
+        : makeAgentAvatarEl(ag, mini ? 'xs' : ''),
+      h('div.ai-ag-meta', null,
+        h('div.ai-ag-name-row', null,
+          h('span.ai-ag-name', null, ag.name),
+          ag.isRightHand ? h('span.ai-ag-rh-tag', { title: 'Braço Direito' }, svg(ICONS.crown)) : null,
+        ),
+        mini ? null : h('span.ai-ag-role', null, ag.role || (ag.isRightHand ? 'Braço Direito' : 'Especialista')),
+      ),
+      ag.dmUnread > 0
+        ? h('span.ai-ag-unread.dm', { title: `${ag.dmUnread} mensagem(ns) nova(s)` }, String(ag.dmUnread))
+        : ag.unreadNotes > 0
+        ? h('span.ai-ag-unread', { title: `${ag.unreadNotes} briefing(s) da equipe` }, String(ag.unreadNotes))
+        : null,
+      h('div.ai-ag-acts', null, moreBtn),
+    );
+  }
+
+  function buildConvList() {
+    const L = refs.convList;
+    L.replaceChildren();
+    const drag = SD?.on ? SD : null;
+    if (drag?.kind !== 'sec') L.style.paddingTop = '';
+    const others = (items, kind) => (drag?.kind === kind ? items.filter((x) => x.id !== drag.id) : items);
+    const target = (list) => (drag?.target?.list === list && !drag.target.into ? drag.target : null);
+    /** Põe os itens no lugar e abre a vaga do que está sendo arrastado. */
+    const fill = (host, list, items, make) => {
+      const t = target(list);
+      const slot = () => h('div.ai-side-slot', {
+        dataset: { key: drag.key },
+        style: `height:${drag.kind === 'agent' ? (list === 'team' ? Math.max(drag.h, 42) : 32) : drag.h}px`,
+      });
+      let open = !!t;
+      if (t && t.after == null) { host.append(slot()); open = false; }
+      for (const x of items) {
+        host.append(...[make(x)].flat());
+        if (open && t.after === x.id) { host.append(slot()); open = false; }
+      }
+      if (open) host.append(slot());
+    };
+
+    // Arrastando uma seção: só os títulos
+    if (drag?.kind === 'sec') {
+      fill(L, 'sections', others(sideItems('sections'), 'sec'), (s) =>
+        h('div.ai-sec-hd', { dataset: { key: sideKey('sec', s.id), list: 'sections', id: s.id } }, h('span.ai-sec-lbl', null, s.label)));
+      return;
+    }
 
     const terms = normSearchText(AI.searchQuery).trim().split(/\s+/).filter(Boolean);
     const filter = refs.searchFilter.value;
@@ -2362,31 +2870,36 @@ void main() {
       }
     }
     // Mantém a conversa-mãe como contexto, sem contá-la como resultado da thread.
-    const rowFor = c => {
-      const row = buildConvRow(c, children.get(c.id));
-      if (!hits.has(c.id)) row.firstChild.classList.add('ai-search-parent');
-      return row;
+    const rowFor = (c, list) => {
+      const rows = buildConvRow(c, children.get(c.id));
+      const row = rows[0], key = sideKey('chat', c.id);
+      Object.assign(row.dataset, { key, drag: key, list, id: c.id });
+      if (c.pinned) row.dataset.pinned = '';
+      if (sideLand === key) row.classList.add('landing');
+      for (const t of rows.slice(1)) t.dataset.of = c.id;
+      if (!hits.has(c.id)) row.classList.add('ai-search-parent');
+      return rows;
     };
-    const keepVisible = c => waitingRoots.has(c.id) || c.id === AI.activeConvId || c.id === byId.get(AI.activeConvId)?.parentId;
-    const convsByProj = new Map();
-    const looseConvs = [];
-    for (const c of AI.conversations) {
-      if (c.agentId) continue; // DMs privadas vivem exclusivamente na seção Equipe
-      if (c.parentId && byId.has(c.parentId) && !byId.get(c.parentId).agentId) continue;
-      if (!hits.has(c.id) && !children.has(c.id)) continue;
-      if (c.projectId && projects.has(c.projectId)) {
-        if (!convsByProj.has(c.projectId)) convsByProj.set(c.projectId, []);
-        convsByProj.get(c.projectId).push(c);
-      } else {
-        looseConvs.push(c);
+    const keepVisible = c => waitingRoots.has(c.id) || c.id === AI.activeConvId || c.id === byId.get(AI.activeConvId)?.parentId || c.id === sideKeep;
+    const roots = sideRoots();
+    // DMs privadas vivem na linha do agente, não entre os chats
+    const chatsOf = (list) => others(sideItems(list, roots), 'chat').filter((c) => hits.has(c.id) || children.has(c.id));
+    const agentHit = (a) => (filter === 'all' || (a.dmConvId && matchesFilter(a.dmConvId))) && matches(a.name, a.role, a.tagline);
+    const agentsOf = (list) => others(sideItems(list), 'agent').filter(agentHit);
+    const addAgents = (host, list) => fill(host, list, agentsOf(list), (ag) => {
+      const out = [buildAgentRow(ag, list)];
+      const isAct = AI.view === 'chat' && (AI.activeAgentId === ag.id || AI.activeConv?.agentId === ag.id);
+      if (!drag && (isAct || q)) for (const c of Radar.sidesOf(ag.id).filter((c) => !q || hits.has(c.id)).slice(0, 8)) {
+        const [row] = buildConvRow(c);
+        row.classList.add('ai-ag-side');
+        out.push(row);
       }
-    }
+      return out;
+    });
 
-    // ── Seção 0: Equipe (Agentes Especializados — ANTES de Projetos) ──
-    const filteredAgents = (AI.agents || []).filter(a =>
-      (filter === 'all' || (a.dmConvId && matchesFilter(a.dmConvId))) && matches(a.name, a.role, a.tagline));
-    const visibleProjects = AI.projects.filter(p => !q || convsByProj.has(p.id) || (filter === 'all' && matches(p.name)));
-    const total = hits.size + filteredAgents.length + visibleProjects.filter(p => !convsByProj.has(p.id)).length;
+    const visibleProjects = sideItems('projects').filter(p => !q || chatsOf(`chats:${p.id}`).length || agentsOf(`agents:${p.id}`).length || (filter === 'all' && matches(p.name)));
+    const total = hits.size + AI.agents.filter(agentHit).length
+      + visibleProjects.filter(p => !chatsOf(`chats:${p.id}`).length && !agentsOf(`agents:${p.id}`).length).length;
     refs.searchFilter.classList.toggle('filtered', filter !== 'all');
     refs.searchFilter.title = filter === 'all' ? 'Filtrar conversas' : 'Filtro ativo · ' + refs.searchFilter.querySelector('.sel-v').textContent;
     refs.searchFilter.setAttribute('aria-label', refs.searchFilter.title);
@@ -2394,7 +2907,7 @@ void main() {
     refs.searchCount.textContent = AI.searchOpen && q ? String(total) : '';
     refs.searchCount.setAttribute('aria-label', total === 1 ? '1 resultado' : total + ' resultados');
     if (q && !total) {
-      refs.convList.append(UI.empty('Nenhum resultado'), UI.button('Limpar filtros', {
+      L.append(UI.empty('Nenhum resultado'), UI.button('Limpar filtros', {
         size: 'sm', variant: 'ghost', onClick: () => {
           refs.searchFilter.value = 'all';
           refs.searchInput.value = '';
@@ -2405,22 +2918,19 @@ void main() {
       return;
     }
 
-    if (!q || filteredAgents.length > 0) {
-      refs.convList.append(
-        h('div.ai-sec-hd', null,
-          h('span.ai-sec-lbl', null, 'Equipe'),
-          h('button.ai-mini-ib', {
-            title: AI.agents.length ? 'Novo agente especialista' : 'Criar seu Braço Direito',
-            onclick: () => openAgentModal(null),
-          }, svg(ICONS.plus)),
-        ),
-      );
+    const header = (sec, label, add, first = true) => {
+      const key = sideKey('sec', sec);
+      return h(`div.ai-sec-hd${first && sideLand === key ? '.landing' : ''}`, { dataset: { drag: key, key: first ? key : `${key}:${label}` } }, h('span.ai-sec-lbl', null, label), add);
+    };
+    const plus = (title, onclick) => h('button.ai-mini-ib', { title, onclick }, svg(ICONS.plus));
 
+    const team = (sec) => {
+      if (q && !agentsOf('team').length) return;
+      sec.dataset.zone = 'team';
+      sec.append(header('team', 'Equipe', plus(AI.agents.length ? 'Novo agente especialista' : 'Criar seu Braço Direito', () => openAgentModal(null))));
       if (!AI.agents.length && !q) {
-        refs.convList.append(
-          h('button.ai-ag-invite', {
-            onclick: () => openAgentModal({ preset: 'right-hand' }),
-          },
+        sec.append(
+          h('button.ai-ag-invite', { onclick: () => openAgentModal({ preset: 'right-hand' }) },
             h('span.ai-ag-av.rh', { style: '--ag-c:#eab308' }, svg(ICONS.crown)),
             h('div.ai-ag-invite-txt', null,
               h('b', null, 'Crie seu Braço Direito'),
@@ -2428,72 +2938,14 @@ void main() {
             ),
           ),
         );
-      } else {
-        for (const ag of filteredAgents) {
-          const isAct = AI.view === 'chat' && (AI.activeAgentId === ag.id || AI.activeConv?.agentId === ag.id);
-          const isRun = ag.running || (ag.dmConvId && AI.runningConvs.has(ag.dmConvId));
-          const moreBtn = h('button.ai-mini-ib', {
-            title: 'Opções do agente',
-            onclick: (e) => {
-              e.stopPropagation();
-              const r = moreBtn.getBoundingClientRect();
-              openAgentContextMenu(ag, r.right, r.bottom + 4);
-            },
-          }, svg(ICONS.ellipsis));
+      } else addAgents(sec, 'team');
+    };
 
-          refs.convList.append(
-            h(`div.ai-ag-row${isAct ? '.active' : ''}${ag.isRightHand ? '.rh' : ''}`, {
-              tabindex: 0, role: 'group', 'aria-label': ag.name,
-              title: `${ag.name}${ag.role ? ' — ' + ag.role : ''}\nModelo: ${ag.model || 'Padrão'}\nMemórias: ${ag.memoryCount || 0}`,
-              onclick: () => openAgentDm(ag.id),
-              oncontextmenu: (e) => { e.preventDefault(); openAgentContextMenu(ag, e.clientX, e.clientY); },
-            },
-              pendingQuestion(ag.dmConvId) ? h('span.ai-ag-av', null, questionDot()) : isRun
-                ? h('span.ai-ag-av.busy', { style: ag.color ? `--ag-c:${ag.color}` : null }, h('span.ai-spinner', { style: 'width:12px;height:12px;border-width:1.6px' }))
-                : makeAgentAvatarEl(ag),
-              h('div.ai-ag-meta', null,
-                h('div.ai-ag-name-row', null,
-                  h('span.ai-ag-name', null, ag.name),
-                  ag.isRightHand ? h('span.ai-ag-rh-tag', { title: 'Braço Direito' }, svg(ICONS.crown)) : null,
-                ),
-                h('span.ai-ag-role', null, ag.role || (ag.isRightHand ? 'Braço Direito' : 'Especialista')),
-              ),
-              ag.dmUnread > 0
-                ? h('span.ai-ag-unread.dm', { title: `${ag.dmUnread} mensagem(ns) nova(s)` }, String(ag.dmUnread))
-                : ag.unreadNotes > 0
-                ? h('span.ai-ag-unread', { title: `${ag.unreadNotes} briefing(s) da equipe` }, String(ag.unreadNotes))
-                : null,
-              h('div.ai-ag-acts', null, moreBtn),
-            ),
-          );
-          if (isAct || q) for (const c of Radar.sidesOf(ag.id).filter((c) => !q || hits.has(c.id)).slice(0, 8)) {
-            const row = buildConvRow(c);
-            row.classList.add('ai-ag-side');
-            refs.convList.append(row);
-          }
-        }
-      }
-      refs.convList.append(h('div.ai-sec-div'));
-    }
-
-    // ── Seção 1: Projetos ──
-    if (visibleProjects.length || !q) refs.convList.append(
-      h('div.ai-sec-hd', null,
-        h('span.ai-sec-lbl', null, 'Projetos'),
-        h('button.ai-mini-ib', {
-          title: 'Novo projeto',
-          onclick: () => openProjectModal(null),
-        }, svg(ICONS.plus)),
-      ),
-    );
-
-    let renderedProjects = 0;
-    for (const p of visibleProjects) {
-      const visibleConvs = convsByProj.get(p.id) || [];
-      renderedProjects++;
-      const isExpanded = q ? true : !p.collapsed;
-      const isActiveProj = (AI.activeConv?.projectId === p.id)
-        || (!AI.activeConvId && AI.activeProjectId === p.id);
+    const projectBlock = (p) => {
+      const chats = `chats:${p.id}`, agents = `agents:${p.id}`;
+      const convs = chatsOf(chats), staff = agentsOf(agents);
+      const isExpanded = drag?.kind === 'proj' && drag.id === p.id ? false : q || !p.collapsed || !!drag?.opened.has(p.id);
+      const isActiveProj = (AI.activeConv?.projectId === p.id) || (!AI.activeConvId && AI.activeProjectId === p.id);
 
       const newChatBtn = h('button.ai-mini-ib', {
         title: `Novo chat em ${p.name}`,
@@ -2509,11 +2961,13 @@ void main() {
         },
       }, svg(ICONS.ellipsis));
 
-      const folderTip = p.folders?.length ? `\n${p.folders[0]}` : '';
+      const key = sideKey('proj', p.id);
+      const unread = isExpanded ? 0 : staff.reduce((n, a) => n + (a.dmUnread || 0), 0);
       const projRow = h(`div.ai-proj-row${isActiveProj ? '.active' : ''}`, {
-        title: `${p.name}${folderTip}`,
+        dataset: { drag: key },
+        title: `${p.name}${p.folders?.length ? `\n${p.folders[0]}` : ''}`,
         onclick: () => {
-          if (visibleConvs.length === 0) {
+          if (!convs.length && !staff.length) {
             if (p.collapsed) {
               p.collapsed = false;
               aiSend('updateProject', { projectId: p.id, collapsed: false });
@@ -2534,49 +2988,71 @@ void main() {
       },
         makeProjIconEl(p),
         h('span.ai-proj-name', null, p.name),
-        !isExpanded && visibleConvs.some((c) => waitingRoots.has(c.id)) ? questionDot() : null,
+        !isExpanded && (convs.some((c) => waitingRoots.has(c.id)) || staff.some((a) => waiting.has(a.dmConvId))) ? questionDot() : null,
+        unread ? h('span.ai-ag-unread.dm', { title: `${unread} mensagem(ns) nova(s) de agentes` }, String(unread)) : null,
         h('div.ai-proj-acts', null, newChatBtn, moreBtn),
       );
 
-      const block = h('div.ai-proj-block', null, projRow);
-      if (isExpanded) {
-        const convsEl = h('div.ai-proj-convs');
-        if (!visibleConvs.length) {
-          convsEl.append(h('div.ai-proj-empty-hint', null, 'Nenhum chat ainda'));
-        } else {
-          const LIMIT = 5;
-          const showAll = !!q || AI.expandedShowAll.has(p.id);
-          const slice = showAll ? visibleConvs : visibleConvs.filter((c, i) => i < LIMIT || keepVisible(c));
-          for (const c of slice) convsEl.append(rowFor(c));
-          if (!q && visibleConvs.slice(LIMIT).some((c) => !keepVisible(c))) {
-            convsEl.append(
-              h('button.ai-proj-more', {
-                onclick: () => {
-                  if (AI.expandedShowAll.has(p.id)) AI.expandedShowAll.delete(p.id);
-                  else AI.expandedShowAll.add(p.id);
-                  renderConvList();
-                },
-              }, showAll ? 'Mostrar menos' : 'Mostrar mais'),
-            );
-          }
+      const t = drag?.target;
+      const into = t && drag.kind !== 'proj' && t.list !== drag.home.list && (t.list === chats || t.list === agents);
+      const block = h(`div.ai-proj-block${into ? '.into' : ''}${sideLand === key ? '.landing' : ''}`, {
+        dataset: { key, list: 'projects', id: p.id, zone: key }, style: p.color ? `--proj-color:${p.color}` : null,
+      }, projRow);
+      if (!isExpanded) { block.dataset.closed = ''; return block; }
+      const convsEl = h('div.ai-proj-convs');
+      addAgents(convsEl, agents);
+      if (!convs.length) {
+        if (target(chats)) fill(convsEl, chats, [], rowFor);
+        else if (!staff.length && !target(agents)) convsEl.append(h('div.ai-proj-empty-hint', null, 'Nenhum chat ainda'));
+      } else {
+        const STEP = 5;
+        const limit = q ? Infinity : (AI.projShown.get(p.id) || STEP);
+        const hidden = convs.filter((c, i) => i >= limit && !keepVisible(c));
+        const hiddenSet = new Set(hidden);
+        fill(convsEl, chats, convs.filter((c) => !hiddenSet.has(c)), (c) => rowFor(c, chats));
+        const moreButton = (label, next) => h('button.ai-proj-more', {
+          onclick: () => { AI.projShown.set(p.id, next); renderConvList(); },
+        }, label);
+        const canCollapse = !q && limit > STEP && convs.length > STEP;
+        if (hidden.length || canCollapse) {
+          // Avança até revelar mais 5 dos ocultos (os sempre visíveis não contam).
+          const last = hidden[Math.min(STEP, hidden.length) - 1];
+          convsEl.append(h('div.ai-proj-more-row', { dataset: { key: `more:${p.id}` } },
+            hidden.length ? moreButton('Mostrar mais', convs.indexOf(last) + 1) : null,
+            canCollapse ? moreButton('Mostrar menos', STEP) : null,
+          ));
         }
-        block.append(convsEl);
       }
-      refs.convList.append(block);
+      block.append(convsEl);
+      return block;
+    };
+    const projectsSec = (sec) => {
+      if (!visibleProjects.length && q) return;
+      sec.append(header('projects', 'Projetos', plus('Novo projeto', () => openProjectModal(null))));
+      fill(sec, 'projects', others(visibleProjects, 'proj'), projectBlock);
+    };
+
+    // Conversas fora de projetos: fixadas e depois por data
+    const chatsSec = (sec) => {
+      let any = false;
+      for (const [list, label] of [['pinned', 'Fixadas'], ...DAY_GROUPS.map((g, i) => [`recent:${i}`, g])]) {
+        const items = chatsOf(list);
+        if (!items.length && !target(list)) continue;
+        const grp = h('div.ai-side-grp', { dataset: { zone: list } }, header('chats', label, null, !any));
+        any = true;
+        fill(grp, list, items, (c) => rowFor(c, list));
+        sec.append(grp);
+      }
+      if (any || q) return;
+      if (drag?.kind === 'chat') sec.append(h('div.ai-side-out', { dataset: { zone: 'recent' } }, 'Solte aqui para tirar do projeto'));
+      else if (!visibleProjects.length) sec.append(h('div.ai-conv-empty', null, 'Sem conversas ainda.'));
+    };
+
+    for (const s of sideItems('sections')) {
+      const sec = h('section.ai-side-sec', { dataset: { list: 'sections', id: s.id } });
+      ({ team, projects: projectsSec, chats: chatsSec })[s.id](sec);
+      if (sec.childElementCount) L.append(sec);
     }
-
-    if (renderedProjects > 0) {
-      refs.convList.append(h('div.ai-sec-div'));
-    }
-
-    // ── Seção 2: Recentes (chats soltos fora de projetos) ──
-    if (q && !looseConvs.length) return;
-    refs.convList.append(
-      h('div.ai-sec-hd', null, h('span.ai-sec-lbl', null, 'Recentes')),
-    );
-
-    if (!looseConvs.length && !renderedProjects) refs.convList.append(h('div.ai-conv-empty', null, 'Sem conversas ainda.'));
-    for (const c of looseConvs) refs.convList.append(rowFor(c));
   }
 
   /* ───────────────────────────── render: Barra Superior ───────────────────────────── */
@@ -2587,7 +3063,6 @@ void main() {
     refs.topBar.replaceChildren();
 
     const proj = activeProject();
-    const cwd = effectiveCwd();
     const hasMsgs = !!(AI.activeConv?.messages?.length);
 
     const toggleSideBtn = h('button.ai-ib', {
@@ -2601,34 +3076,9 @@ void main() {
     refs.toggleSideBtn = toggleSideBtn;
     toggleSideBtn.setAttribute('aria-expanded', String(!refs.side.inert));
 
-    const projChip = proj
-      ? h('button.ai-top-proj', {
-          title: `Projeto: ${proj.name}\nClique para editar`,
-          onclick: () => openProjectModal(proj),
-        }, makeProjIconEl(proj), h('span.nm', null, proj.name))
-      : null;
-
+    const crumb = (icon, name, title, onclick) => h('button.ai-crumb', { title, onclick }, icon, h('span.nm', null, name));
+    const crumbSep = () => h('span.ai-crumb-sep', { 'aria-hidden': 'true' }, '/');
     const parentConv = AI.activeConv?.parentId ? (AI.conversations || []).find((c) => c.id === AI.activeConv.parentId) : null;
-    const parentChip = parentConv
-      ? h('button.ai-top-proj.ai-top-parent', {
-          title: `Thread de: ${parentConv.title || 'conversa'}\nClique para voltar`,
-          onclick: () => openConversation(parentConv.id),
-        }, svg(ICONS.thread), h('span.nm', null, parentConv.title || 'Conversa'))
-      : null;
-
-    const projHasFolders = !!(proj && Array.isArray(proj.folders) && proj.folders.length);
-    const extraCount = projHasFolders && proj.folders.length > 1 ? ` +${proj.folders.length - 1}` : '';
-    const cwdTip = projHasFolders
-      ? `Pastas do projeto:\n${proj.folders.join('\n')}\nClique para editar projeto`
-      : `Pasta de trabalho:\n${cwd || 'Pasta do usuário'}\nClique para alterar`;
-
-    const cwdChip = h('button.ai-cwd-chip', {
-      title: cwdTip,
-      onclick: () => {
-        if (projHasFolders) openProjectModal(proj);
-        else aiSend('pickFolder', { convId: AI.activeConvId || '', current: cwd || '' });
-      },
-    }, svg(ICONS.folder), h('span', null, `${folderBasename(cwd)}${extraCount}`));
 
     const dockBtn = h(`button.ai-ib${isDocked() ? '.on' : ''}`, {
       title: isDocked() ? 'Modo flutuante' : 'Fixar lado a lado',
@@ -2640,69 +3090,24 @@ void main() {
       onclick: () => close(),
     }, svg(ICONS.x));
 
-    if (AI.view === 'schedules') {
-      const activeN = AI.schedules.filter((t) => t.enabled).length;
-      const runN = AI.runningScheduleIds.size;
-      const sub = runN > 0
-        ? `Agendados · ${runN} executando agora`
-        : activeN
-          ? `Agendados · ${activeN} ativo${activeN > 1 ? 's' : ''}`
-          : 'Agendados';
+    if (AI.view !== 'chat') {
+      const count = (n, one, many) => (n ? `${n} ${n === 1 ? one : many}` : '');
+      const [name, sub] = {
+        schedules: ['Agendados', AI.runningScheduleIds.size ? `${AI.runningScheduleIds.size} em execução`
+          : count(AI.schedules.filter((t) => t.enabled).length, 'ativo', 'ativos')],
+        skills: ['Skills', count((AI.skills || []).filter((x) => x.enabled).length, 'ativa', 'ativas')],
+        connections: ['Conexões', count(AI.connections.filter((c) => c.connected && c.enabled && !isGoogleApp(c)).length, 'ativa', 'ativas')],
+        docs: ['Documentos', count(Docs.count(), 'guardado', 'guardados')],
+        settings: ['Configurações da IA', ''],
+        server: ['Servidor', ''],
+      }[AI.view];
       refs.topBar.append(
         toggleSideBtn,
         h('div.ai-top-title', null,
-          h('button.ai-top-proj', { title: 'Voltar para a conversa', onclick: () => setView('chat') },
-            svg(ICONS.arrowLeft), h('span.nm', null, 'Voltar ao chat')),
-          h('span.ai-top-name', { style: 'color:var(--ai-text3);font-weight:400' }, sub)),
-        h('div.ai-top-acts', null, dockBtn, closeBtn),
-      );
-      return;
-    }
-
-    if (AI.view === 'settings') {
-      refs.topBar.append(
-        toggleSideBtn,
-        h('div.ai-top-title', null,
-          h('button.ai-top-proj', { title: 'Voltar para a conversa', onclick: () => setView('chat') },
-            svg(ICONS.arrowLeft), h('span.nm', null, 'Voltar ao chat')),
-          h('span.ai-top-name', { style: 'color:var(--ai-text3);font-weight:400' }, 'Configurações da IA')),
-        h('div.ai-top-acts', null, dockBtn, closeBtn),
-      );
-      return;
-    }
-
-    if (AI.view === 'skills') {
-      const activeN = (AI.skills || []).filter((s) => s.enabled).length;
-      const totalN = (AI.skills || []).length;
-      const sub = activeN
-        ? `Skills · ${activeN} ativa${activeN > 1 ? 's' : ''}${totalN > activeN ? ` de ${totalN}` : ''}`
-        : 'Skills Universais';
-      refs.topBar.append(
-        toggleSideBtn,
-        h('div.ai-top-title', null,
-          h('button.ai-top-proj', { title: 'Voltar para a conversa', onclick: () => setView('chat') },
-            svg(ICONS.arrowLeft), h('span.nm', null, 'Voltar ao chat')),
-          h('span.ai-top-name', { style: 'color:var(--ai-text3);font-weight:400' }, sub)),
-        h('div.ai-top-acts', null, dockBtn, closeBtn),
-      );
-      return;
-    }
-
-    if (AI.view === 'connections') {
-      const activeN = AI.connections.filter((c) => c.connected && c.enabled).length;
-      const backBtn = h('button.ai-top-proj', {
-        title: 'Voltar para a conversa',
-        onclick: () => setView('chat'),
-      }, svg(ICONS.arrowLeft), h('span.nm', null, 'Voltar ao chat'));
-
-      refs.topBar.append(
-        toggleSideBtn,
-        h('div.ai-top-title', null,
-          backBtn,
-          h('span.ai-top-name', { style: 'color:var(--ai-text3);font-weight:400' },
-            activeN ? `Conexões · ${activeN} ativa${activeN > 1 ? 's' : ''}` : 'Conexões & MCP',
-          ),
-        ),
+          crumb(svg(ICONS.arrowLeft), 'Conversa', 'Voltar para a conversa', () => setView('chat')),
+          crumbSep(),
+          h('span.ai-top-name', null, name),
+          sub ? h('span.ai-top-sub', null, sub) : null),
         h('div.ai-top-acts', null, dockBtn, closeBtn),
       );
       return;
@@ -2711,8 +3116,11 @@ void main() {
     const ag = activeAgent();
     if (ag) {
       const memCount = ag.memoryCount || 0;
+      const homeProj = findProject(agentHome(ag));
       const linkedProjs = (ag.projectIds || []).map(findProject).filter(Boolean);
-      const projHint = linkedProjs.length
+      const projHint = homeProj
+        ? h('span.ai-ag-top-proj', { title: `Trabalha na pasta do projeto ${homeProj.name}` }, makeProjIconEl(homeProj), h('span', null, homeProj.name))
+        : linkedProjs.length
         ? h('span.ai-ag-top-proj', { title: linkedProjs.map((p) => p.name).join(', ') },
             svg(ICONS.folder),
             h('span', null, linkedProjs.length === 1 ? linkedProjs[0].name : `${linkedProjs[0].name} +${linkedProjs.length - 1}`),
@@ -2732,6 +3140,7 @@ void main() {
           projHint,
         ),
         h('div.ai-top-acts', null,
+          ...Guard.topActions(ag),
           ...Radar.topActions(ag),
           h('button.ai-ag-top-btn', {
             title: 'Abrir Cérebro, Memória Avançada, SOUL e Skills',
@@ -2748,13 +3157,22 @@ void main() {
       return;
     }
 
+    const titleBtn = h('button.ai-top-name', {
+      title: 'Opções da conversa',
+      onclick: () => {
+        const c = AI.conversations.find((x) => x.id === AI.activeConvId);
+        if (!c) return;
+        const r = titleBtn.getBoundingClientRect();
+        openConvContextMenu(c, r.left, r.bottom + 4);
+      },
+    }, h('span.nm', null, AI.activeConv?.title || 'Conversa'), svg(ICONS.chevronDown));
+    renderCompFoot();
     refs.topBar.append(
       toggleSideBtn,
       h('div.ai-top-title', null,
-        projChip,
-        parentChip,
-        hasMsgs ? h('span.ai-top-name', null, AI.activeConv.title || 'Conversa') : null,
-        cwdChip,
+        proj ? [crumb(makeProjIconEl(proj), proj.name, `Projeto: ${proj.name}\nClique para editar`, () => openProjectModal(proj)), hasMsgs ? crumbSep() : null] : null,
+        parentConv ? [crumb(svg(ICONS.thread), parentConv.title || 'Conversa', 'Voltar para a conversa que abriu esta thread', () => openConversation(parentConv.id)), crumbSep()] : null,
+        hasMsgs ? titleBtn : null,
       ),
       h('div.ai-top-acts', null, dockBtn, closeBtn),
     );
@@ -2793,6 +3211,7 @@ void main() {
       const id = AI.activeConvId;
       const status = h('div.ai-empty-hero', { role: 'status' }, UI.note('Carregando conversa…'));
       refs.feedInner.append(status);
+      renderOutline();
       refs.bodyArea.classList.add('empty');
       refs.jumpBtn.classList.remove('show');
       setTimeout(() => {
@@ -2813,7 +3232,8 @@ void main() {
       if (ag) {
         const acc = findAccount(ag.accountId) || conn[0] || null;
         const mdl = findModelInfo(acc, ag.model);
-        const linkedProjs = (ag.projectIds || []).map(findProject).filter(Boolean);
+        const homeProj = findProject(agentHome(ag));
+        const linkedProjs = (ag.projectIds || []).filter((id) => id !== homeProj?.id).map(findProject).filter(Boolean);
         const quickPrompts = ag.isRightHand
           ? [
               'Ver modelos e configuração',
@@ -2850,6 +3270,7 @@ void main() {
                     onclick: () => openAgentBrainModal(ag.id, 'soul'),
                   }, svg(ICONS.zap), h('span', null, `${ag.skills.length} skill${ag.skills.length === 1 ? '' : 's'}`))
                 : null,
+              homeProj ? h('span.ai-sched-chip.accent', { title: 'Trabalha na pasta deste projeto' }, makeProjIconEl(homeProj), h('span', null, `Trabalha em ${homeProj.name}`)) : null,
               ...linkedProjs.map((p) =>
                 h('span.ai-sched-chip', null, makeProjIconEl(p), h('span', null, p.name)),
               ),
@@ -2884,15 +3305,14 @@ void main() {
       const proj = activeProject();
       refs.feedInner.append(
         h('div.ai-empty-hero', null,
-          proj
-            ? h('div.ai-empty-proj-tag', null, makeProjIconEl(proj), h('span', null, proj.name))
-            : null,
-          h('h2', null, conn.length ? 'Como posso ajudar?' : 'Conecte sua assinatura'),
+          h('h2', null, !conn.length ? 'Conecte sua assinatura'
+            : proj ? ['O que vamos fazer em ', h('em', null, proj.name), '?'] : 'No que vamos trabalhar?'),
           !conn.length ? h('p', null, 'Vincule Claude Code, OpenAI Codex ou Antigravity para começar.') : null,
         ),
       );
-      if (!conn.length && refs.onboardSlot) renderOnboardStrip(refs.onboardSlot);
+      if (refs.onboardSlot) conn.length ? renderResume(refs.onboardSlot, proj) : renderOnboardStrip(refs.onboardSlot);
       refs.jumpBtn?.classList.remove('show');
+      renderOutline();
       return;
     }
 
@@ -2920,7 +3340,51 @@ void main() {
       }
     }
     DM.endFeed();
+    renderOutline();
     scrollBottomIfPinned();
+  }
+
+  // Tela inicial: retoma as últimas conversas sem passar pela barra lateral.
+  function renderResume(container, proj) {
+    const list = AI.conversations
+      .filter((c) => !c.agentId && !c.parentId && (!proj || c.projectId === proj.id))
+      .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 3);
+    if (!list.length) return;
+    container.append(h('div.ai-resume', null,
+      h('span.ai-sec-lbl', null, 'Continuar de onde parou'),
+      ...list.map((c) => h('button.ai-resume-row', { onclick: () => openConversation(c.id) },
+        h(`span.ai-conv-ico.${c.provider || ''}`, null, AI.runningConvs.has(c.id) ? h('span.ai-spinner') : svg(providerIcon(c.provider))),
+        h('span.ai-conv-title', null, c.title || 'Nova conversa'),
+        !proj && findProject(c.projectId) ? h('span.ai-resume-proj', null, findProject(c.projectId).name) : null,
+        h('time.ai-conv-time', null, fmtRelTime(c.updatedAt)),
+      )),
+    ));
+  }
+
+  // Régua lateral com uma marca por pergunta: pula direto para qualquer ponto de uma conversa longa.
+  function renderOutline() {
+    if (!refs.outline) return;
+    const asks = DM.on() ? [] : (AI.activeConv?.messages || []).filter((m) => m.role === 'user' && !m.sourceThreadId && m.content?.trim());
+    refs.outline.hidden = asks.length < 3;
+    refs.outline.replaceChildren(...(asks.length < 3 ? [] : asks).map((m) => h('button', {
+      dataset: { to: m.id }, 'aria-label': `Ir para: ${m.content.trim().slice(0, 80)}`,
+      onclick: () => {
+        const el = refs.feedInner.querySelector(`.ai-msg[data-mid="${CSS.escape(m.id)}"]`);
+        if (el) refs.feed.scrollTo({ top: el.offsetTop - 16, behavior: 'smooth' });
+      },
+    }, h('i'), h('span', null, m.content.trim().replace(/\s+/g, ' ').slice(0, 90)))));
+    syncOutline();
+  }
+
+  function syncOutline() {
+    if (!refs.outline || refs.outline.hidden) return;
+    const y = refs.feed.scrollTop + refs.feed.clientHeight * .4;
+    let cur = null;
+    for (const b of refs.outline.children) {
+      const el = refs.feedInner.querySelector(`.ai-msg[data-mid="${CSS.escape(b.dataset.to)}"]`);
+      if (!cur || (el && el.offsetTop <= y)) cur = b;
+    }
+    for (const b of refs.outline.children) b.classList.toggle('on', b === cur);
   }
 
   function renderOnboardStrip(container) {
@@ -2993,67 +3457,83 @@ void main() {
     return wrap;
   }
 
+  // Verbo, ícone e contagem por ferramenta: a lista lê como frase ("Leu ai.js") em qualquer provedor.
+  const TOOL_KINDS = [
+    [/^(terminal|bash|powershell|shell|exec|monitor)/i, 'terminal', 'Executou', 'Executando', 'comando', 'comandos'],
+    [/^(read|ler|notebookread)(?![\w ]*thread)/i, 'eye', 'Leu', 'Lendo', 'leitura', 'leituras'],
+    [/^(edit|write|multiedit|notebookedit|editar|arquivos|apply_patch)/i, 'pencil', 'Editou', 'Editando', 'edição', 'edições'],
+    [/^(busca web|web)/i, 'globe', 'Pesquisou', 'Pesquisando', 'pesquisa', 'pesquisas'],
+    [/^(grep|glob|buscar|ls$|toolsearch)/i, 'search', 'Buscou', 'Buscando', 'busca', 'buscas'],
+    [/^(navegar|devtools)/i, 'mousePointer', 'Navegou', 'Navegando', 'ação no navegador', 'ações no navegador'],
+    [/^(subagente|agent$|task$)/i, 'bot', 'Delegou', 'Delegando', 'subagente', 'subagentes'],
+    [/thread/i, 'thread'], [/^skill/i, 'sparkles'], [/^(todo|update_steps|tarefa)/i, 'checkCheck'], [/pergunta/i, 'messageSquare'],
+  ];
+  function toolView(t) {
+    const raw = String(t.name || 'Ação');
+    const name = raw.replace(/^mcp__(.+?)__(.+)$/, (_, app, tool) => `${app} · ${tool}`).replace(/_/g, ' ');
+    const [, icon, did, doing, one, many] = TOOL_KINDS.find(([re]) => re.test(raw)) || [null, name.includes('·') ? 'plug' : 'wrench'];
+    const cmd = cleanCmdDisplay(t.summary);
+    const path = normalizeLocalPath(cmd);
+    const isPath = icon !== 'terminal' && isAbsoluteWinPath(path) && !/\n/.test(cmd);
+    return {
+      icon: ICONS[icon], cmd, one: one || 'outra ação', many: many || 'outras ações',
+      verb: (t.status === 'running' ? doing : did) || name,
+      detail: isPath ? basenameOfPath(path) : cmd === raw ? '' : cmd,
+      dir: isPath ? path.slice(0, -basenameOfPath(path).length).replace(/[\\/]$/, '') : '',
+    };
+  }
+
+  function fmtWorked(ms) {
+    const s = Math.max(1, Math.round(ms / 1000));
+    if (s < 60) return `${s}s`;
+    return s < 3600 ? `${Math.floor(s / 60)}min ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}min`;
+  }
+
+  let workTimer = 0;
+  function tickWork() {
+    const els = refs.feedInner?.querySelectorAll('.ai-act-time[data-since]') || [];
+    if (!els.length) { clearInterval(workTimer); workTimer = 0; return; }
+    for (const el of els) el.textContent = fmtWorked(Date.now() - el.dataset.since * 1000);
+  }
+
   function buildActivityEl(msg, streaming, { prevOpen = null, openStepIds = null } = {}) {
     const tools = msg.tools || [];
     const hasThink = !!(msg.thinking && msg.thinking.trim());
     const waiting = streaming && pendingQuestion(AI.activeConvId);
     if (!tools.length && !hasThink) {
-      return waiting ? h('div.ai-activity', null, h('span.ai-question-head', null, questionDot(), 'Aguardando sua resposta')) : null;
+      if (waiting) return h('div.ai-activity', null, h('div.ai-act-sum', null, questionDot(), h('span.ai-act-lbl', null, 'Aguardando sua resposta')));
+      if (!streaming || msg.content?.trim() || !msg.ts) return null;
     }
 
     const runningTools = tools.filter((t) => t.status === 'running');
-    const runningTool = runningTools[0] || null;
     const errTools = tools.filter((t) => t.status === 'error');
-    const errTool = errTools[0] || null;
-    const doneCount = tools.filter((t) => t.status === 'done').length;
-    const isActive = streaming && !waiting && (runningTools.length > 0 || (!msg.content && hasThink));
+    const isActive = streaming && !waiting;
+    const working = isActive && (runningTools.length > 0 || !msg.content?.trim());
 
-    let label = '';
+    let label = 'Trabalhou';
     let preview = '';
     if (waiting) {
       label = 'Aguardando sua resposta';
-    } else if (runningTools.length > 1) {
-      label = `Executando ${runningTools.length} ações em paralelo…`;
-      preview = runningTools.map((t) => t.name || 'Ação').join(' · ');
-    } else if (runningTool) {
-      label = runningTool.name === 'Terminal'
-        ? 'Executando comando…'
-        : (runningTool.name === 'Subagente' ? 'Aguardando subagente…' : `${runningTool.name}…`);
-      preview = cleanCmdDisplay(runningTool.summary);
-    } else if (isActive && hasThink) {
-      label = 'Raciocinando…';
-      preview = String(msg.thinking).trim().split('\n').map((l) => l.trim()).filter(Boolean).pop() || '';
-    } else if (tools.length) {
-      if (tools.some((t) => t.status === 'interrupted')) {
-        label = 'Retomada em outra conta';
-        preview = 'Uma ação ficou sem confirmação';
-      } else if (errTools.length) {
-        label = errTools.length === 1
-          ? `${errTool.name || 'Ação'} falhou`
-          : `${errTools.length} ações falharam`;
-        const errLine = String(errTool.output || '').split('\n').map((l) => l.trim()).find(Boolean) || '';
-        preview = errLine || cleanCmdDisplay(errTool.summary);
-      } else {
-        label = tools.length === 1
-          ? (tools[0].name === 'Terminal' ? 'Executou 1 comando' : `Usou ${tools[0].name}`)
-          : `${tools.length} ações executadas`;
-        preview = cleanCmdDisplay(tools[tools.length - 1].summary);
-      }
+    } else if (isActive) {
+      label = 'Trabalhando';
+      const view = runningTools.length ? toolView(runningTools[0]) : null;
+      preview = runningTools.length > 1 ? `${runningTools.length} ações em paralelo`
+        : view ? `${view.verb} ${view.detail}`.trim()
+          : working && hasThink ? String(msg.thinking).trim().split('\n').map((l) => l.trim()).filter(Boolean).pop() || '' : '';
+    } else if (tools.some((t) => t.status === 'interrupted')) {
+      label = 'Retomada em outra conta';
+      preview = 'Uma ação ficou sem confirmação';
     } else {
-      label = 'Raciocínio';
+      if (!tools.length) label = 'Raciocinou';
+      const counts = new Map();
+      for (const t of tools) {
+        const v = toolView(t);
+        const c = counts.get(v.one) || { n: 0, v };
+        c.n++;
+        counts.set(v.one, c);
+      }
+      preview = [...counts.values()].sort((a, b) => b.n - a.n).slice(0, 3).map(({ n, v }) => `${n} ${n === 1 ? v.one : v.many}`).join(' · ');
     }
-
-    const dotState = isActive ? 'running' : (errTool ? 'error' : 'done');
-    const dot = waiting ? questionDot() : h(`span.ai-act-dot.${dotState}`);
-    if (!waiting && dotState === 'done') dot.append(svg(ICONS.check));
-    else if (!waiting && dotState === 'error') dot.append(svg(ICONS.x));
-
-    const chev = svg(ICONS.chevronRight);
-    chev.classList.add('chev');
-
-    const countBadge = tools.length > 1 && isActive
-      ? h('span.ai-act-count', null, `${doneCount}/${tools.length}`)
-      : null;
 
     const list = h('div.ai-act-list');
     const thinkTxt = msg.thinking || '';
@@ -3072,30 +3552,25 @@ void main() {
     for (const { t, at } of ordered) {
       if (at !== Infinity) pushThink(Math.min(at, thinkTxt.length));
       const st = t.status || 'done';
-      const td = h(`span.ai-act-dot.${st}`);
-      if (st === 'done') td.append(svg(ICONS.check));
-      else if (st === 'error') td.append(svg(ICONS.x));
-
-      const cmd = cleanCmdDisplay(t.summary);
+      const v = toolView(t);
       const stepKey = t.id || `${t.name}:${t.summary}`;
-      const isErr = st === 'error';
-      const isRun = st === 'running';
-      const stepOpen = openStepIds ? openStepIds.has(stepKey) : isErr;
       const hd = (tag) => h(tag, null,
-        td,
-        h('span.ai-act-step-name', null, t.name || 'Ação'),
-        cmd ? h('span.ai-act-step-cmd', { title: cmd }, cmd) : null,
-        isRun ? h('span.ai-act-step-live', null, 'em andamento') : null,
-        st === 'interrupted' ? h('span.ai-act-step-live', null, 'sem confirmação') : null,
+        h('span.ai-act-ico', null, st === 'running' ? h('span.ai-spinner') : svg(st === 'error' ? ICONS.x : v.icon)),
+        h('span.ai-act-step-name', null, v.verb),
+        v.detail ? h(`span.ai-act-step-cmd${v.dir ? '.file' : ''}`, { title: v.cmd }, v.detail) : null,
+        v.dir ? h('span.ai-act-step-dir', null, v.dir) : null,
+        st === 'error' ? h('span.ai-act-step-st', null, 'falhou') : null,
+        st === 'interrupted' ? h('span.ai-act-step-st', null, 'sem confirmação') : null,
       );
 
       let stepEl;
       if (t.output) {
+        const chev = svg(ICONS.chevronRight); chev.classList.add('chev');
+        const sum = hd('summary.ai-act-step-hd');
+        sum.append(chev);
         stepEl = h(`details.ai-act-step.${st}`, { dataset: { stepKey } },
-          hd('summary.ai-act-step-hd'),
-          h(`pre.ai-act-out${isErr ? '.err' : ''}`, null, t.output),
-        );
-        if (stepOpen) stepEl.open = true;
+          sum, h(`pre.ai-act-out${st === 'error' ? '.err' : ''}`, null, t.output));
+        if (openStepIds?.has(stepKey)) stepEl.open = true;
       } else {
         stepEl = h(`div.ai-act-step.${st}`, { dataset: { stepKey } }, hd('div.ai-act-step-hd'));
       }
@@ -3104,24 +3579,43 @@ void main() {
       list.append(stepEl);
     }
     pushThink(thinkTxt.length);
-    if (isActive) {
+    if (working) {
       const lastThink = list.lastElementChild;
-      if (lastThink && lastThink.classList.contains('ai-tl-think')) requestAnimationFrame(() => { lastThink.scrollTop = lastThink.scrollHeight; });
+      if (lastThink?.classList.contains('ai-tl-think')) requestAnimationFrame(() => { lastThink.scrollTop = lastThink.scrollHeight; });
     }
 
-    // Aberto automaticamente enquanto está rodando (live feed!) ou se houve erro sem resposta ainda
-    const shouldOpen = prevOpen !== null ? prevOpen : (isActive || (!!errTool && !msg.content));
-    const el = h(`details.ai-activity${isActive ? '.live' : ''}${errTool ? '.has-err' : ''}`, null,
-      h('summary', null,
-        dot,
-        h('span.ai-act-lbl', null, label),
-        countBadge,
-        preview ? h('span.ai-act-preview', { title: preview }, preview) : null,
-        chev,
-      ),
-      list,
-    );
-    if (shouldOpen) el.open = true;
+    // Ao vivo, só as etapas mais recentes: um turno longo não empurra a conversa para fora da tela.
+    const allKey = tools[0]?.id;
+    const extra = list.children.length - 6;
+    if (isActive && !DM.on() && extra > 1 && allKey && !AI.actAll.has(allKey)) {
+      const old = [...list.children].slice(0, extra);
+      for (const el of old) el.hidden = true;
+      const more = h('button.ai-act-more', { type: 'button', onclick: () => {
+        AI.actAll.add(allKey);
+        for (const el of old) el.hidden = false;
+        more.remove();
+      } }, svg(ICONS.chevronUp), `Mostrar ${extra} etapas anteriores`);
+      list.prepend(more);
+    }
+
+    const chev = svg(ICONS.chevronRight);
+    chev.classList.add('chev');
+    const since = isActive && msg.ts ? msg.ts : 0;
+    const time = since ? fmtWorked(Date.now() - since * 1000) : !waiting && msg.durationMs > 0 && label !== 'Retomada em outra conta' ? fmtWorked(msg.durationMs) : '';
+    if (since && !workTimer) workTimer = setInterval(tickWork, 1000);
+    const hasRows = !!list.childElementCount;
+    const head = [
+      waiting ? questionDot() : null,
+      h('span.ai-act-lbl', null, label, time ? [isActive ? ' há ' : ' por ', h('span.ai-act-time', { dataset: since ? { since } : {} }, time)] : null),
+      hasRows ? chev : null,
+      preview ? h('span.ai-act-preview', { title: preview }, preview) : null,
+      !isActive && errTools.length ? h('span.ai-act-fail', null, errTools.length === 1 ? '1 falhou' : `${errTools.length} falharam`) : null,
+    ];
+    const cls = `ai-activity${isActive ? '.live' : ''}${errTools.length ? '.has-err' : ''}`;
+    if (!hasRows) return h(`div.${cls}`, null, h('div.ai-act-sum', null, ...head));
+    const el = h(`details.${cls}`, null, h('summary.ai-act-sum', { onclick: () => { el._touched = true; } }, ...head), list);
+    // Aberto enquanto trabalha; recolhe sozinho quando a resposta começa, a menos que você tenha mexido.
+    if (prevOpen !== null ? prevOpen : (working || (!!errTools.length && !msg.content))) el.open = true;
     return el;
   }
 
@@ -3370,6 +3864,36 @@ void main() {
     );
   }
 
+  const copyText = (text) => { navigator.clipboard?.writeText(text); toast('Copiado'); };
+  const footBtn = (icon, label, onclick) => h('button.ai-msg-act', { type: 'button', title: label, 'aria-label': label, onclick }, svg(icon));
+  function fmtMsgTime(ts) {
+    const d = new Date(ts * 1000);
+    const hm = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    return d.toDateString() === new Date().toDateString() ? hm : `${d.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' }).replace('.', '')}, ${hm}`;
+  }
+
+  // Quem respondeu, com que esforço e a que custo: no rodapé, para o texto vir primeiro.
+  function buildMsgFoot(msg, streaming) {
+    if (streaming || !(msg.content || msg.media?.length)) return null;
+    const mdl = findAccount(msg.accountId)?.models?.find((m) => m.id === msg.model);
+    const effort = msg.effort && ((mdl?.effortLevels || []).find((e) => e.id === msg.effort)?.label || effortLabelFor(msg.effort));
+    const worked = msg.tools?.length || msg.thinking?.trim();
+    const meta = [
+      msg.ts ? fmtMsgTime(msg.ts) : '',
+      effort || '',
+      !worked && msg.durationMs > 0 ? fmtWorked(msg.durationMs) : '',
+      msg.tokensOut > 0 ? `${fmtCompactTokens(msg.tokensOut)} tokens` : '',
+    ].filter(Boolean).join(' · ');
+    return h('div.ai-msg-foot', null,
+      msg.content ? footBtn(ICONS.copy, 'Copiar resposta', () => copyText(msg.content)) : null,
+      msg.content ? footBtn(ICONS.book, 'Guardar nos Documentos', () => Docs.saveMsg(msg.content)) : null,
+      h('span.ai-msg-model', { title: msg.accountLabel ? `Assinatura: ${msg.accountLabel}` : null },
+        h(`span.ai-asst-ico.${msg.provider || 'claude'}`, null, svg(providerIcon(msg.provider))),
+        mdl?.name || msg.model || providerTitle(msg.provider)),
+      meta ? h('span.ai-msg-meta', null, meta) : null,
+    );
+  }
+
   function buildMessageEl(msg) {
     if (!msg._dm && DM.on() && !msg.sourceThreadId) return DM.build(msg);
     if (msg.role === 'user') {
@@ -3420,6 +3944,11 @@ void main() {
 
       return h('article.ai-msg.user', { dataset: { mid: msg.id } },
         imgGrid, docsRow, voiceRow, bubble,
+        msg.ts && !DM.on() ? h('div.ai-msg-foot', null,
+          h('time.ai-msg-meta', { title: new Date(msg.ts * 1000).toLocaleString('pt-BR') }, fmtMsgTime(msg.ts)),
+          bubble ? footBtn(ICONS.copy, 'Copiar', () => copyText(msg.content)) : null,
+          bubble ? footBtn(ICONS.pencil, 'Usar de novo no campo de mensagem', () => { setComposerText(msg.content); refs.input.focus(); saveDraftSoon(); }) : null,
+        ) : null,
       );
     }
 
@@ -3430,20 +3959,6 @@ void main() {
       head = h('div.ai-asst-head.ai-ag-msg-head', null,
         makeAgentAvatarEl(ag, 'xs'),
         h('span.ai-asst-model', null, ag.name),
-      );
-    } else {
-      const acc = findAccount(msg.accountId);
-      const mdlInfo = acc?.models?.find((m) => m.id === msg.model);
-      const mdlName = mdlInfo ? mdlInfo.name : (msg.model || providerTitle(msg.provider));
-      const effLbl = msg.effort
-        ? ((mdlInfo?.effortLevels || []).find((e) => e.id === msg.effort)?.label || effortLabelFor(msg.effort))
-        : '';
-      head = h('div.ai-asst-head', null,
-        h(`span.ai-asst-ico.${msg.provider || 'claude'}`, null, svg(providerIcon(msg.provider))),
-        h('span.ai-asst-model', null, mdlName),
-        effLbl ? h('span.ai-asst-effort', { dataset: { level: msg.effort } }, h('i'), h('span', null, effLbl)) : null,
-        msg.accountLabel ? h('span.ai-asst-sep', null, '·') : null,
-        msg.accountLabel ? h('span.ai-asst-acc', null, msg.accountLabel) : null,
       );
     }
 
@@ -3463,20 +3978,7 @@ void main() {
 
     const errEl = msg.error ? h('div.ai-err-box', null, msg.error) : null;
 
-    const metaParts = [];
-    if (msg.durationMs > 0) metaParts.push(`${(msg.durationMs / 1000).toFixed(1)}s`);
-    if (msg.tokensOut > 0) metaParts.push(`${msg.tokensOut.toLocaleString('pt-BR')} tok`);
-
-    const foot = !streaming && (msg.content || (msg.media && msg.media.length))
-      ? h('div.ai-msg-foot', null,
-          msg.content
-            ? h('button.ai-msg-act', {
-                onclick: () => { navigator.clipboard?.writeText(msg.content); toast('Copiado'); },
-              }, svg(ICONS.copy), h('span', null, 'Copiar'))
-            : null,
-          metaParts.length ? h('span.ai-msg-meta', null, metaParts.join(' · ')) : null,
-        )
-      : null;
+    const foot = buildMsgFoot(msg, streaming);
 
     return h('article.ai-msg.assistant', { dataset: { mid: msg.id } },
       head, timeline, questionHistory(msg), mdEl, mediaEl, errEl, foot,
@@ -3530,14 +4032,24 @@ void main() {
   }
 
   // Conversa com agentes (balões, pensamento, digitando…): ui/ai-dm.js. As conversas normais não passam por lá.
-  const Radar = createAiRadar({ aiSend,
+  const Guard = createAiGuard({ aiSend, AI, activeAgent, fmtRelTime, renderTopBar,
+    openBrain: (id, tab) => openAgentBrainModal(id, tab),
+    connIcon: (kind) => h('span.rd-brand', { html: connIconHtmlFor(kind, AI.connections.find((c) => c.kind === kind)?.name) }),
+  });
+  const Brain = createAiBrain({ aiSend, AI, fmtRelTime, catLabel: memCatLabel, openConv: (id) => { closeModal(); openConversation(id); }, openDoc: (id) => { closeModal(); Docs.open(id); } });
+  const Docs = createAiDocs({
+    aiSend, AI, setView, openConversation, makeAgentAvatarEl, fmtRelTime, renderMarkdown, openLightbox, placeCtx, closeCtx, insertDoc,
+    wire: wireMarkdownInteractions, mediaUrl: aiMediaUrl, renderTop: renderTopBar, openBrain: openAgentBrainModal,
+    canRead: (p) => AiReader.canOpen(p), read: (p) => AiReader.open(p, { reload: true }),
+  });
+  const Radar = createAiRadar({ aiSend, seal: Guard.seal,
     AI, activeAgent, connectedAccounts, fmtRelTime, openAgentDm, openConversation, renderTopBar, renderFeed,
     openBrain: (id, tab) => openAgentBrainModal(id, tab),
     connIcon: (kind) => h('span.rd-brand', { html: connIconHtmlFor(kind, AI.connections.find((c) => c.kind === kind)?.name) }),
   });
 
   const DM = createAiDm({
-    AI, originChip: Radar.originChip, place: Radar.place, refs: () => refs, activeAgent, makeAgentAvatarEl, connectedAccounts, buildMessageEl, buildActivityEl, syncActivityTimeline,
+    AI, originChip: Radar.originChip, approvals: Guard.inline, recalled: Brain.chip, saveDoc: Docs.saveMsg, place: Radar.place, refs: () => refs, activeAgent, makeAgentAvatarEl, connectedAccounts, buildMessageEl, buildActivityEl, syncActivityTimeline,
     buildMediaGalleryEl, questionHistory, renderMarkdown, wireMarkdownInteractions, patchMdPreservingRich, isMsgStreaming,
     pendingQuestion, scrollBottomIfPinned, closePopover, placePopover, insertTextAtCaret, checkMentionTrigger, placeCaretAtEnd,
     updateSendButtonState, syncInputEmptyClass, patchSoon: (id) => scheduleMessagePatch(id, { immediate: true }),
@@ -3625,19 +4137,7 @@ void main() {
           oldErr.remove();
         }
 
-        const metaParts = [];
-        if (msg.durationMs > 0) metaParts.push(`${(msg.durationMs / 1000).toFixed(1)}s`);
-        if (msg.tokensOut > 0) metaParts.push(`${msg.tokensOut.toLocaleString('pt-BR')} tok`);
-        const newFoot = !streaming && (msg.content || (msg.media && msg.media.length))
-          ? h('div.ai-msg-foot', null,
-              msg.content
-                ? h('button.ai-msg-act', {
-                    onclick: () => { navigator.clipboard?.writeText(msg.content); toast('Copiado'); },
-                  }, svg(ICONS.copy), h('span', null, 'Copiar'))
-                : null,
-              metaParts.length ? h('span.ai-msg-meta', null, metaParts.join(' · ')) : null,
-            )
-          : null;
+        const newFoot = buildMsgFoot(msg, streaming);
         if (oldFoot && newFoot) oldFoot.replaceWith(newFoot);
         else if (!oldFoot && newFoot) oldEl.append(newFoot);
         else if (oldFoot && !newFoot) oldFoot.remove();
@@ -3666,9 +4166,31 @@ void main() {
     }
   }
 
+  let feedTop = 0, feedTouch = -1e4; // última posição da conversa · último toque do usuário nela
+  const feedDist = () => (DM.on() ? DM.bottom() : refs.feed.scrollHeight - refs.feed.clientHeight) - refs.feed.scrollTop;
+  const syncJump = () => {
+    // No fim, quem segura a posição é o pinFeed; a ancoragem do Chromium brigaria com ele.
+    refs.feed.style.overflowAnchor = AI.atBottom ? 'none' : '';
+    refs.jumpBtn.classList.toggle('show', !AI.atBottom && !!AI.activeConv?.messages?.length);
+  };
+
+  function pinFeed() {
+    refs.feed.scrollTop = DM.on() ? DM.bottom() : refs.feed.scrollHeight;
+    feedTop = refs.feed.scrollTop;
+    syncJump();
+  }
+
+  // A conversa (ou a área dela) mudou de tamanho: quem estava no fim continua no fim.
+  function onFeedResize() {
+    if (!refs.feed?.clientHeight || !AI.atBottom) return;
+    // Abriu um bloco com um clique: deixa o que ele está lendo parado na tela.
+    if (performance.now() - feedTouch < 600) { AI.atBottom = feedDist() < 64; syncJump(); return; }
+    pinFeed();
+  }
+
   function scrollBottomIfPinned() {
     if (!refs.feed || !AI.atBottom) return;
-    refs.feed.scrollTop = DM.on() ? DM.bottom() : refs.feed.scrollHeight;
+    pinFeed();
     DM.settle();
   }
 
@@ -4188,6 +4710,50 @@ void main() {
     return wrap;
   }
 
+  // Contexto da tarefa (projeto, pasta, permissão, janela), fora da caixa de texto.
+  function renderCompFoot() {
+    const foot = refs.compFoot;
+    if (!foot) return;
+    foot.hidden = !!activeAgent();
+    if (foot.hidden) { foot.replaceChildren(); return; }
+    const acc = findAccount(AI.selectedAccountId);
+    const proj = activeProject();
+    const cwd = effectiveCwd();
+    const folders = proj?.folders || [];
+    const isDraft = !AI.activeConvId;
+
+    const projSel = isDraft && AI.projects.length ? UI.select(
+      [['', 'Sem projeto', { icon: ICONS.layers }], ...AI.projects.map((p) => [p.id, p.name, { icon: ICONS[p.icon] || ICONS.folder }])],
+      proj?.id || '', (id) => {
+        // Leva o que já foi digitado e anexado para o novo contexto.
+        saveDraftNow();
+        delete drafts()[AI._draftKey];
+        AI.activeProjectId = id;
+        AI._draftKey = draftKeyNow();
+        saveDraftNow();
+        renderConvList(); renderTopBar(); renderFeed();
+        refs.input?.focus();
+      }, { label: 'Projeto da conversa' }) : null;
+
+    const cwdChip = h('button.ai-foot-chip', {
+      title: folders.length ? `Pastas do projeto:\n${folders.join('\n')}\nClique para editar o projeto` : `Pasta de trabalho:\n${cwd || 'Pasta do usuário'}\nClique para alterar`,
+      onclick: () => {
+        if (folders.length) openProjectModal(proj);
+        else aiSend('pickFolder', { convId: AI.activeConvId || '', current: cwd || '' });
+      },
+    }, svg(ICONS.folder), h('span', null, `${folderBasename(cwd)}${folders.length > 1 ? ` +${folders.length - 1}` : ''}`));
+
+    const permId = normPerm(AI.activeConv?.permMode || AI.draftPermMode);
+    const perm = PERM_MODES.find((p) => p.id === permId) || PERM_MODES[0];
+    const permBtn = h('button.ai-pill-btn.ai-foot-chip', {
+      title: `Modo: ${perm.label}. ${perm.desc}`,
+      onclick: (e) => { e.stopPropagation(); openPermPopover(permBtn); },
+    }, svg(perm.icon), h('span', null, perm.label));
+
+    foot.replaceChildren(...[projSel, cwdChip, permBtn, h('span.ai-comp-gap'),
+      refs.ctxGauge = buildContextGaugeEl(acc, findModelInfo(acc, AI.selectedModel))].filter(Boolean));
+  }
+
   function renderComposerBar() {
     if (!refs.compBar) return;
     renderQueue();
@@ -4253,13 +4819,6 @@ void main() {
       );
     }
 
-    const curPermId = normPerm(AI.activeConv?.permMode || AI.draftPermMode);
-    const curPerm = PERM_MODES.find((p) => p.id === curPermId) || PERM_MODES[0];
-    const permBtn = h('button.ai-pill-btn', {
-      title: `Modo: ${curPerm.label} — ${curPerm.desc}`,
-      onclick: (e) => { e.stopPropagation(); openPermPopover(permBtn); },
-    }, svg(curPerm.icon), h('span.ai-pill-lbl', null, curPerm.label));
-
     const sendBtn = UI.iconButton(ICONS.arrowUp, {
       label: running ? 'Adicionar à fila (Enter)' : 'Enviar (Enter)', onClick: handleSubmit,
     });
@@ -4274,7 +4833,7 @@ void main() {
     const ag = activeAgent();
     if (refs.input) {
       refs.input.dataset.placeholder = running ? 'Adicionar à fila…' :
-        ag ? `Mensagem para ${ag.name}` : 'Escreva uma mensagem… (@ conexões · / skills)';
+        ag ? `Mensagem para ${ag.name}` : 'Peça qualquer coisa, @ chama um app, / usa uma skill';
     }
 
     const ultraBtn = h(`button.ai-ultra-btn${AI.ultraEfficient ? '.on' : ''}`, {
@@ -4282,7 +4841,7 @@ void main() {
       role: 'switch',
       'aria-checked': String(!!AI.ultraEfficient),
       title: AI.ultraEfficient
-        ? 'Modo Ultra Eficiente ATIVO — instruções de máxima eficiência injetadas em cada turno (edite em Configurações)'
+        ? 'Ultra Eficiente ligado: economiza tokens e tempo em cada resposta. Edite em Configurações.'
         : 'Ativar Modo Ultra Eficiente (máxima economia de tokens, chamadas e tempo)',
       onclick: (e) => {
         e.stopPropagation();
@@ -4299,8 +4858,10 @@ void main() {
       h('span.ai-ultra-pill', null, h('i')),
     );
 
-    const ctxGauge = buildContextGaugeEl(acc, mdl);
-    refs.ctxGauge = ctxGauge;
+    refs.composer.classList.toggle('working', !!running);
+    refs.composer.dataset.prov = acc?.provider || '';
+    startBeamLoop();
+    renderCompFoot();
 
     refs.attachBtn = attachBtn;
     refs.modelBtn = ag ? null : modelBtn;
@@ -4311,23 +4872,18 @@ void main() {
       refs.compBar.append(...[
         DM.plusButton(attachBtn, ultraBtn),
         ultraBtn,
-        ctxGauge,
+        refs.ctxGauge = buildContextGaugeEl(acc, mdl),
         micBtn,
         stopBtn,
         sendBtn,
       ].filter(Boolean));
     } else {
       refs.compBar.append(...[
-        attachBtn,
-        h('span.ai-comp-sep'),
+        DM.plusButton(attachBtn, ultraBtn),
         modelBtn,
-        effortBtn ? h('span.ai-comp-sep') : null,
         effortBtn,
-        h('span.ai-comp-sep'),
-        permBtn,
-        h('span.ai-comp-sep'),
-        ultraBtn,
-        ctxGauge,
+        AI.ultraEfficient ? ultraBtn : null,
+        h('span.ai-comp-gap'),
         micBtn,
         stopBtn,
         sendBtn,
@@ -4849,7 +5405,7 @@ void main() {
   /* ───────────────────────────── Popovers ───────────────────────────── */
 
   function closePopover() {
-    if (AI.popoverEl) { AI.popoverEl.remove(); AI.popoverEl = null; AI.popoverKind = null; }
+    if (AI.popoverEl) { AI.popoverEl._anchor?.classList.remove('open'); AI.popoverEl.remove(); AI.popoverEl = null; AI.popoverKind = null; }
     refs.modelBtn?.classList.remove('open');
     refs.effortBtn?.classList.remove('open');
   }
@@ -4866,7 +5422,10 @@ void main() {
     pop.style.top = clamp(top, 12, innerHeight - pr.height - 12) + 'px';
   }
 
-  function toggleModelPicker(anchor) {
+  // `pick` = { accountId, model, onPick }: escolhe para um formulário em vez de trocar o modelo do chat.
+  function toggleModelPicker(anchor, pick = null) {
+    const curAcc = pick ? pick.accountId : AI.selectedAccountId;
+    const curMdl = pick ? pick.model : AI.selectedModel;
     if (AI.popoverKind === 'model') { closePopover(); return; }
     closePopover();
     const conn = connectedAccounts();
@@ -4876,7 +5435,7 @@ void main() {
     const scroll = h('div.ai-mpick-scroll');
     const entries = [];
     for (const grp of providerGroups(conn)) {
-      if (grp.accounts.length > 1 && isPoolRotationOn(grp.poolId, grp.provider)) {
+      if (!pick && grp.accounts.length > 1 && isPoolRotationOn(grp.poolId, grp.provider)) {
         const best = pickBestAccountForPool(grp.provider, grp.poolId) || grp.accounts[0];
         entries.push({
           acc: best,
@@ -4922,7 +5481,7 @@ void main() {
       );
 
       const buildModelBtn = (mdl) => {
-        const isCur = isPoolAcc(AI.selectedAccountId) && mdl.id === AI.selectedModel;
+        const isCur = isPoolAcc(curAcc) && mdl.id === curMdl;
         const chk = svg(ICONS.check); chk.classList.add('ai-mpick-chk');
         const lvls = mdl.effortLevels || [];
         const lvlRange = lvls.length > 1
@@ -4931,9 +5490,10 @@ void main() {
 
         return h(`button.ai-mpick-opt${isCur ? '.cur' : ''}`, {
           onclick: () => {
-            selectAccountAndModel(acc.id, mdl.id);
             Sound.play('click');
             closePopover();
+            if (pick) { pick.onPick(acc.id, mdl.id); return; }
+            selectAccountAndModel(acc.id, mdl.id);
             refs.input?.focus();
           },
         },
@@ -4956,7 +5516,7 @@ void main() {
         sec.append(buildModelBtn(mdl));
       }
       if (overMdls.length && mainMdls.length) {
-        const hasCurOver = isPoolAcc(AI.selectedAccountId) && overMdls.some((m) => m.id === AI.selectedModel);
+        const hasCurOver = isPoolAcc(curAcc) && overMdls.some((m) => m.id === curMdl);
         sec.append(
           h('details.ai-mpick-more', { open: hasCurOver },
             h('summary', null, svg(ICONS.chevronRight), h('span', null, `Mais modelos (${overMdls.length})`)),
@@ -4967,16 +5527,17 @@ void main() {
       scroll.append(sec);
     }
 
-    const pop = h('div.ai-popover.ai-mpick', null,
+    const pop = h(`div.ai-popover.ai-mpick${pick ? '.over-modal' : ''}`, null,
       scroll,
-      h('div.ai-mpick-foot', null,
+      pick ? null : h('div.ai-mpick-foot', null,
         h('button.ai-mpick-add', { onclick: () => { closePopover(); openAccountsModal(); } },
           svg(ICONS.plus), h('span', null, 'Gerenciar assinaturas'),
         ),
       ),
     );
     AI.popoverEl = pop; AI.popoverKind = 'model';
-    placePopover(pop, anchor, true);
+    pop._anchor = anchor;
+    placePopover(pop, anchor, !pick);
   }
 
   function openPermPopover(anchor) {
@@ -5271,6 +5832,7 @@ void main() {
   /* ───────────────────────────── Modal de Assinaturas & Renomear ───────────────────────────── */
 
   function closeModal() {
+    closePopover();
     if (typeof UI !== 'undefined' && UI.closeDropdown) UI.closeDropdown(true);
     AI.renamingAccId = null;
     AI.projModal = null;
@@ -5280,6 +5842,8 @@ void main() {
     AI.agentModal = null;
     AI.agentBrain = null;
     Radar.close();
+    Guard.close();
+    Brain.close();
     AI.connSheetKind = '';
     AI.connConfirmDis = '';
     if (AI.modalEl) { AI.modalEl.remove(); AI.modalEl = null; }
@@ -5857,6 +6421,13 @@ void main() {
         }, svg(ICONS.folder), h('span', null, 'Abrir pasta')),
       );
     }
+    if (AI.side['chats:' + p.id]) {
+      items.push(
+        h('button.ai-ctx-item', {
+          onclick: () => { closeCtx(); saveSideOrder('chats:' + p.id, []); renderConvList(); },
+        }, svg(ICONS.clock), h('span', null, 'Voltar à ordem por data')),
+      );
+    }
     items.push(
       h('div.ai-ctx-sep'),
       h('button.ai-ctx-item.danger', {
@@ -5881,6 +6452,9 @@ void main() {
       h('button.ai-ctx-item', { onclick: () => { closeCtx(); openRenameConvModal(c); } },
         svg(ICONS.pencil), h('span', null, 'Renomear'),
       ),
+      h('button.ai-ctx-item', { onclick: () => { closeCtx(); Docs.saveConv(c.id); } },
+        svg(ICONS.book), h('span', null, 'Guardar nos Documentos'),
+      ),
     ];
 
     if (AI.projects.length || c.projectId) {
@@ -5888,16 +6462,7 @@ void main() {
       if (c.projectId) {
         items.push(
           h('button.ai-ctx-item', {
-            onclick: () => {
-              closeCtx();
-              aiSend('updateConv', { convId: c.id, projectId: '' });
-              if (AI.activeConv?.id === c.id) {
-                AI.activeConv.projectId = '';
-                AI.activeProjectId = '';
-                renderTopBar();
-              }
-              toast('Movido para Recentes');
-            },
+            onclick: () => { closeCtx(); moveChat(c, ''); renderConvList(); },
           }, svg(ICONS.x), h('span', null, 'Remover do projeto')),
         );
       }
@@ -5905,17 +6470,7 @@ void main() {
         if (p.id === c.projectId) continue;
         items.push(
           h('button.ai-ctx-item', {
-            onclick: () => {
-              closeCtx();
-              aiSend('updateConv', { convId: c.id, projectId: p.id });
-              if (AI.activeConv?.id === c.id) {
-                AI.activeConv.projectId = p.id;
-                AI.activeProjectId = p.id;
-                if (p.folders?.length) AI.activeConv.cwd = p.folders[0];
-                renderTopBar();
-              }
-              toast(`Movido para ${p.name}`);
-            },
+            onclick: () => { closeCtx(); sideKeep = c.id; moveChat(c, p.id); renderConvList(); },
           }, makeProjIconEl(p), h('span', { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, p.name)),
         );
       }
@@ -5936,6 +6491,9 @@ void main() {
   }
 
   /* ───────────────────────────── ⭐ Página Conexões / Marketplace MCP ───────────────────────────── */
+
+  // Apps do Google (Gmail, Drive…) usam o login único: no @ aparecem separados, em Conexões ficam dentro do Google.
+  function isGoogleApp(c) { return c.via === 'google'; }
 
   function connLogoEl(c) {
     if (typeof BRAND_LOGOS !== 'undefined') return BRAND_LOGOS.createEl(c.kind, c.name);
@@ -6218,6 +6776,19 @@ void main() {
         }, svg(ICONS.crown), h('span', null, 'Definir como Braço Direito')),
       );
     }
+    const home = agentHome(ag), rest = AI.projects.filter((p) => p.id !== home);
+    if (home || rest.length) {
+      items.push(h('div.ai-ctx-sep'), h('div.ai-ctx-sublbl', null, 'Trabalhar em um projeto'));
+      if (home) {
+        items.push(h('button.ai-ctx-item', { onclick: () => { closeCtx(); moveAgent(ag, ''); renderConvList(); } },
+          svg(ICONS.x), h('span', null, `Tirar de ${findProject(home).name}`)));
+      }
+      for (const p of rest) {
+        items.push(h('button.ai-ctx-item', { onclick: () => { closeCtx(); moveAgent(ag, p.id); renderConvList(); } },
+          makeProjIconEl(p), h('span', { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, p.name)));
+      }
+      items.push(h('div.ai-ctx-sep'));
+    }
     items.push(
       h('button.ai-ctx-item', {
         onclick: () => {
@@ -6248,76 +6819,228 @@ void main() {
 
   /* ───────────────────────────── Modal Criar / Editar Agente (100% Design Kit) ───────────────────────────── */
 
+  /* ───────────────────────────── Editores (agente, agendamento, skill): casca única ─────────────────────────────
+   * O essencial fica à vista e o resto em "Avançado". Fechar com texto não salvo pede confirmação no rodapé,
+   * erro de preenchimento aparece no próprio campo e Ctrl+Enter salva. Chaves com "_" são só da interface. */
+
+  function openEditor(kind, { title, state, render, actions, save }) {
+    const bodyEl = h('div.ai-modal-body.ai-fm');
+    const footEl = h('div.ai-fm-foot');
+    const modal = h(`div.ai-modal.ai-fm-modal.${kind}`, { role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+      h('div.ai-fm-hd', null, h('span', null, title),
+        UI.iconButton(ICONS.x, { label: 'Fechar', size: 'sm', onClick: () => bg._tryClose() })),
+      bodyEl, footEl);
+    const bg = h('div.ai-modal-bg', {
+      // só fecha se o clique começou e terminou no fundo (selecionar texto e soltar fora não conta)
+      onmousedown: (e) => { bg._down = e.target === bg && !AI.popoverEl && !AI.ctxEl; },
+      onclick: (e) => { const ok = bg._down && e.target === bg; bg._down = false; if (ok) bg._tryClose(); },
+      onkeydown: (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); } },
+    }, modal);
+    const snap = () => JSON.stringify(state, (k, v) => (k.startsWith('_') ? undefined : v));
+    let base = '', asking = false;
+    const paintFoot = () => {
+      footEl.classList.toggle('ask', asking);
+      footEl.replaceChildren(...(asking
+        ? [h('span.ai-fm-ask', null, 'Descartar o que você mudou?'),
+            UI.button('Descartar', { variant: 'danger', onClick: () => closeModal() }),
+            UI.button('Continuar editando', { variant: 'primary', onClick: () => { asking = false; paintFoot(); } })]
+        : actions()));
+    };
+    bg._tryClose = () => {
+      if (snap() === base) { closeModal(); return; }
+      asking = !asking;
+      paintFoot();
+      if (asking) footEl.querySelector('.btn.primary')?.focus();
+    };
+    bg._setBusy = (on) => {
+      clearTimeout(bg._busyT);
+      bg._busy = on;
+      footEl.classList.toggle('busy', on);
+      if (on) bg._busyT = setTimeout(() => bg._setBusy(false), 5000);
+    };
+    bg._kind = kind;
+    bg._body = bodyEl;
+    AI.modalEl = bg;
+    document.body.append(bg);
+    render();
+    paintFoot();
+    base = snap(); // depois do primeiro render, que ajusta conta, modelo e esforço
+    Sound.play('open');
+    setTimeout(() => bodyEl.querySelector('.ai-fm-title input')?.focus(), 40);
+  }
+
+  // Envia uma vez só: o rodapé trava até o backend responder.
+  function editorSend(op, payload) {
+    if (!AI.modalEl || AI.modalEl._busy) return;
+    AI.modalEl._setBusy(true);
+    aiSend(op, payload);
+  }
+
+  function fmInvalid(key, msg) {
+    const box = AI.modalEl?._body.querySelector(`[data-f="${key}"]`);
+    if (!box) { toast(msg); return; }
+    box.querySelector('.ai-fm-err')?.remove();
+    box.classList.add('err');
+    const note = h('small.ai-fm-err', { role: 'alert' }, msg);
+    box.append(note);
+    const clear = () => { box.classList.remove('err'); note.remove(); };
+    box.addEventListener('input', clear, { once: true });
+    box.addEventListener('click', clear, { once: true });
+    box.scrollIntoView({ block: 'nearest' });
+    box.querySelector('input, textarea')?.focus();
+    Sound.play('error');
+  }
+
+  function fmText(cls, { value, placeholder, onInput, next = 'textarea' }) {
+    const f = UI.field({ value, placeholder, onInput, onEnter: () => AI.modalEl?._body.querySelector(next)?.focus() });
+    f.classList.add(cls);
+    f.input.setAttribute('aria-label', placeholder);
+    return f;
+  }
+  // `next`: campo de uma frase só, que cresce com o texto e em que Enter pula para o próximo.
+  function fmArea({ value, placeholder, onInput, cls = '', next = '' }) {
+    const ta = h(`textarea.ai-fm-ta${cls}`, {
+      placeholder, 'aria-label': placeholder, rows: next ? 1 : null,
+      oninput: () => onInput(next ? ta.value.replace(/\s*\n\s*/g, ' ') : ta.value),
+      onkeydown: (e) => {
+        if (!next || e.key !== 'Enter' || e.ctrlKey || e.metaKey) return;
+        e.preventDefault();
+        AI.modalEl?._body.querySelector(next)?.focus();
+      },
+    });
+    ta.value = value;
+    return ta;
+  }
+  const fmBlock = (key, label, ...kids) =>
+    h('div.ai-fm-block', { 'data-f': key }, label ? h('div.ai-fm-cap', null, ...[label].flat()) : null, ...kids);
+  const fmRow = (label, hint, ...ctl) =>
+    h('div.ai-fm-row', null, h('div.ai-fm-lbl', null, h('b', null, label), hint ? h('small', null, hint) : null), h('div.ai-fm-ctl', null, ...ctl));
+  const fmToggle = (label, hint, on, fn, disabled = false) => {
+    const t = UI.toggle(!!on, fn, { label });
+    if (disabled) t.disabled = true;
+    return fmRow(label, hint, t);
+  };
+  const fmPick = (on, onClick, ...kids) =>
+    h(`button.ai-fm-pick${on ? '.on' : ''}`, { type: 'button', 'aria-pressed': String(!!on), onclick: () => { Sound.play('tick'); onClick(); } }, ...kids);
+  function fmMore(m, digest, ...kids) {
+    const sum = h('small', null, digest());
+    return h('details.ai-fm-more', {
+      open: !!m._adv,
+      ontoggle: (e) => { m._adv = e.target.open; sum.textContent = digest(); },
+    }, h('summary', null, svg(ICONS.chevronRight), h('span', null, 'Avançado'), sum), h('div.ai-fm-rows', null, ...kids));
+  }
+
+  // Conta + modelo num controle só (mesmo menu do chat) e o esforço ao lado.
+  function fmModel(m, rerender) {
+    const acc = findAccount(m.accountId) || connectedAccounts()[0] || null;
+    if (!acc) return [h('span.ai-fm-none', null, 'Nenhuma assinatura conectada')];
+    m.accountId = acc.id;
+    const models = acc.models || [];
+    if (models.length && !models.some((x) => x.id === m.model)) m.model = models[0].id;
+    const mdl = findModelInfo(acc, m.model);
+    const eff = resolveEffortForModel(mdl, m.effort);
+    if (eff.current && m.effort !== eff.current.id) m.effort = eff.current.id;
+    const btn = h('button.select.ai-fm-pop.ai-fm-mdl', {
+      type: 'button', title: `${mdl?.name || 'Modelo padrão'} · ${acc.label}`, 'aria-haspopup': 'listbox',
+      onclick: () => toggleModelPicker(btn, {
+        accountId: m.accountId, model: m.model,
+        onPick: (a, id) => { m.accountId = a; m.model = id; rerender(); },
+      }),
+    }, h('span.sel-i', null, svg(providerIcon(acc.provider))),
+      h('span.sel-v', null, mdl?.name || 'Modelo padrão', h('small', null, acc.label)),
+      h('span.sel-c', null, svg(ICONS.chevronDown)));
+    return [btn, eff.levels.length
+      ? UI.select(eff.levels.map((lv) => [lv.id, lv.label || effortLabelFor(lv.id)]), m.effort, (v) => { m.effort = v; }, { width: 112, label: 'Esforço' })
+      : null];
+  }
+
+  function fmPerm(m, rerender) {
+    return fmRow('Permissão', (PERM_MODES.find((p) => p.id === m.permMode) || PERM_MODES[0]).desc,
+      UI.seg(PERM_MODES.map((p) => [p.id, p.label]), m.permMode, (v) => { m.permMode = v; rerender(); }, { size: 'sm' }));
+  }
+
+  // Aparência (cor, ícone, foto) num popover preso ao avatar.
+  function openLookPopover(anchor, build) {
+    if (AI.popoverKind === 'look') { closePopover(); return; }
+    closePopover();
+    const pop = h('div.ai-popover.over-modal.ai-fm-lookpop', { onclick: (e) => e.stopPropagation() });
+    const paint = () => pop.replaceChildren(...build(paint).filter(Boolean));
+    paint();
+    AI.popoverEl = pop; AI.popoverKind = 'look';
+    placePopover(pop, anchor, false);
+  }
+  const fmLookBtn = (inner, build) => {
+    const b = h('button.ai-fm-look.ai-fm-pop', { type: 'button', title: 'Mudar aparência', 'aria-label': 'Mudar aparência', onclick: () => openLookPopover(b, build) },
+      inner, h('span.ai-fm-look-ed', null, svg(ICONS.pencil)));
+    return b;
+  };
+  const fmSwatches = (colors, cur, pick) =>
+    h('div.ai-fm-sws', null, ...colors.map((c) => UI.swatch(c.id || 'var(--accent)', { on: cur === c.id, label: c.label, onClick: () => pick(c.id) })));
+
+  /* ───────────────────────────── Editor de agente ───────────────────────────── */
+
+  const ARCH_LABEL = { 'right-hand': 'Braço Direito', engineer: 'Engenharia', researcher: 'Pesquisa', content: 'Criação', ops: 'Operações' };
+
   function openAgentModal(opts = null) {
     closePopover(); closeCtx();
     closeModal();
 
     const existing = opts?.agent || null;
     const isFirst = !existing && AI.agents.length === 0;
-    const presetId = opts?.preset || (isFirst ? 'right-hand' : '');
-    const preset = AGENT_ARCHETYPES.find((a) => a.id === presetId) || null;
-    const conn = connectedAccounts();
-    const defAcc = findAccount(existing?.accountId || AI.selectedAccountId) || conn[0] || null;
-    const defModel = existing?.model || AI.selectedModel || defAcc?.models?.[0]?.id || '';
-    const defEff = existing?.effort || AI.draftEffort || 'medium';
+    const preset = AGENT_ARCHETYPES.find((a) => a.id === (opts?.preset || (isFirst ? 'right-hand' : ''))) || null;
+    const src = existing || preset || {};
+    const defAcc = findAccount(existing?.accountId || AI.selectedAccountId) || connectedAccounts()[0] || null;
     const isRh = existing ? !!existing.isRightHand : (isFirst || !!preset?.isRightHand);
+    const caps = existing?.capabilities;
 
     AI.agentModal = {
       id: existing?.id || '',
       isEdit: !!existing,
       isFirst,
-      activePreset: preset?.id || '',
-      name: existing?.name || preset?.name || '',
-      role: existing?.role || preset?.role || '',
-      tagline: existing?.tagline || preset?.tagline || '',
-      icon: existing?.icon || preset?.icon || (isRh ? 'crown' : 'bot'),
-      color: existing?.color || preset?.color || (isRh ? '#eab308' : '#3b82f6'),
+      _preset: preset?.id || '',
+      _adv: false,
+      name: src.name || '',
+      role: src.role || '',
+      tagline: src.tagline || '',
+      icon: src.icon || (isRh ? 'crown' : 'bot'),
+      color: src.color || (isRh ? '#eab308' : '#3b82f6'),
       avatarData: existing?.avatarData || '',
       isRightHand: isRh,
       accountId: defAcc?.id || '',
-      model: defModel,
-      effort: defEff,
-      soul: existing?.soul || preset?.soul || '',
+      model: existing?.model || AI.selectedModel || defAcc?.models?.[0]?.id || '',
+      effort: existing?.effort || AI.draftEffort || 'medium',
+      soul: src.soul || '',
+      homeProjectId: existing ? agentHome(existing) : '',
       projectIds: Array.isArray(existing?.projectIds) ? [...existing.projectIds] : [],
       extraFolders: Array.isArray(existing?.extraFolders) ? [...existing.extraFolders] : [],
-      permMode: existing?.permMode || preset?.permMode || 'agent',
+      permMode: src.permMode || 'agent',
       memoryEnabled: existing ? existing.memoryEnabled !== false : true,
       capabilities: {
-        canSelfConfig: existing?.capabilities ? !!existing.capabilities.canSelfConfig : true,
-        canEditSoul: existing?.capabilities ? !!existing.capabilities.canEditSoul : true,
-        canManageTeam: existing?.capabilities ? !!existing.capabilities.canManageTeam : isRh,
-        canConsultTeam: existing?.capabilities ? !!existing.capabilities.canConsultTeam : true,
-        canWriteTeamMemory: existing?.capabilities ? !!existing.capabilities.canWriteTeamMemory : isRh,
+        canSelfConfig: caps ? !!caps.canSelfConfig : true,
+        canEditSoul: caps ? !!caps.canEditSoul : true,
+        canManageTeam: caps ? !!caps.canManageTeam : isRh,
+        canConsultTeam: caps ? !!caps.canConsultTeam : true,
+        canWriteTeamMemory: caps ? !!caps.canWriteTeamMemory : isRh,
       },
     };
 
-    const bodyEl = h('div.ai-modal-body.ai-ag-modal-body');
-    const modal = h('div.ai-modal.ai-ag-modal', { onclick: (e) => e.stopPropagation() },
-      h('div.ai-modal-hd', null,
-        h('div', null,
-          h('h3', null, existing ? `Configurar ${existing.name}` : (isFirst ? 'Criar seu Braço Direito' : 'Novo agente da equipe')),
-          h('p', null, isFirst
-            ? 'O primeiro agente da sua equipe nasce como Braço Direito — com DM privada, memória avançada e poder para criar e coordenar outros especialistas.'
-            : 'Defina identidade, cérebro, SOUL, projetos de acesso e poderes avançados.'),
-        ),
-        UI.iconButton(ICONS.x, { label: 'Fechar', size: 'sm', onClick: () => closeModal() }),
-      ),
-      bodyEl,
-    );
-    const bg = h('div.ai-modal-bg', { onclick: () => closeModal() }, modal);
-    bg._kind = 'agent';
-    bg._body = bodyEl;
-    AI.modalEl = bg;
-    document.body.append(bg);
-    renderAgentModalBody();
-    setTimeout(() => bodyEl.querySelector('.ai-ag-name-field input')?.focus(), 40);
+    openEditor('agent', {
+      title: existing ? 'Editar agente' : (isFirst ? 'Criar seu Braço Direito' : 'Novo agente'),
+      state: AI.agentModal,
+      render: renderAgentModalBody,
+      save: submitAgentModal,
+      actions: () => [
+        UI.button('Cancelar', { variant: 'ghost', onClick: () => AI.modalEl?._tryClose() }),
+        UI.button(existing ? 'Salvar' : 'Criar agente', { variant: 'primary', title: 'Ctrl+Enter', onClick: submitAgentModal }),
+      ],
+    });
   }
 
   function submitAgentModal() {
     const m = AI.agentModal;
     if (!m) return;
-    if (!m.name.trim()) { toast('Dê um nome ao agente'); return; }
-    const payload = {
+    if (!m.name.trim()) { fmInvalid('name', 'Dê um nome ao agente'); return; }
+    editorSend(m.isEdit ? 'updateAgent' : 'createAgent', {
       agentId: m.id,
       name: m.name.trim(),
       role: m.role.trim(),
@@ -6331,339 +7054,96 @@ void main() {
       effort: m.effort,
       soul: m.soul.trim(),
       projectIds: m.projectIds,
+      homeProjectId: m.homeProjectId,
       extraFolders: m.extraFolders,
       permMode: m.permMode,
       memoryEnabled: m.memoryEnabled,
       capabilities: m.capabilities,
-    };
-    aiSend(m.isEdit ? 'updateAgent' : 'createAgent', payload);
+    });
+  }
+
+  // Trocar de modelo pronto só substitui o que ainda não foi editado à mão.
+  function applyAgentPreset(m, arch) {
+    const prev = AGENT_ARCHETYPES.find((a) => a.id === m._preset) || {};
+    for (const k of ['name', 'role', 'tagline', 'soul']) {
+      if (!m[k].trim() || m[k] === prev[k]) m[k] = arch?.[k] || '';
+    }
+    const rh = m.isFirst || !!arch?.isRightHand;
+    m._preset = arch?.id || '';
+    m.icon = arch?.icon || (rh ? 'crown' : 'bot');
+    m.color = arch?.color || (rh ? '#eab308' : '#3b82f6');
+    m.permMode = arch?.permMode || 'agent';
+    m.isRightHand = m.capabilities.canManageTeam = m.capabilities.canWriteTeamMemory = rh;
   }
 
   function renderAgentModalBody() {
     if (!AI.modalEl || AI.modalEl._kind !== 'agent' || !AI.agentModal) return;
-    if (typeof UI !== 'undefined' && UI.closeDropdown) UI.closeDropdown(true);
+    UI.closeDropdown(true);
     const bodyEl = AI.modalEl._body;
     const m = AI.agentModal;
+    const caps = m.capabilities;
+    const render = renderAgentModalBody;
 
-    const nodes = [];
+    const setPhoto = (data, paint) => { m.avatarData = data; Sound.play('tick'); render(); paint(); };
+    const look = fmLookBtn(makeAgentAvatarEl(m, 'md'), (paint) => [
+      fmSwatches(PROJECT_COLORS.filter((c) => c.id), m.color, (id) => { m.color = id; render(); paint(); }),
+      h('div.ai-fm-look-acts', null,
+        UI.button(m.avatarData ? 'Trocar foto' : 'Usar uma foto', { size: 'sm', icon: ICONS.image, onClick: () => pickAgentAvatarFile((d) => setPhoto(d, paint)) }),
+        m.avatarData ? UI.button('Remover', { size: 'sm', variant: 'ghost', onClick: () => setPhoto('', paint) }) : null),
+    ]);
 
-    // 0. Arquétipos rápidos ao criar
-    if (!m.isEdit) {
-      nodes.push(
-        h('div.ai-ag-arch-wrap', null,
-          h('div.ai-m-sec-title', null, h('span', null, 'Arquétipos rápidos')),
-          h('div.ai-ag-arch-strip', null,
-            ...AGENT_ARCHETYPES.map((arch) =>
-              h(`button.ai-ag-arch-pill${m.activePreset === arch.id ? '.on' : ''}`, {
-                type: 'button',
-                onclick: () => {
-                  Sound.play('click');
-                  m.activePreset = arch.id;
-                  m.name = arch.name;
-                  m.role = arch.role;
-                  m.tagline = arch.tagline;
-                  m.icon = arch.icon;
-                  m.color = arch.color;
-                  m.soul = arch.soul;
-                  m.permMode = arch.permMode;
-                  if (m.isFirst || arch.isRightHand) {
-                    m.isRightHand = true;
-                    m.capabilities.canManageTeam = true;
-                    m.capabilities.canWriteTeamMemory = true;
-                  }
-                  renderAgentModalBody();
-                },
-              },
-                h('span.ai-ag-av.xs', { style: `--ag-c:${arch.color}` }, h('span.ai-ag-ini', null, arch.name.slice(0, 1).toUpperCase())),
-                h('span', null, arch.id === 'right-hand' ? 'Braço Direito' : arch.role.split('&')[0].trim()),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
+    const powers = () => [m.isRightHand, caps.canSelfConfig, caps.canEditSoul, caps.canManageTeam, caps.canWriteTeamMemory].filter(Boolean).length;
 
-    // 1. Identidade (Avatar com Foto ou Cor + Monograma, Nome e Cargo)
-    const nameField = UI.field({
-      value: m.name,
-      placeholder: 'Ex.: Nova, Atlas, Vega…',
-      onInput: (v) => {
-        m.name = v;
-        const iniEl = bodyEl.querySelector('.ai-ag-id-head .ai-ag-ini');
-        if (iniEl) iniEl.textContent = v.trim().slice(0, 1).toUpperCase() || 'A';
-      },
-    });
-    nameField.classList.add('ai-ag-name-field');
-
-    const roleField = UI.field({
-      value: m.role,
-      placeholder: 'Ex.: Braço Direito, Engenheiro Rust, Estrategista…',
-      onInput: (v) => { m.role = v; },
-    });
-
-    const tagField = UI.field({
-      value: m.tagline,
-      placeholder: 'Resumo curto em 1 linha do que esse agente domina…',
-      onInput: (v) => { m.tagline = v; },
-    });
-
-    const swatches = h('div.ai-ag-swatches', null,
-      ...PROJECT_COLORS.filter((c) => c.id).map((c) =>
-        UI.swatch(c.id, {
-          on: m.color === c.id,
-          label: c.label,
-          onClick: () => { m.color = c.id; renderAgentModalBody(); },
-        }),
-      ),
-    );
-
-    const avatarPick = makeAgentAvatarEl(m, 'md');
-    avatarPick.classList.add('pickable');
-    avatarPick.title = 'Clique para escolher uma foto';
-    avatarPick.addEventListener('click', () => {
-      pickAgentAvatarFile((dataUrl) => {
-        m.avatarData = dataUrl;
-        Sound.play('tick');
-        renderAgentModalBody();
-      });
-    });
-
-    const photoBtns = h('div.ai-ag-photo-acts', null,
-      UI.button(m.avatarData ? 'Trocar foto' : 'Subir foto', {
-        size: 'sm',
-        icon: ICONS.image,
-        onClick: () => pickAgentAvatarFile((dataUrl) => {
-          m.avatarData = dataUrl;
-          Sound.play('tick');
-          renderAgentModalBody();
-        }),
-      }),
-      m.avatarData
-        ? UI.button('Remover foto', {
-            size: 'sm',
-            variant: 'ghost',
-            onClick: () => { m.avatarData = ''; renderAgentModalBody(); },
-          })
-        : null,
-    );
-
-    nodes.push(
-      h('div.ai-sched-box', null,
-        h('div.ai-ag-id-head', null,
-          avatarPick,
-          h('div.ai-sched-grid2', { style: 'flex:1' },
-            h('div.ai-sched-field', null, h('label', null, 'Nome'), nameField),
-            h('div.ai-sched-field', null, h('label', null, 'Cargo / Especialidade'), roleField),
-          ),
-        ),
-        h('div.ai-sched-field', null, h('label', null, 'Resumo curto (opcional)'), tagField),
-        h('div.ai-ag-appear-row', null,
-          h('div.ai-sched-field', null, h('label', null, 'Cor do agente'), swatches),
-          h('div.ai-sched-field', null, h('label', null, 'Foto de perfil'), photoBtns),
-        ),
-      ),
-    );
-
-    // 2. Cérebro / Modelo designado (100% UI.select)
-    const conn = connectedAccounts();
-    const selAcc = findAccount(m.accountId) || conn[0] || null;
-    if (selAcc && m.accountId !== selAcc.id) m.accountId = selAcc.id;
-    const accModels = selAcc?.models || [];
-    if (selAcc && accModels.length && !accModels.some((x) => x.id === m.model)) {
-      m.model = accModels[0].id;
-    }
-    const selMdl = findModelInfo(selAcc, m.model);
-    const effInfo = resolveEffortForModel(selMdl, m.effort);
-    if (effInfo.current && m.effort !== effInfo.current.id) m.effort = effInfo.current.id;
-
-    const accSel = UI.select(
-      conn.length
-        ? conn.map((a) => [a.id, a.label, { icon: providerIcon(a.provider), hint: providerTitle(a.provider) }])
-        : [['', 'Nenhuma assinatura conectada']],
-      m.accountId || '',
-      (v) => {
-        if (!v) return;
-        m.accountId = v;
-        const nextAcc = findAccount(v);
-        m.model = nextAcc?.models?.[0]?.id || '';
-        renderAgentModalBody();
-      },
-      { label: 'Assinatura' },
-    );
-    accSel.classList.add('ai-sched-kit-sel');
-    if (!conn.length) accSel.disabled = true;
-
-    const mdlSel = UI.select(
-      accModels.length
-        ? accModels.map((md) => [md.id, md.name, md.badge ? { hint: md.badge } : {}])
-        : [['', 'Modelo padrão']],
-      m.model || '',
-      (v) => { m.model = v; renderAgentModalBody(); },
-      { label: 'Modelo' },
-    );
-    mdlSel.classList.add('ai-sched-kit-sel');
-    if (!accModels.length) mdlSel.disabled = true;
-
-    const effSel = effInfo.levels.length
-      ? (() => {
-          const s = UI.select(
-            effInfo.levels.map((lv) => [lv.id, lv.label || effortLabelFor(lv.id), lv.description ? { hint: lv.description } : {}]),
-            m.effort,
-            (v) => { m.effort = v; },
-            { label: 'Esforço' },
-          );
-          s.classList.add('ai-sched-kit-sel');
-          return s;
-        })()
-      : null;
-
-    const permSeg = UI.seg([
-      ['agent', 'Agente'],
-      ['readonly', 'Leitura'],
-    ], m.permMode, (v) => { m.permMode = v; }, { size: 'sm' });
-    permSeg.classList.add('ai-sched-kit-seg-2');
-
-    nodes.push(
-      h('div.ai-sched-box', null,
-        h('div.ai-m-sec-title', null, h('span', null, 'Cérebro & Execução')),
-        h('div.ai-sched-grid2', null,
-          h('div.ai-sched-field', null, h('label', null, 'Assinatura'), accSel),
-          h('div.ai-sched-field', null, h('label', null, 'Modelo designado'), mdlSel),
-          effSel ? h('div.ai-sched-field', null, h('label', null, 'Esforço de raciocínio'), effSel) : null,
-          h('div.ai-sched-field', null, h('label', null, 'Modo de permissão'), permSeg),
-        ),
-      ),
-    );
-
-    // 3. SOUL / Instruções Específicas
-    const soulTa = h('textarea.ai-sched-ta.ai-ag-soul-ta', {
-      rows: 5,
-      placeholder: 'Defina personalidade, especialidade, regras de ouro, formato de resposta e como este agente deve operar…',
-      oninput: (e) => { m.soul = e.target.value; },
-    });
-    soulTa.value = m.soul;
-    nodes.push(
-      h('div.ai-sched-field', null,
-        h('label', null, 'SOUL & Instruções especiais'),
-        soulTa,
-      ),
-    );
-
-    // 4. Contexto: Projetos & Pastas de Acesso
-    const projPills = (AI.projects || []).length
-      ? h('div.ai-ag-proj-pills', null,
-          ...AI.projects.map((p) => {
-            const on = m.projectIds.includes(p.id);
-            return h(`button.ai-ag-proj-pill${on ? '.on' : ''}`, {
-              type: 'button',
-              onclick: () => {
-                Sound.play('tick');
-                if (on) m.projectIds = m.projectIds.filter((x) => x !== p.id);
-                else m.projectIds.push(p.id);
-                renderAgentModalBody();
-              },
-            }, makeProjIconEl(p), h('span', null, p.name), on ? svg(ICONS.check) : null);
+    bodyEl.replaceChildren(...[
+      m.isEdit ? null : h('div.ai-fm-picks', null,
+        ...[null, ...AGENT_ARCHETYPES].map((a) => fmPick(m._preset === (a?.id || ''), () => { applyAgentPreset(m, a); render(); }, a ? (ARCH_LABEL[a.id] || a.role) : 'Em branco'))),
+      h('div.ai-fm-id', { 'data-f': 'name' },
+        look,
+        h('div.ai-fm-id-t', null,
+          fmText('ai-fm-title', {
+            value: m.name, placeholder: 'Nome do agente', next: '.ai-fm-sub input',
+            onInput: (v) => {
+              m.name = v;
+              const ini = bodyEl.querySelector('.ai-fm-look .ai-ag-ini');
+              if (ini) ini.textContent = v.trim().slice(0, 1).toUpperCase() || 'A';
+            },
           }),
-        )
-      : h('div.empty', null, 'Nenhum projeto criado ainda — você pode vincular pastas avulsas abaixo.');
-
-    const folderChips = m.extraFolders.length
-      ? UI.chips(m.extraFolders.map((f) => UI.chip(folderBasename(f), () => {
-          m.extraFolders = m.extraFolders.filter((x) => x !== f);
-          renderAgentModalBody();
-        })))
-      : null;
-
-    nodes.push(
-      h('div.ai-sched-box', null,
-        h('div.ai-m-sec-title', null,
-          h('span', null, 'Contexto & Acesso (Projetos e Pastas)'),
-          UI.button('Adicionar pasta', {
-            size: 'sm',
-            icon: ICONS.folderPlus,
-            onClick: () => aiSend('pickAgentFolder', { current: m.extraFolders[0] || AI.defaultCwd || '' }),
-          }),
-        ),
-        projPills,
-        folderChips,
-      ),
-    );
-
-    // 5. Poderes Avançados (UI.toggle)
-    const powerRow = (title, sub, val, onChange, disabled = false) => {
-      const tg = UI.toggle(!!val, onChange);
-      if (disabled) tg.disabled = true;
-      return h('div.ai-ag-pow-row', null,
-        h('div', null, h('b', null, title), h('small', null, sub)),
-        tg,
-      );
-    };
-
-    nodes.push(
-      h('div.ai-sched-box', null,
-        h('div.ai-m-sec-title', null, h('span', null, 'Poderes & Memória Avançada')),
-        powerRow(
-          'Braço Direito (Líder da Equipe)',
-          m.isFirst
-            ? 'Seu primeiro agente sempre nasce como Braço Direito — autoridade máxima sobre a equipe.'
-            : 'Designa este agente como seu parceiro principal com autoridade total sobre a equipe.',
-          m.isRightHand,
-          (v) => {
-            m.isRightHand = v;
-            if (v) {
-              m.capabilities.canManageTeam = true;
-              m.capabilities.canWriteTeamMemory = true;
-            }
-            renderAgentModalBody();
-          },
-          m.isFirst,
-        ),
-        powerRow(
-          'Memória Avançada Persistente',
-          'Salva fatos, preferências, decisões e lições em memória de longo prazo fora do histórico da conversa.',
-          m.memoryEnabled,
-          (v) => { m.memoryEnabled = v; },
-        ),
-        powerRow(
-          'Auto-configuração em tempo real',
-          'Pode trocar o próprio modelo, esforço, nome, cargo, cor e projetos quando você pedir na DM.',
-          m.capabilities.canSelfConfig,
-          (v) => { m.capabilities.canSelfConfig = v; },
-        ),
-        powerRow(
-          'Auto-evolução de SOUL & Skills',
-          'Pode refinar suas próprias instruções (SOUL.md) e criar Skills procedurais reutilizáveis.',
-          m.capabilities.canEditSoul,
-          (v) => { m.capabilities.canEditSoul = v; },
-        ),
-        powerRow(
-          'Gerenciar Equipe (Criar / Editar agentes)',
-          'Permite criar novos agentes especializados, dar nome, cérebro, SOUL e gerenciar membros.',
-          m.capabilities.canManageTeam,
-          (v) => { m.capabilities.canManageTeam = v; },
-        ),
-        powerRow(
-          'Gravar na Memória Compartilhada da Equipe',
-          'Permite registrar decisões globais visíveis para todos os agentes da equipe.',
-          m.capabilities.canWriteTeamMemory,
-          (v) => { m.capabilities.canWriteTeamMemory = v; },
-        ),
-      ),
-    );
-
-    // Rodapé (UI.button)
-    nodes.push(
-      h('div.ai-sched-modal-foot', null,
-        UI.button('Cancelar', { variant: 'ghost', onClick: () => closeModal() }),
-        UI.button(m.isEdit ? 'Salvar alterações' : (m.isFirst ? 'Criar Braço Direito' : 'Criar agente'), {
-          variant: 'primary',
-          icon: ICONS.check,
-          onClick: () => submitAgentModal(),
+          fmText('ai-fm-sub', { value: m.role, placeholder: 'Função, ex.: cuida do código do Solas', onInput: (v) => { m.role = v; } }))),
+      m.isFirst ? h('p.ai-fm-note', null, 'O primeiro agente lidera a equipe: ele pode criar e coordenar os outros.') : null,
+      fmBlock('soul', 'Como ele deve agir', fmArea({
+        value: m.soul,
+        placeholder: 'Ex.: Leia o código antes de mudar. Prefira mudanças pequenas e me avise dos riscos.',
+        onInput: (v) => { m.soul = v; },
+      })),
+      AI.projects?.length ? h('div.ai-fm-rows', null, fmRow('Trabalha em', m.homeProjectId ? 'Usa a pasta do projeto, como um chat dele' : 'Fora de projetos: usa a própria pasta',
+        UI.select([['', 'Equipe (universal)'], ...AI.projects.map((p) => [p.id, p.name])], m.homeProjectId, (v) => { m.homeProjectId = v; render(); }, { label: 'Trabalha em' }))) : null,
+      fmBlock('ctx', 'Projetos e pastas que ele conhece', h('div.ai-fm-picks', null,
+        ...(AI.projects || []).map((p) => {
+          const on = m.projectIds.includes(p.id);
+          return fmPick(on, () => { m.projectIds = on ? m.projectIds.filter((x) => x !== p.id) : [...m.projectIds, p.id]; render(); }, makeProjIconEl(p), h('span', null, p.name));
         }),
-      ),
-    );
-
-    bodyEl.replaceChildren(...nodes);
+        ...m.extraFolders.map((f) => {
+          const c = UI.chip(folderBasename(f), () => { m.extraFolders = m.extraFolders.filter((x) => x !== f); render(); });
+          c.title = f;
+          return c;
+        }),
+        h('button.ai-fm-pick.add', { type: 'button', onclick: () => aiSend('pickAgentFolder', { current: m.extraFolders[0] || AI.defaultCwd || '' }) }, svg(ICONS.folderPlus), h('span', null, 'Pasta')))),
+      h('div.ai-fm-rows', null,
+        fmRow('Modelo', '', ...fmModel(m, render)),
+        fmPerm(m, render)),
+      fmMore(m, () => `${m.memoryEnabled ? 'com memória' : 'sem memória'} · ${powers()} ${powers() === 1 ? 'poder' : 'poderes'}`,
+        fmToggle('Lembrar entre conversas', 'Guarda preferências, decisões e lições', m.memoryEnabled, (v) => { m.memoryEnabled = v; }),
+        fmToggle('Liderar a equipe', m.isFirst ? 'O primeiro agente é sempre o líder' : 'Vira seu Braço Direito, acima dos outros agentes', m.isRightHand, (v) => {
+          m.isRightHand = v;
+          if (v) caps.canManageTeam = caps.canWriteTeamMemory = true;
+          render();
+        }, m.isFirst),
+        fmToggle('Criar e editar agentes', '', caps.canManageTeam, (v) => { caps.canManageTeam = v; }),
+        fmToggle('Escrever na memória da equipe', 'O que ele salvar ali todos os agentes leem', caps.canWriteTeamMemory, (v) => { caps.canWriteTeamMemory = v; }),
+        fmToggle('Mudar as próprias configurações', 'Modelo, nome, cor e projetos, quando você pedir', caps.canSelfConfig, (v) => { caps.canSelfConfig = v; }),
+        fmToggle('Melhorar as próprias instruções', 'Também cria skills a partir do que aprende', caps.canEditSoul, (v) => { caps.canEditSoul = v; }),
+        fmBlock('tagline', 'Frase de apresentação', UI.field({ value: m.tagline, placeholder: 'Aparece no começo da conversa com ele', onInput: (v) => { m.tagline = v; } }))),
+    ].filter(Boolean));
   }
 
   /* ───────────────────────────── Inspector: Cérebro & Memória do Agente (100% Design Kit) ───────────────────────────── */
@@ -6696,7 +7176,7 @@ void main() {
       h('div.ai-modal-hd', null,
         makeAgentAvatarEl(ag, 'sm'),
         h('div', null,
-          h('h3', null, `${ag.name} · Cérebro & Memória`),
+          h('h3', null, ag.name),
           h('p', null, ag.role || (ag.isRightHand ? 'Braço Direito' : 'Agente Especializado')),
         ),
         UI.iconButton(ICONS.x, { label: 'Fechar', size: 'sm', onClick: () => closeModal() }),
@@ -6722,11 +7202,12 @@ void main() {
     if (!ag) { closeModal(); return; }
 
     const tabs = UI.seg([
-      ['memory', `Memória (${(data?.memories?.length || ag.memoryCount || 0)})`],
-      ['soul', `SOUL & Skills (${ag.skills?.length || 0})`],
-      ['inbox', `Briefings (${data?.inbox?.length || 0})`],
+      ['memory', 'Memória'],
+      ['soul', 'Instruções'],
+      ['inbox', data?.inbox?.length ? `Recados (${data.inbox.length})` : 'Recados'],
       ['radar', 'Radar'],
-      ['powers', 'Poderes'],
+      ['guard', 'Autonomia'],
+      ['powers', 'Acesso'],
     ], b.tab, (v) => { b.tab = v; renderAgentBrainBody(); });
     tabs.classList.add('ai-brain-tabs');
 
@@ -6737,13 +7218,19 @@ void main() {
 
     if (b.tab === 'radar') {
       // O evento do cérebro chega a toda hora; a aba se atualiza sozinha e não pode perder o que foi digitado.
-      if (!bodyEl.querySelector('.rd')) bodyEl.replaceChildren(tabs, Radar.render(ag.id));
+      if (!bodyEl.querySelector('.rd:not(.gd)')) { Guard.close(); bodyEl.replaceChildren(tabs, Radar.render(ag.id)); }
       return;
     }
+    if (b.tab === 'guard') {
+      if (!bodyEl.querySelector('.gd')) { Radar.close(); bodyEl.replaceChildren(tabs, Guard.render(ag.id)); }
+      return;
+    }
+    Guard.close();
     Radar.close();
     const content = [];
 
     if (b.tab === 'memory') {
+      content.push(Brain.head(ag.id));
       const scopeSeg = UI.seg([
         ['personal', `Pessoal (${data.memories.length})`],
         ['team', `Equipe (${data.teamMemories.length})`],
@@ -6751,7 +7238,7 @@ void main() {
 
       const searchF = UI.field({
         value: b.memQuery,
-        placeholder: 'Filtrar memórias…',
+        placeholder: 'Buscar em tudo que ele sabe…',
         icon: ICONS.search,
         onInput: (v) => {
           b.memQuery = v;
@@ -6773,7 +7260,7 @@ void main() {
             size: 'sm',
             variant: b.addingMem ? 'ghost' : 'primary',
             icon: b.addingMem ? ICONS.x : ICONS.plus,
-            onClick: () => { b.addingMem = !b.addingMem; renderAgentBrainBody(); },
+            onClick: () => { b.addingMem = !b.addingMem; b.editMem = null; b.newMemText = ''; renderAgentBrainBody(); },
           }),
         ),
       );
@@ -6808,8 +7295,11 @@ void main() {
             content: b.newMemText.trim(),
             category: b.newMemCat,
             importance: b.newMemImp,
-            pinned: b.newMemImp >= 5,
+            pinned: b.editMem ? !!b.editMem.pinned : b.newMemImp >= 5,
+            due: b.editMem?.due || '',
+            replaces: b.editMem?.id || '',
           });
+          b.editMem = null;
           b.newMemText = '';
           b.addingMem = false;
           Sound.play('star');
@@ -6823,7 +7313,7 @@ void main() {
               newCatSel,
               impSeg,
               h('div', { style: 'margin-left:auto' },
-                UI.button('Salvar memória', { size: 'sm', variant: 'primary', icon: ICONS.check, onClick: saveNewBrainMemory }),
+                UI.button(b.editMem ? 'Atualizar memória' : 'Salvar memória', { size: 'sm', variant: 'primary', icon: ICONS.check, onClick: saveNewBrainMemory }),
               ),
             ),
           ),
@@ -6835,18 +7325,18 @@ void main() {
       renderBrainMemoriesInto(memSlot);
       content.push(memSlot);
     } else if (b.tab === 'soul') {
-      const soulTa = h('textarea.ai-sched-ta.ai-ag-soul-ta', { rows: 7, placeholder: 'Instruções de personalidade, postura e especialidade (SOUL.md)…' });
+      const soulTa = h('textarea.ai-sched-ta.ai-ag-soul-ta', { rows: 7, placeholder: 'Ex.: Leia o código antes de mudar. Prefira mudanças pequenas.' });
       soulTa.value = ag.soul || '';
       content.push(
         h('div.ai-sched-box', null,
           h('div.ai-m-sec-title', null,
-            h('span', null, 'SOUL.md (Identidade & Diretrizes)'),
-            UI.button('Salvar SOUL', {
+            h('span', null, 'Como ele deve agir'),
+            UI.button('Salvar', {
               size: 'sm', variant: 'primary', icon: ICONS.check,
               onClick: () => {
                 aiSend('updateAgentSoul', { agentId: ag.id, soul: soulTa.value });
                 Sound.play('star');
-                toast('SOUL salvo em disco');
+                toast('Instruções salvas');
               },
             }),
           ),
@@ -6856,7 +7346,7 @@ void main() {
 
       const skillsBox = h('div.ai-sched-box', null,
         h('div.ai-m-sec-title', null,
-          h('span', null, `Skills Procedurais (${(ag.skills || []).length})`),
+          h('span', null, 'Skills só dele'),
           UI.button(b.addingSkill ? 'Cancelar' : 'Nova skill', {
             size: 'sm',
             variant: b.addingSkill ? 'ghost' : '',
@@ -6883,7 +7373,7 @@ void main() {
                   aiSend('addAgentSkill', { agentId: ag.id, name: b.newSkillName.trim(), trigger: b.newSkillTrig.trim(), instructions: b.newSkillInstr.trim() });
                   b.newSkillName = ''; b.newSkillTrig = ''; b.newSkillInstr = ''; b.addingSkill = false;
                   Sound.play('star');
-                  toast('Skill salva em SKILLS.md');
+                  toast('Skill salva');
                 },
               }),
             ),
@@ -6892,7 +7382,7 @@ void main() {
       }
 
       if (!(ag.skills || []).length) {
-        skillsBox.append(UI.empty('Nenhuma skill salva ainda. Você pode criar aqui ou pedir ao agente na DM para salvar um procedimento como skill.'));
+        skillsBox.append(UI.empty('Nenhuma ainda. Crie aqui ou peça a ele na conversa para salvar um passo a passo.'));
       } else {
         for (const sk of ag.skills) {
           skillsBox.append(
@@ -6917,17 +7407,17 @@ void main() {
       const notes = data.inbox || [];
       content.push(
         h('div.ai-brain-bar', null,
-          h('span.ai-m-sec-title', { style: 'margin:0' }, `Briefings recebidos de outros agentes (${notes.length})`),
+          h('span.ai-m-sec-title', { style: 'margin:0' }, 'O que os outros agentes deixaram para ele'),
           notes.length
-            ? UI.button('Limpar briefings', {
+            ? UI.button('Limpar', {
                 size: 'sm', variant: 'ghost',
-                onClick: () => { aiSend('clearAgentInbox', { agentId: ag.id }); toast('Briefings limpos'); },
+                onClick: () => { aiSend('clearAgentInbox', { agentId: ag.id }); toast('Recados apagados'); },
               })
             : null,
         ),
       );
       if (!notes.length) {
-        content.push(UI.empty('Nenhum briefing inter-agente ainda. Outros agentes da equipe podem deixar notas de contexto aqui usando `agent_consult`.'));
+        content.push(UI.empty('Nenhum recado. Quando outro agente quiser passar um contexto, ele aparece aqui.'));
       } else {
         for (const n of notes) {
           content.push(
@@ -6946,52 +7436,35 @@ void main() {
       }
     } else if (b.tab === 'powers') {
       const caps = ag.capabilities || {};
-      const capItem = (lbl, on) => h('div.ai-brain-cap-pill' + (on ? '.on' : ''), null,
-        svg(on ? ICONS.check : ICONS.x), h('span', null, lbl));
-      const linkedProjs = (ag.projectIds || []).map(findProject).filter(Boolean);
+      const projs = (ag.projectIds || []).map(findProject).filter(Boolean);
+      const live = findAgent(b.agentId), home = live && findProject(agentHome(live));
+      const ws = live?.workDir || ag.workspaceDir || live?.workspaceDir;
+      const val = (t) => h('span.ai-fm-val', null, t);
+      const mdl = findModelInfo(findAccount(ag.accountId), ag.model);
+      const can = [
+        ag.memoryEnabled !== false && 'Lembrar entre conversas',
+        (ag.isRightHand || caps.canManageTeam) && 'Criar e editar agentes',
+        (ag.isRightHand || caps.canWriteTeamMemory) && 'Escrever na memória da equipe',
+        caps.canConsultTeam && 'Consultar outros agentes',
+        caps.canSelfConfig && 'Mudar as próprias configurações',
+        caps.canEditSoul && 'Melhorar as próprias instruções',
+      ].filter(Boolean);
       content.push(
-        h('div.ai-sched-box', null,
-          h('div.ai-m-sec-title', null, h('span', null, 'Cérebro & Capacidades Ativas')),
-          h('div.ai-brain-caps-grid', null,
-            capItem('Braço Direito', !!ag.isRightHand),
-            capItem('Memória Avançada', ag.memoryEnabled !== false),
-            capItem('Auto-configuração', !!caps.canSelfConfig),
-            capItem('Auto-evolução SOUL/Skills', !!caps.canEditSoul),
-            capItem('Criar & Gerenciar Equipe', !!(ag.isRightHand || caps.canManageTeam)),
-            capItem('Briefings Inter-agentes', !!caps.canConsultTeam),
-            capItem('Memória da Equipe', !!(ag.isRightHand || caps.canWriteTeamMemory)),
-          ),
-          h('div.ai-brain-meta-list', null,
-            h('div', null, h('span', null, 'Modelo atual'), h('code', null, `${ag.model || 'padrão'} (${ag.effort || 'medium'})`)),
-            h('div', null, h('span', null, 'Permissão'), h('code', null, ag.permMode === 'readonly' ? 'Leitura' : 'Agente completo')),
-            (ag.workspaceDir || findAgent(b.agentId)?.workspaceDir)
-              ? (() => {
-                  const ws = ag.workspaceDir || findAgent(b.agentId)?.workspaceDir;
-                  return h('div', null,
-                    h('span', null, 'Pasta de trabalho'),
-                    h('button.ai-sched-link', {
-                      title: ws,
-                      onclick: () => send({ t: 'openExternal', url: ws }),
-                    }, svg(ICONS.folder), h('span', null, 'Abrir workspace')),
-                  );
-                })()
-              : null,
-            h('div', null, h('span', null, 'Projetos (contexto)'), h('code', null, linkedProjs.length ? linkedProjs.map((p) => p.name).join(', ') : 'Nenhum vinculado')),
-          ),
-        ),
+        h('div.ai-fm-rows', null,
+          fmRow('Modelo', '', val([mdl?.name || ag.model || 'Padrão', resolveEffortForModel(mdl, ag.effort || 'medium').current?.label].filter(Boolean).join(' · '))),
+          fmRow('Permissão', '', val((PERM_MODES.find((p) => p.id === ag.permMode) || PERM_MODES[0]).label)),
+          fmRow('Trabalha em', '', val(home ? home.name : 'Universal, na própria pasta')),
+          fmRow('Projetos que conhece', '', val(projs.map((p) => p.name).join(', ') || 'Nenhum')),
+          ws ? fmRow('Pasta de trabalho', '', UI.button('Abrir', { size: 'sm', icon: ICONS.folder, onClick: () => send({ t: 'openExternal', url: ws }) })) : null),
+        fmBlock('can', 'O que ele pode fazer', can.length
+          ? h('ul.ai-fm-can', null, ...can.map((t) => h('li', null, svg(ICONS.check), t)))
+          : h('small.ai-fm-hint', null, 'Só conversar e usar as ferramentas do modelo.')),
         h('div.ai-sched-modal-foot', null,
-          UI.button('Limpar histórico da DM (mantém memória)', {
-            variant: 'ghost', icon: ICONS.rotateCw,
-            onClick: () => {
-              aiSend('clearAgentDm', { agentId: ag.id });
-              toast('Histórico da DM limpo — memória preservada!');
-            },
+          UI.button('Limpar conversa', {
+            variant: 'ghost', title: 'Apaga as mensagens e mantém a memória',
+            onClick: () => { aiSend('clearAgentDm', { agentId: ag.id }); toast('Conversa limpa, a memória ficou'); },
           }),
-          UI.button('Editar perfil completo', {
-            variant: 'primary', icon: ICONS.sliders,
-            onClick: () => openAgentModal({ agent: ag }),
-          }),
-        ),
+          UI.button('Editar agente', { variant: 'primary', onClick: () => openAgentModal({ agent: ag }) })),
       );
     }
 
@@ -7003,6 +7476,7 @@ void main() {
     const b = AI.agentBrain;
     if (!b || !b.data) return;
     const raw = b.scope === 'team' ? (b.data.teamMemories || []) : (b.data.memories || []);
+    if (Brain.search(b.agentId, b.memQuery || '', container)) return;
     const q = (b.memQuery || '').trim().toLowerCase();
     const list = raw.filter((m) => {
       if (b.memCat && m.category !== b.memCat) return false;
@@ -7029,10 +7503,15 @@ void main() {
               h('span.ai-brain-mem-imp', null, `P${m.importance || 3}`),
               m.authorName ? h('span.ai-brain-mem-ts', null, `por ${m.authorName}`) : null,
               h('span.ai-brain-mem-ts', null, fmtRelTime(m.updatedAt || m.createdAt)),
+              ...Brain.marks(m),
             ),
             h('p', null, m.content),
           ),
           h('div.ai-brain-mem-acts', null,
+            UI.iconButton(ICONS.pencil, {
+              label: 'Editar memória', size: 'sm',
+              onClick: () => { Object.assign(b, { addingMem: true, editMem: m, newMemText: m.content, newMemCat: m.category, newMemImp: m.importance >= 5 ? 5 : m.importance === 4 ? 4 : 2 }); renderAgentBrainBody(); },
+            }),
             UI.iconButton(m.pinned ? ICONS.starSolid : ICONS.star, {
               label: m.pinned ? 'Desfixar memória' : 'Fixar no topo da mente',
               size: 'sm', active: !!m.pinned,
@@ -7270,8 +7749,6 @@ void main() {
 
     const tasks = AI.schedules || [];
     const activeTasks = tasks.filter((t) => t.enabled);
-    const runningCount = AI.runningScheduleIds.size;
-    const totalRuns = tasks.reduce((sum, t) => sum + (t.runCount || 0), 0);
     const nextUp = activeTasks
       .filter((t) => t.nextRunAt)
       .sort((a, b) => a.nextRunAt - b.nextRunAt)[0] || null;
@@ -7280,7 +7757,7 @@ void main() {
       h('div.ai-conn-head-txt', null,
         h('div.ai-conn-eyebrow', null, 'Automações'),
         h('h1', null, 'Agendados'),
-        h('p', null, 'Coloque Claude Code, OpenAI Codex e Antigravity para trabalhar no piloto automático — briefings, monitoramentos, revisões e rotinas rodando em segundo plano enquanto o Solas estiver aberto.'),
+        h('p', null, `Tarefas que rodam sozinhas enquanto o Solas estiver aberto.${nextUp ? ` A próxima é ${nextUp.name}, ${fmtFutureTime(nextUp.nextRunAt).replace(/ /g, '\u00a0')}.` : ''}`),
       ),
       h('div.ai-conn-head-acts', null,
         h('button.ai-conn-btn.primary', { onclick: () => openScheduleModal() },
@@ -7305,36 +7782,11 @@ void main() {
     }
 
     if (tasks.length) {
-      // Faixa de resumo ao vivo
-      const stats = h('div.ai-sched-stats', null,
-        h('div.ai-sched-stat', null,
-          h('span.k', null, 'Ativos'),
-          h('div.v', null,
-            h('span.ai-sched-dot.ok'),
-            h('b', null, String(activeTasks.length)),
-            h('small', null, `de ${tasks.length}`),
-          ),
-        ),
-        h('div.ai-sched-stat', null,
-          h('span.k', null, runningCount > 0 ? 'Em execução' : 'Próxima execução'),
-          runningCount > 0
-            ? h('div.v.running', null, h('span.ai-spinner'), h('b', null, `${runningCount} rodando agora`))
-            : nextUp
-              ? h('div.v', null, h('b', null, fmtFutureTime(nextUp.nextRunAt)), h('small', { title: nextUp.name }, nextUp.name))
-              : h('div.v', null, h('b', null, '—'), h('small', null, 'Nenhuma pendente')),
-        ),
-        h('div.ai-sched-stat', null,
-          h('span.k', null, 'Execuções totais'),
-          h('div.v', null, h('b', null, String(totalRuns)), h('small', null, totalRuns === 1 ? 'execução' : 'execuções')),
-        ),
-      );
-      nodes.push(stats);
-
       // Barra de busca e filtros
       const qInput = h('input', {
         type: 'text',
         value: AI.schedQuery,
-        placeholder: `Buscar agendamentos (${tasks.length})…`,
+        placeholder: 'Buscar agendamentos',
         spellcheck: 'false',
         oninput: (e) => {
           AI.schedQuery = e.target.value;
@@ -7357,10 +7809,10 @@ void main() {
         { id: 'active', label: 'Ativos', count: activeTasks.length },
         { id: 'paused', label: 'Pausados', count: tasks.filter((t) => !t.enabled).length },
         { id: 'error', label: 'Com erro', count: tasks.filter((t) => t.lastStatus === 'error').length },
-      ];
+      ].filter((f) => f.count || f.id === 'all' || f.id === AI.schedFilter);
       const filterPills = h('div.ai-conn-cats', null,
         ...filters.map((f) =>
-          h(`button.ai-conn-cat${AI.schedFilter === f.id ? '.active' : ''}`, {
+          h(`button.ai-cat-pill${AI.schedFilter === f.id ? '.cur' : ''}`, {
             onclick: () => {
               AI.schedFilter = f.id;
               renderSchedulesPage();
@@ -7384,7 +7836,7 @@ void main() {
       nodes.push(
         h('div.ai-conn-sec', null,
           h('div.ai-conn-sec-hd', null,
-            h('span.ai-conn-sec-lbl', null, 'Modelos rápidos'),
+            h('span.ai-conn-sec-lbl', null, 'Modelos prontos'),
           ),
           h('div.ai-sched-tpl-strip', null,
             ...SCHED_TEMPLATES.filter((t) => !t.blank).map((tpl) =>
@@ -7458,7 +7910,7 @@ void main() {
       return;
     }
 
-    const list = h('div.ai-sched-list');
+    const list = h('div.ai-ls');
     filtered.forEach((t) => list.append(buildScheduleCard(t)));
     container.append(list);
   }
@@ -7466,222 +7918,75 @@ void main() {
   function buildScheduleCard(t) {
     const isRunning = AI.runningScheduleIds.has(t.id) || t.lastStatus === 'running';
     const acc = findAccount(t.accountId) || connectedAccounts()[0] || null;
-    const mdl = findModelInfo(acc, t.model);
-    const proj = findProject(t.projectId);
-    const runsExpanded = AI.schedExpandedRuns.has(t.id);
-    const runs = Array.isArray(t.runs) ? t.runs : [];
-    const confirmDel = AI.schedConfirmDel === t.id;
-
-    let statusEl;
-    if (isRunning) {
-      statusEl = h('span.ai-spinner', { title: 'Executando agora' });
-    } else if (!t.enabled) {
-      statusEl = h('span.ai-sched-dot.paused', { title: 'Pausado' });
-    } else if (t.lastStatus === 'error') {
-      statusEl = h('span.ai-sched-dot.err', { title: t.lastError || 'Última execução falhou' });
-    } else {
-      statusEl = h('span.ai-sched-dot.ok', { title: 'Ativo' });
-    }
-
-    const schedPill = h('span.ai-sched-freq', null,
-      svg(t.schedule?.kind === 'once' ? ICONS.clock : ICONS.repeat),
-      h('span', null, fmtScheduleSummary(t.schedule)),
-    );
-
-    const metaChips = [];
     const owner = findAgent(t.agentId);
-    if (owner || t.agentId) {
-      metaChips.push(h('span.ai-sched-chip.accent', { title: owner ? `Executado por ${owner.name}` : 'O agente dono foi removido' },
-        owner ? makeAgentAvatarEl(owner, 'xs') : svg(ICONS.bot), h('span', null, owner?.name || 'Agente removido')));
-    }
-    if (acc && (!t.agentId || t.accountId)) {
-      metaChips.push(
-        h('span.ai-sched-chip', { title: `${acc.label} (${providerTitle(acc.provider)})` },
-          h(`span.ai-pdot.${acc.provider}`, null, svg(providerIcon(acc.provider))),
-          h('span', null, mdl?.name || t.model || providerTitle(acc.provider)),
-        ),
-      );
-    }
-    if (proj) {
-      metaChips.push(
-        h('span.ai-sched-chip', { title: `Projeto: ${proj.name}` },
-          makeProjIconEl(proj),
-          h('span', null, proj.name),
-        ),
-      );
-    } else if (t.cwd) {
-      metaChips.push(
-        h('span.ai-sched-chip', { title: t.cwd },
-          svg(ICONS.folder),
-          h('span', null, folderBasename(t.cwd)),
-        ),
-      );
-    }
-    metaChips.push(
-      h('span.ai-sched-chip', { title: t.permMode === 'readonly' ? 'Modo leitura: seguro, não altera arquivos' : 'Modo agente: pode executar ferramentas e comandos' },
-        svg(t.permMode === 'readonly' ? ICONS.eye : ICONS.terminal),
-        h('span', null, t.permMode === 'readonly' ? 'Leitura' : 'Agente'),
-      ),
-    );
-    if (t.sessionMode === 'reuse') {
-      metaChips.push(
-        h('span.ai-sched-chip.accent', { title: 'Reutiliza a mesma conversa mantendo memória entre execuções' },
-          svg(ICONS.brain),
-          h('span', null, 'Memória contínua'),
-        ),
-      );
-    }
+    const open = AI.schedExpandedRuns.has(t.id);
+    const runs = Array.isArray(t.runs) ? t.runs : [];
+    const failed = !isRunning && t.lastStatus === 'error';
+    const act = (icon, label, onClick, cls = '') =>
+      h(`button.ai-ls-ib${cls}`, { type: 'button', title: label, 'aria-label': label, onclick: onClick }, svg(icon));
 
-    // Linha de timing (próxima & última)
-    const timingItems = [];
-    if (isRunning) {
-      timingItems.push(
-        h('span.ai-sched-time.live', null,
-          h('span', null, 'Executando agora…'),
-          t.lastConvId
-            ? h('button.ai-sched-link', { onclick: () => openScheduledConversation(t.lastConvId) }, h('span', null, 'Ver ao vivo'), svg(ICONS.arrowUpRight))
-            : null,
-        ),
-      );
-    } else if (t.enabled && t.nextRunAt) {
-      timingItems.push(
-        h('span.ai-sched-time', { title: fmtDateTimeShort(t.nextRunAt) },
-          svg(ICONS.clock),
-          h('span', null, `Próxima ${fmtFutureTime(t.nextRunAt)}`),
-        ),
-      );
-    } else if (!t.enabled) {
-      timingItems.push(h('span.ai-sched-time.muted', null, h('span', null, 'Pausado')));
-    }
+    // Quem faz já diz o modelo; a pasta só aparece quando é um projeto.
+    const who = owner ? owner.name
+      : t.agentId ? 'Agente removido'
+        : findModelInfo(acc, t.model)?.name || t.model || '';
+    const sub = [t.schedule?.kind === 'cron' ? fmtScheduleSummary(t.schedule) : fmtScheduleSummary(t.schedule).replace(' · ', ' às '), who, findProject(t.projectId)?.name,
+      t.permMode === 'readonly' ? 'só leitura' : ''].filter(Boolean).join(' · ');
 
-    if (t.lastRunAt) {
-      const stCls = t.lastStatus === 'error' ? 'err' : t.lastStatus === 'ok' ? 'ok' : 'muted';
-      const stLbl = t.lastStatus === 'error' ? 'falhou' : t.lastStatus === 'stopped' ? 'parado' : 'concluída';
-      timingItems.push(
-        h(`span.ai-sched-time.${stCls}`, { title: t.lastError || fmtDateTimeShort(t.lastRunAt) },
-          h('span', null, `Última ${fmtRelTime(t.lastRunAt)} · ${stLbl}`),
-          t.lastConvId
-            ? h('button.ai-sched-link', { onclick: () => openScheduledConversation(t.lastConvId) }, h('span', null, 'Abrir resultado'), svg(ICONS.arrowUpRight))
-            : null,
-        ),
-      );
-    }
+    const side = isRunning ? h('span.ai-ls-side.live', null, 'Rodando')
+      : !t.enabled ? h('span.ai-ls-side', null, 'Pausado')
+        : h('span.ai-ls-side', { title: t.nextRunAt ? fmtDateTimeShort(t.nextRunAt) : '' }, t.nextRunAt ? fmtFutureTime(t.nextRunAt) : 'Sem próxima');
 
-    // Ações da direita
-    const runBtn = isRunning
-      ? h('button.ai-sched-act.stop', {
-          title: 'Parar execução atual',
-          onclick: () => { aiSend('stopScheduleRun', { id: t.id }); Sound.play('click'); },
-        }, svg(ICONS.stopSquare), h('span', null, 'Parar'))
-      : h('button.ai-sched-act', {
-          title: 'Executar agora para testar (não altera o horário recorrente)',
-          onclick: () => { aiSend('runScheduleNow', { id: t.id }); },
-        }, svg(ICONS.play), h('span', null, 'Executar'));
+    const acts = AI.schedConfirmDel === t.id
+      ? h('div.ai-ls-acts.on', null,
+          UI.button('Excluir', { size: 'sm', variant: 'danger', onClick: () => {
+            AI.schedConfirmDel = '';
+            aiSend('deleteSchedule', { id: t.id });
+            Sound.play('close');
+            toast('Agendamento excluído');
+          } }),
+          UI.button('Cancelar', { size: 'sm', variant: 'ghost', onClick: () => { AI.schedConfirmDel = ''; renderSchedulesPage(); } }))
+      : h('div.ai-ls-acts', null,
+          isRunning
+            ? act(ICONS.stopSquare, 'Parar', () => { aiSend('stopScheduleRun', { id: t.id }); Sound.play('click'); })
+            : act(ICONS.play, 'Rodar agora', () => aiSend('runScheduleNow', { id: t.id })),
+          act(ICONS.pencil, 'Editar', () => openScheduleModal({ task: t })),
+          act(ICONS.trash, 'Excluir', () => { AI.schedConfirmDel = t.id; renderSchedulesPage(); }, '.danger'));
 
-    const histBtn = h(`button.ai-sched-act${runsExpanded ? '.on' : ''}`, {
-      title: 'Ver histórico de execuções',
-      onclick: () => {
-        if (AI.schedExpandedRuns.has(t.id)) AI.schedExpandedRuns.delete(t.id);
-        else AI.schedExpandedRuns.add(t.id);
-        renderSchedulesPage();
-      },
-    }, svg(ICONS.history), h('span', null, runs.length ? `${runs.length}` : '0'));
+    const ico = isRunning ? h('span.ai-ls-ico', null, h('span.ai-spinner'))
+      : owner ? makeAgentAvatarEl(owner, 'sm')
+        : h('span.ai-ls-ico', null, svg(acc ? providerIcon(acc.provider) : ICONS.calendarClock));
 
-    const editBtn = h('button.ai-sched-ib', {
-      title: 'Editar agendamento',
-      onclick: () => openScheduleModal({ task: t }),
-    }, svg(ICONS.pencil));
+    const item = h(`div.ai-ls-item${t.enabled ? '' : '.off'}${open ? '.open' : ''}`, null,
+      h('div.ai-ls-row', null,
+        h('button.ai-ls-main', {
+          type: 'button', 'aria-expanded': String(open),
+          onclick: () => {
+            if (open) AI.schedExpandedRuns.delete(t.id); else AI.schedExpandedRuns.add(t.id);
+            renderSchedulesPage();
+          },
+        }, ico, h('span.ai-ls-txt', null,
+          h('b', null, t.name),
+          h('small', null, failed ? h('em.err', null, `Falhou ${fmtRelTime(t.lastRunAt).replace(/^(\d+[a-z])/, 'há $1')}`) : null, failed ? ' · ' : null, sub))),
+        h('div.ai-ls-end', null, side, acts),
+        UI.toggle(!!t.enabled, (val) => aiSend('toggleSchedule', { id: t.id, enabled: val }), { label: 'Ligado' })));
+    if (!open) return item;
 
-    const delEl = confirmDel
-      ? h('div.ai-sched-del-confirm', null,
-          h('button.ai-sched-act.danger', {
-            onclick: () => {
-              AI.schedConfirmDel = '';
-              aiSend('deleteSchedule', { id: t.id });
-              Sound.play('close');
-              toast('Agendamento excluído');
-            },
-          }, h('span', null, 'Excluir')),
-          h('button.ai-sched-ib', {
-            title: 'Cancelar',
-            onclick: () => { AI.schedConfirmDel = ''; renderSchedulesPage(); },
-          }, svg(ICONS.x)),
-        )
-      : h('button.ai-sched-ib.danger', {
-          title: 'Excluir agendamento',
-          onclick: () => { AI.schedConfirmDel = t.id; renderSchedulesPage(); },
-        }, svg(ICONS.trash));
-
-    const toggleEl = UI.toggle(!!t.enabled, (val) => {
-      aiSend('toggleSchedule', { id: t.id, enabled: val });
-      Sound.play('toggle');
-    });
-
-    const card = h(`div.ai-sched-card${!t.enabled ? '.paused' : ''}${isRunning ? '.running' : ''}${t.lastStatus === 'error' ? '.has-err' : ''}`, null,
-      h('div.ai-sched-card-top', null,
-        h('div.ai-sched-title-wrap', null,
-          statusEl,
-          h('div.ai-sched-name', null, t.name),
-          schedPill,
-        ),
-        h('div.ai-sched-acts', null, runBtn, histBtn, editBtn, delEl, toggleEl),
-      ),
-      h('div.ai-sched-prompt', null, t.prompt),
-      t.lastStatus === 'error' && t.lastError
-        ? h('div.ai-sched-err-note', null, svg(ICONS.triangleAlert), h('span', null, t.lastError))
-        : null,
-      h('div.ai-sched-foot', null,
-        h('div.ai-sched-chips', null, ...metaChips),
-        h('div.ai-sched-times', null, ...timingItems),
-      ),
-    );
-
-    // Histórico expansível inline
-    if (runsExpanded) {
-      const histWrap = h('div.ai-sched-hist', null,
-        h('div.ai-sched-hist-hd', null,
-          h('span', null, `Histórico recente (${runs.length})`),
-          runs.length
-            ? h('button.ai-sched-link', {
-                onclick: () => { aiSend('clearScheduleRuns', { id: t.id }); toast('Histórico limpo'); },
-              }, h('span', null, 'Limpar histórico'))
-            : null,
-        ),
-      );
-      if (!runs.length) {
-        histWrap.append(h('div.ai-sched-hist-empty', null, 'Nenhuma execução registrada ainda. Clique em "Executar" para testar agora.'));
-      } else {
-        const listEl = h('div.ai-sched-hist-list');
-        runs.forEach((r) => {
-          const ico = r.status === 'ok' ? ICONS.check : r.status === 'error' ? ICONS.triangleAlert : ICONS.square;
-          const cls = r.status === 'ok' ? 'ok' : r.status === 'error' ? 'err' : 'muted';
-          listEl.append(
-            h('div.ai-sched-run-row', null,
-              h(`span.ai-sched-run-ico.${cls}`, null, svg(ico)),
-              h('div.ai-sched-run-body', null,
-                h('div.ai-sched-run-top', null,
-                  h('span.ai-sched-run-when', null, fmtDateTimeShort(r.startedAt)),
-                  h('span.ai-sched-run-tag', null, r.trigger === 'manual' ? 'Manual' : 'Agendado'),
-                  h('span.ai-sched-run-dur', null, fmtDurationMs(r.durationMs)),
-                  r.model ? h('span.ai-sched-run-mdl', null, r.model) : null,
-                ),
-                h('div.ai-sched-run-sum', null, r.error || r.summary || (r.status === 'stopped' ? 'Interrompida pelo usuário' : 'Concluída sem texto')),
-              ),
-              r.convId
-                ? h('button.ai-sched-link', {
-                    title: 'Abrir conversa desta execução',
-                    onclick: () => openScheduledConversation(r.convId),
-                  }, h('span', null, 'Abrir'), svg(ICONS.arrowUpRight))
-                : null,
-            ),
-          );
-        });
-        histWrap.append(listEl);
-      }
-      card.append(histWrap);
-    }
-
-    return card;
+    item.append(h('div.ai-ls-more', null,
+      h('p.ai-ls-prompt', null, t.prompt),
+      failed && t.lastError ? h('div.ai-ls-err', null, svg(ICONS.triangleAlert), h('span', null, t.lastError)) : null,
+      h('div.ai-ls-cap', null, h('span', null, runs.length ? 'Últimas execuções' : 'Ainda não rodou'),
+        runs.length ? h('button.ai-fm-link', { type: 'button', onclick: () => { aiSend('clearScheduleRuns', { id: t.id }); toast('Histórico limpo'); } }, 'Limpar') : null),
+      runs.length ? h('div.ai-ls-runs', null, ...runs.map((r) => {
+        const cls = r.status === 'ok' ? 'ok' : r.status === 'error' ? 'err' : 'muted';
+        return h('button.ai-ls-run', {
+          type: 'button', disabled: !r.convId,
+          title: [r.convId ? 'Abrir conversa' : '', r.model, r.trigger === 'manual' ? 'rodada na mão' : ''].filter(Boolean).join(' · '),
+          onclick: () => openScheduledConversation(r.convId),
+        }, h(`i.${cls}`), h('time', null, fmtDateTimeShort(r.startedAt)),
+          h('span', null, r.error || r.summary || (r.status === 'stopped' ? 'Interrompida' : 'Concluída sem texto')),
+          h('small', null, fmtDurationMs(r.durationMs)));
+      })) : null));
+    return item;
   }
 
   /* ───────────────────────────── Modal Criar / Editar Agendamento ───────────────────────────── */
@@ -7691,93 +7996,72 @@ void main() {
     closeModal();
 
     const existing = opts?.task || null;
-    const tpl = opts?.template || null;
-    const conn = connectedAccounts();
-    const defAcc = findAccount(existing?.accountId || AI.selectedAccountId) || conn[0] || null;
-    const defModel = existing?.model || AI.selectedModel || defAcc?.models?.[0]?.id || '';
-    const defEff = existing?.effort || AI.draftEffort || 'medium';
-
-    const baseSched = existing?.schedule || tpl?.schedule || {
-      kind: 'daily',
-      intervalValue: 30,
-      intervalUnit: 'minutes',
-      timeHhmm: '09:00',
-      daysOfWeek: [1, 2, 3, 4, 5],
-      dayOfMonth: 1,
-      onceAt: Math.floor(Date.now() / 1000) + 3600,
-      cronExpr: '0 9 * * 1-5',
-    };
+    const src = existing || opts?.template || {};
+    const defAcc = findAccount(existing?.accountId || AI.selectedAccountId) || connectedAccounts()[0] || null;
+    const s = src.schedule || {};
+    const inOneHour = Math.floor(Date.now() / 1000) + 3600;
 
     AI.schedModal = {
       id: existing?.id || '',
       isEdit: !!existing,
-      name: existing?.name || tpl?.name || '',
-      prompt: existing?.prompt || tpl?.prompt || '',
+      _adv: false,
+      name: src.name || '',
+      prompt: src.prompt || '',
       enabled: existing ? !!existing.enabled : true,
       schedule: {
-        kind: baseSched.kind || 'daily',
-        intervalValue: baseSched.intervalValue || 30,
-        intervalUnit: baseSched.intervalUnit || 'minutes',
-        timeHhmm: baseSched.timeHhmm || '09:00',
-        daysOfWeek: Array.isArray(baseSched.daysOfWeek) ? [...baseSched.daysOfWeek] : [1, 2, 3, 4, 5],
-        dayOfMonth: baseSched.dayOfMonth || 1,
-        onceAt: baseSched.onceAt || (Math.floor(Date.now() / 1000) + 3600),
-        cronExpr: baseSched.cronExpr || '0 9 * * 1-5',
+        kind: s.kind || 'daily',
+        intervalValue: s.intervalValue || 30,
+        intervalUnit: s.intervalUnit || 'minutes',
+        timeHhmm: s.timeHhmm || '09:00',
+        daysOfWeek: Array.isArray(s.daysOfWeek) ? [...s.daysOfWeek] : [1, 2, 3, 4, 5],
+        dayOfMonth: s.dayOfMonth || 1,
+        onceAt: s.onceAt || inOneHour,
+        cronExpr: s.cronExpr || '0 9 * * 1-5',
       },
-      agentId: existing?.agentId || (existing ? '' : opts?.agentId || ''),
+      agentId: existing ? existing.agentId || '' : opts?.agentId || '',
       ownBrain: !!(existing?.agentId && existing.accountId),
       accountId: defAcc?.id || '',
-      model: defModel,
-      effort: defEff,
+      model: existing?.model || AI.selectedModel || defAcc?.models?.[0]?.id || '',
+      effort: existing?.effort || AI.draftEffort || 'medium',
       projectId: existing?.projectId || AI.activeProjectId || '',
       cwd: existing?.cwd || AI.draftCwd || AI.defaultCwd || '',
-      permMode: existing?.permMode || tpl?.permMode || 'agent',
-      sessionMode: existing?.sessionMode || tpl?.sessionMode || 'new',
+      permMode: src.permMode || 'agent',
+      sessionMode: src.sessionMode || 'new',
       notifyOnDone: existing ? existing.notifyOnDone !== false : true,
     };
 
-    const bodyEl = h('div.ai-modal-body.ai-sched-modal-body');
-    const modal = h('div.ai-modal.ai-sched-modal', { onclick: (e) => e.stopPropagation() },
-      h('div.ai-modal-hd', null,
-        h('div', null,
-          h('h3', null, existing ? 'Editar agendamento' : 'Novo agendamento'),
-          h('p', null, 'Defina o prompt, a frequência e o agente que vai executar em segundo plano'),
-        ),
-        UI.iconButton(ICONS.x, { label: 'Fechar', size: 'sm', onClick: () => closeModal() }),
-      ),
-      bodyEl,
-    );
-    const bg = h('div.ai-modal-bg', { onclick: () => closeModal() }, modal);
-    bg._kind = 'schedule';
-    bg._body = bodyEl;
-    AI.modalEl = bg;
-    document.body.append(bg);
-    renderScheduleModalBody();
-    setTimeout(() => bodyEl.querySelector('.ai-sched-name-field input')?.focus(), 40);
+    openEditor('schedule', {
+      title: existing ? 'Editar agendamento' : 'Novo agendamento',
+      state: AI.schedModal,
+      render: renderScheduleModalBody,
+      save: () => submitScheduleModal(false),
+      actions: () => [
+        UI.button('Cancelar', { variant: 'ghost', onClick: () => AI.modalEl?._tryClose() }),
+        UI.button('Salvar e testar', { title: 'Salva e já roda uma vez agora', onClick: () => submitScheduleModal(true) }),
+        UI.button(existing ? 'Salvar' : 'Agendar', { variant: 'primary', title: 'Ctrl+Enter', onClick: () => submitScheduleModal(false) }),
+      ],
+    });
   }
 
   function submitScheduleModal(runNow = false) {
     const m = AI.schedModal;
     if (!m) return;
-    if (!m.name.trim()) { toast('Dê um nome para o agendamento'); return; }
-    if (!m.prompt.trim()) { toast('Escreva o prompt que o agente deve executar'); return; }
-    if (m.schedule.kind === 'weekly' && (!m.schedule.daysOfWeek || !m.schedule.daysOfWeek.length)) {
-      toast('Selecione pelo menos um dia da semana');
-      return;
-    }
-    if (m.schedule.kind === 'cron' && m.schedule.cronExpr.trim().split(/\s+/).length !== 5) {
-      toast('A expressão cron precisa ter 5 campos (ex.: 0 9 * * 1-5)');
-      return;
-    }
-    const payload = {
+    const sp = m.schedule;
+    if (!m.name.trim()) { fmInvalid('name', 'Dê um nome ao agendamento'); return; }
+    if (!m.prompt.trim()) { fmInvalid('prompt', 'Escreva o que a IA deve fazer'); return; }
+    if (sp.kind === 'weekly' && !sp.daysOfWeek.length) { fmInvalid('when', 'Escolha pelo menos um dia'); return; }
+    if (sp.kind === 'cron' && !cronOk(sp)) { fmInvalid('when', 'O cron precisa de 5 campos, ex.: 0 9 * * 1-5'); return; }
+    if (sp.kind === 'once' && !m.isEdit && !clientPreviewNextRun(sp)) { fmInvalid('when', 'Escolha um horário que ainda não passou'); return; }
+    const byAgent = m.agentId && !m.ownBrain;
+    editorSend(m.isEdit ? 'updateSchedule' : 'createSchedule', {
       id: m.id,
       name: m.name.trim(),
       prompt: m.prompt.trim(),
       enabled: m.enabled,
-      schedule: m.schedule,
+      schedule: sp,
       agentId: m.agentId,
-      accountId: m.agentId && !m.ownBrain ? '' : m.accountId,
-      model: m.agentId && !m.ownBrain ? '' : m.model,
+      accountId: byAgent ? '' : m.accountId,
+      model: byAgent ? '' : m.model,
       effort: m.effort,
       projectId: m.agentId ? '' : m.projectId,
       cwd: m.agentId || m.projectId ? '' : m.cwd,
@@ -7785,9 +8069,10 @@ void main() {
       sessionMode: m.sessionMode,
       notifyOnDone: m.notifyOnDone,
       runNow,
-    };
-    aiSend(m.isEdit ? 'updateSchedule' : 'createSchedule', payload);
+    });
   }
+
+  const cronOk = (sp) => sp.cronExpr.trim().split(/\s+/).length === 5;
 
   function makeKitTimePicker(hhmm, onChange) {
     const [curH, curM] = String(hhmm || '09:00').split(':').map((x) => parseInt(x, 10) || 0);
@@ -7831,376 +8116,116 @@ void main() {
     );
   }
 
-  function renderScheduleModalBody() {
-    if (!AI.modalEl || AI.modalEl._kind !== 'schedule' || !AI.schedModal) return;
-    if (typeof UI !== 'undefined' && UI.closeDropdown) UI.closeDropdown(true);
-    const bodyEl = AI.modalEl._body;
-    const m = AI.schedModal;
+  // "Repete [toda semana] às [09h]:[00m]": a frequência se lê como uma frase.
+  function buildWhen(m, render) {
     const sp = m.schedule;
-
-    // 1. Nome (UI.field) + Prompt
-    const nameField = UI.field({
-      value: m.name,
-      placeholder: 'Ex.: Resumo matinal de e-mails, Revisão diária de código…',
-      onInput: (v) => { m.name = v; },
-    });
-    nameField.classList.add('ai-sched-name-field');
-
-    const promptTa = h('textarea.ai-sched-ta', {
-      rows: 4,
-      placeholder: 'Descreva exatamente o que o agente deve fazer, onde olhar e qual formato de resposta entregar…',
-      oninput: (e) => { m.prompt = e.target.value; },
-    });
-    promptTa.value = m.prompt;
-
-    // 2. Builder visual de frequência (100% Design Kit)
-    const kindSeg = UI.seg([
-      ['interval', 'Intervalo'],
-      ['daily', 'Diário'],
-      ['weekly', 'Semanal'],
-      ['monthly', 'Mensal'],
-      ['once', 'Única'],
-      ['cron', 'Cron'],
-    ], sp.kind, (v) => { sp.kind = v; renderScheduleModalBody(); });
-    kindSeg.classList.add('ai-sched-kit-seg');
-
-    const previewEl = h('div.ai-sched-preview');
-    const updatePreview = () => {
-      const nextTs = clientPreviewNextRun(sp);
-      const summary = fmtScheduleSummary(sp);
-      let nextTxt = '';
-      if (sp.kind === 'cron') {
-        const ok = sp.cronExpr.trim().split(/\s+/).length === 5;
-        nextTxt = ok ? 'Calculado automaticamente no fuso local' : 'Informe 5 campos: min hora dia mês sem';
-      } else if (nextTs) {
-        nextTxt = `Próxima execução: ${fmtFutureTime(nextTs)} (${fmtDateTimeShort(nextTs)})`;
-      } else {
-        nextTxt = 'Selecione um horário futuro válido';
-      }
-      previewEl.replaceChildren(
-        svg(ICONS.clock),
-        h('b', null, summary),
-        h('span.sep', null, '·'),
-        h('span', null, nextTxt),
-      );
+    const status = h('div.ai-fm-when-st');
+    const paint = () => {
+      const next = sp.kind === 'cron' ? null : clientPreviewNextRun(sp);
+      const bad = sp.kind === 'cron' ? !cronOk(sp) : !next;
+      const txt = sp.kind === 'cron'
+        ? (bad ? 'Faltam campos: minuto, hora, dia, mês e dia da semana' : 'Segue o relógio deste PC')
+        : next
+          ? `Próxima: ${fmtFutureTime(next).startsWith('em ') ? `${fmtDateTimeShort(next)}, ` : ''}${fmtFutureTime(next)}`
+          : (sp.kind === 'weekly' ? 'Escolha pelo menos um dia' : 'Esse horário já passou');
+      status.classList.toggle('bad', bad);
+      status.replaceChildren(svg(bad ? ICONS.triangleAlert : ICONS.clock), h('span', null, txt));
     };
+    const word = (t) => h('span.ai-fm-w', null, t);
+    const time = () => makeKitTimePicker(sp.timeHhmm, (v) => { sp.timeHhmm = v; paint(); });
+    const line = [UI.select([
+      ['daily', 'Todo dia'],
+      ['weekly', 'Toda semana'],
+      ['monthly', 'Todo mês'],
+      ['interval', 'A cada'],
+      ['once', 'Uma vez só'],
+      ['cron', 'Cron', { hint: 'avançado' }],
+    ], sp.kind, (v) => { sp.kind = v; render(); }, { width: 146, label: 'Frequência' })];
+    let extra = null;
 
-    const freqBody = h('div.ai-sched-freq-body');
-    if (sp.kind === 'interval') {
-      const presets = [
-        { v: 5, u: 'minutes', l: '5 min' },
-        { v: 15, u: 'minutes', l: '15 min' },
-        { v: 30, u: 'minutes', l: '30 min' },
-        { v: 1, u: 'hours', l: '1 hora' },
-        { v: 6, u: 'hours', l: '6 horas' },
-        { v: 12, u: 'hours', l: '12 horas' },
-      ];
-      const stepper = makeKitStepper(sp.intervalValue || 30, {
-        min: 1, max: 999,
-        onChange: (val) => { sp.intervalValue = val; updatePreview(); },
-      });
-      const unitSel = UI.select([
-        ['minutes', 'Minutos'],
-        ['hours', 'Horas'],
-        ['days', 'Dias'],
-      ], sp.intervalUnit || 'minutes', (v) => { sp.intervalUnit = v; updatePreview(); }, { width: 126, label: 'Unidade' });
-      freqBody.append(
-        h('div.ai-sched-row-inline', null,
-          h('span.ai-sched-lbl', null, 'Repetir a cada'),
-          stepper, unitSel,
-        ),
-        h('div.ai-sched-presets', null,
-          ...presets.map((p) =>
-            h(`button.ai-sched-preset${sp.intervalValue === p.v && sp.intervalUnit === p.u ? '.on' : ''}`, {
-              type: 'button',
-              onclick: () => { Sound.play('click'); sp.intervalValue = p.v; sp.intervalUnit = p.u; renderScheduleModalBody(); },
-            }, p.l),
-          ),
-        ),
-      );
-    } else if (sp.kind === 'daily') {
-      const timePicker = makeKitTimePicker(sp.timeHhmm || '09:00', (v) => { sp.timeHhmm = v; updatePreview(); });
-      const times = ['08:00', '09:00', '12:00', '18:00', '21:00'];
-      freqBody.append(
-        h('div.ai-sched-row-inline', null,
-          h('span.ai-sched-lbl', null, 'Horário local'),
-          timePicker,
-        ),
-        h('div.ai-sched-presets', null,
-          ...times.map((tm) =>
-            h(`button.ai-sched-preset${sp.timeHhmm === tm ? '.on' : ''}`, {
-              type: 'button',
-              onclick: () => { Sound.play('click'); sp.timeHhmm = tm; renderScheduleModalBody(); },
-            }, tm),
-          ),
-        ),
-      );
-    } else if (sp.kind === 'weekly') {
-      const timePicker = makeKitTimePicker(sp.timeHhmm || '09:00', (v) => { sp.timeHhmm = v; updatePreview(); });
-      const dayBtns = h('div.ai-sched-days', null,
+    if (sp.kind === 'daily') line.push(word('às'), time());
+    else if (sp.kind === 'weekly') {
+      line.push(word('às'), time());
+      const set = (days) => { sp.daysOfWeek = days; render(); };
+      extra = h('div.ai-fm-picks', null,
         ...SCHED_DAYS.map((d) => {
           const on = sp.daysOfWeek.includes(d.id);
-          return h(`button.ai-sched-day${on ? '.on' : ''}`, {
-            type: 'button', title: d.full,
-            onclick: () => {
-              Sound.play('tick');
-              if (sp.daysOfWeek.includes(d.id)) sp.daysOfWeek = sp.daysOfWeek.filter((x) => x !== d.id);
-              else sp.daysOfWeek = [...sp.daysOfWeek, d.id].sort((a, b) => a - b);
-              renderScheduleModalBody();
-            },
-          }, d.short);
+          const b = fmPick(on, () => set(on ? sp.daysOfWeek.filter((x) => x !== d.id) : [...sp.daysOfWeek, d.id].sort((a, c) => a - c)), d.short);
+          b.title = d.full;
+          return b;
         }),
-      );
-      freqBody.append(
-        dayBtns,
-        h('div.ai-sched-row-inline', null,
-          h('span.ai-sched-lbl', null, 'Horário'),
-          timePicker,
-          h('div.ai-sched-presets', { style: 'margin-left:auto' },
-            h('button.ai-sched-preset', { type: 'button', onclick: () => { Sound.play('click'); sp.daysOfWeek = [1, 2, 3, 4, 5]; renderScheduleModalBody(); } }, 'Dias úteis'),
-            h('button.ai-sched-preset', { type: 'button', onclick: () => { Sound.play('click'); sp.daysOfWeek = [0, 6]; renderScheduleModalBody(); } }, 'Fim de semana'),
-            h('button.ai-sched-preset', { type: 'button', onclick: () => { Sound.play('click'); sp.daysOfWeek = [0, 1, 2, 3, 4, 5, 6]; renderScheduleModalBody(); } }, 'Todos'),
-          ),
-        ),
-      );
+        h('button.ai-fm-link', { type: 'button', onclick: () => set(sp.daysOfWeek.join() === '1,2,3,4,5' ? [0, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5]) },
+          sp.daysOfWeek.join() === '1,2,3,4,5' ? 'Todos os dias' : 'Só dias úteis'));
     } else if (sp.kind === 'monthly') {
-      const dayStep = makeKitStepper(sp.dayOfMonth || 1, {
-        min: 1, max: 31,
-        onChange: (val) => { sp.dayOfMonth = val; updatePreview(); },
-      });
-      const timePicker = makeKitTimePicker(sp.timeHhmm || '09:00', (v) => { sp.timeHhmm = v; updatePreview(); });
-      freqBody.append(
-        h('div.ai-sched-row-inline', null,
-          h('span.ai-sched-lbl', null, 'Todo dia'),
-          dayStep,
-          h('span.ai-sched-lbl', null, 'do mês às'),
-          timePicker,
-        ),
-      );
+      line.push(word('no dia'), makeKitStepper(sp.dayOfMonth, { min: 1, max: 31, onChange: (v) => { sp.dayOfMonth = v; paint(); } }), word('às'), time());
+    } else if (sp.kind === 'interval') {
+      line.push(makeKitStepper(sp.intervalValue, { min: 1, max: 999, onChange: (v) => { sp.intervalValue = v; paint(); } }),
+        UI.select([['minutes', 'minutos'], ['hours', 'horas'], ['days', 'dias']], sp.intervalUnit, (v) => { sp.intervalUnit = v; paint(); }, { width: 112, label: 'Unidade' }));
     } else if (sp.kind === 'once') {
-      const curDate = new Date((sp.onceAt || (Math.floor(Date.now() / 1000) + 3600)) * 1000);
       const pad = (n) => String(n).padStart(2, '0');
-      const dayKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-      const curDayKey = dayKey(curDate);
-      const curTimeStr = `${pad(curDate.getHours())}:${pad(curDate.getMinutes())}`;
-
-      const dayOpts = [];
-      const today = new Date();
-      for (let i = 0; i < 30; i++) {
+      const key = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      const cur = new Date(sp.onceAt * 1000), today = new Date();
+      const days = Array.from({ length: 60 }, (_, i) => {
         const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() + i);
-        const k = dayKey(d);
-        const dd = d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
         const wd = d.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '');
-        const lbl = i === 0 ? `Hoje (${dd})` : i === 1 ? `Amanhã (${dd})` : `${wd}, ${dd}`;
-        dayOpts.push([k, lbl]);
-      }
-      if (!dayOpts.some((x) => x[0] === curDayKey)) {
-        const dd = curDate.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
-        dayOpts.unshift([curDayKey, dd]);
-      }
-
-      let selDay = curDayKey;
-      let selTime = curTimeStr;
-      const commitOnce = () => {
-        const [y, mo, da] = selDay.split('-').map(Number);
-        const [hh, mm] = selTime.split(':').map(Number);
-        sp.onceAt = Math.floor(new Date(y, mo - 1, da, hh, mm, 0, 0).getTime() / 1000);
-        updatePreview();
-      };
-
-      const daySel = UI.select(dayOpts, selDay, (v) => { selDay = v; commitOnce(); }, { width: 170, label: 'Data' });
-      const timePicker = makeKitTimePicker(selTime, (v) => { selTime = v; commitOnce(); });
-
-      const setOffset = (secs) => {
-        Sound.play('click');
-        sp.onceAt = Math.floor(Date.now() / 1000) + secs;
-        renderScheduleModalBody();
-      };
-      const setTomorrow9 = () => {
-        Sound.play('click');
-        const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0);
-        sp.onceAt = Math.floor(d.getTime() / 1000);
-        renderScheduleModalBody();
-      };
-      freqBody.append(
-        h('div.ai-sched-row-inline', null,
-          h('span.ai-sched-lbl', null, 'Quando'),
-          daySel,
-          h('span.ai-sched-lbl', null, 'às'),
-          timePicker,
-        ),
-        h('div.ai-sched-presets', null,
-          h('button.ai-sched-preset', { type: 'button', onclick: () => setOffset(900) }, 'Em 15 min'),
-          h('button.ai-sched-preset', { type: 'button', onclick: () => setOffset(3600) }, 'Em 1 hora'),
-          h('button.ai-sched-preset', { type: 'button', onclick: () => setOffset(10800) }, 'Em 3 horas'),
-          h('button.ai-sched-preset', { type: 'button', onclick: setTomorrow9 }, 'Amanhã 09:00'),
-        ),
-      );
-    } else if (sp.kind === 'cron') {
-      const cronField = UI.field({
-        value: sp.cronExpr || '0 9 * * 1-5',
-        placeholder: 'min hora dia mês sem (ex.: 0 9 * * 1-5)',
-        icon: ICONS.terminal,
-        onInput: (v) => { sp.cronExpr = v; updatePreview(); },
+        return [key(d), i === 0 ? 'Hoje' : i === 1 ? 'Amanhã' : `${wd}, ${pad(d.getDate())}/${pad(d.getMonth() + 1)}`];
       });
-      cronField.classList.add('ai-sched-cron-field');
-      const cronPresets = [
-        { e: '*/15 * * * *', l: '15 min' },
-        { e: '0 * * * *', l: 'A cada hora' },
-        { e: '0 9 * * 1-5', l: 'Seg–Sex 09h' },
-        { e: '0 8,18 * * *', l: '08h e 18h' },
-        { e: '0 10 * * 1', l: 'Segunda 10h' },
-      ];
-      freqBody.append(
-        cronField,
-        h('div.ai-sched-presets', null,
-          ...cronPresets.map((cp) =>
-            h(`button.ai-sched-preset${sp.cronExpr.trim() === cp.e ? '.on' : ''}`, {
-              type: 'button', title: cp.e,
-              onclick: () => { Sound.play('click'); sp.cronExpr = cp.e; renderScheduleModalBody(); },
-            }, cp.l),
-          ),
-        ),
-      );
+      let day = key(cur), hhmm = `${pad(cur.getHours())}:${pad(cur.getMinutes())}`;
+      if (!days.some((x) => x[0] === day)) days.unshift([day, cur.toLocaleDateString('pt-BR')]);
+      const commit = () => { sp.onceAt = Math.floor(new Date(`${day}T${hhmm}:00`).getTime() / 1000); paint(); };
+      line.push(UI.select(days, day, (v) => { day = v; commit(); }, { width: 136, label: 'Data' }), word('às'), makeKitTimePicker(hhmm, (v) => { hhmm = v; commit(); }));
+    } else {
+      const f = UI.field({ value: sp.cronExpr, placeholder: '0 9 * * 1-5', onInput: (v) => { sp.cronExpr = v; paint(); } });
+      f.classList.add('ai-sched-cron-field');
+      line.push(f);
     }
-    updatePreview();
+    paint();
+    return fmBlock('when', 'Quando', h('div.ai-fm-when', null, ...line), extra, status);
+  }
 
-    // 3. Agente, Modelo, Esforço, Pasta/Projeto, Permissão, Memória (100% UI.select + UI.seg!)
-    const conn = connectedAccounts();
-    const selAcc = findAccount(m.accountId) || conn[0] || null;
-    if (selAcc && m.accountId !== selAcc.id) m.accountId = selAcc.id;
-    const accModels = selAcc?.models || [];
-    if (selAcc && accModels.length && !accModels.some((x) => x.id === m.model)) {
-      m.model = accModels[0].id;
-    }
-    const selMdl = findModelInfo(selAcc, m.model);
-    const effInfo = resolveEffortForModel(selMdl, m.effort);
-    if (effInfo.current && m.effort !== effInfo.current.id) m.effort = effInfo.current.id;
-
-    const accOpts = conn.length
-      ? conn.map((a) => [a.id, a.label, { icon: providerIcon(a.provider), hint: providerTitle(a.provider) }])
-      : [['', 'Nenhuma conta conectada']];
-    const accSelect = UI.select(accOpts, m.accountId || '', (v) => {
-      if (!v) return;
-      m.accountId = v;
-      const nextAcc = findAccount(v);
-      m.model = nextAcc?.models?.[0]?.id || '';
-      renderScheduleModalBody();
-    }, { label: 'Assinatura', placeholder: 'Selecionar assinatura…' });
-    accSelect.classList.add('ai-sched-kit-sel');
-    if (!conn.length) accSelect.disabled = true;
-
-    const mdlOpts = accModels.length
-      ? accModels.map((md) => [md.id, md.name, md.badge ? { hint: md.badge } : {}])
-      : [['', 'Modelo padrão']];
-    const mdlSelect = UI.select(mdlOpts, m.model || '', (v) => {
-      m.model = v;
-      renderScheduleModalBody();
-    }, { label: 'Modelo', placeholder: 'Selecionar modelo…' });
-    mdlSelect.classList.add('ai-sched-kit-sel');
-    if (!accModels.length) mdlSelect.disabled = true;
-
-    const effSelect = effInfo.levels.length
-      ? (() => {
-          const s = UI.select(
-            effInfo.levels.map((lv) => [lv.id, lv.label || effortLabelFor(lv.id), lv.description ? { hint: lv.description } : {}]),
-            m.effort,
-            (v) => { m.effort = v; },
-            { label: 'Esforço' },
-          );
-          s.classList.add('ai-sched-kit-sel');
-          return s;
-        })()
-      : null;
-
-    const projOpts = [
-      ['', 'Pasta personalizada', { icon: ICONS.folder }],
-      ...(AI.projects || []).map((p) => [p.id, p.name, { icon: ICONS[p.icon] || ICONS.folder, hint: 'Projeto' }]),
-    ];
-    const projSelect = UI.select(projOpts, m.projectId || '', (v) => {
-      m.projectId = v;
-      renderScheduleModalBody();
-    }, { label: 'Contexto / Pasta' });
-    projSelect.classList.add('ai-sched-kit-sel');
-
-    const folderRow = !m.projectId
-      ? h('div.ai-sched-folder-pick', null,
-          h('span.path', { title: m.cwd || AI.defaultCwd }, m.cwd ? folderBasename(m.cwd) : 'Pasta pessoal'),
-          UI.button('Escolher', {
-            size: 'sm',
-            icon: ICONS.folder,
-            onClick: () => aiSend('pickScheduleFolder', { current: m.cwd || AI.defaultCwd || '' }),
-          }),
-        )
-      : null;
-
-    const permSeg = UI.seg([
-      ['agent', 'Agente'],
-      ['readonly', 'Leitura'],
-    ], m.permMode, (v) => { m.permMode = v; }, { size: 'sm' });
-    permSeg.classList.add('ai-sched-kit-seg-2');
-
-    const memSeg = UI.seg([
-      ['new', 'Nova conversa'],
-      ['reuse', 'Memória contínua'],
-    ], m.sessionMode, (v) => { m.sessionMode = v; }, { size: 'sm' });
-    memSeg.classList.add('ai-sched-kit-seg-2');
-
-    const notifyRow = h('div.ai-sched-toggle-row', null,
-      h('div', null,
-        h('b', null, 'Notificar ao concluir'),
-        h('small', null, 'Mostra aviso discreto e toca som suave quando a tarefa terminar.'),
-      ),
-      UI.toggle(!!m.notifyOnDone, (v) => { m.notifyOnDone = v; }),
-    );
-
-    const footer = h('div.ai-sched-modal-foot', null,
-      UI.button('Cancelar', { variant: 'ghost', onClick: () => closeModal() }),
-      h('div.ai-sched-modal-foot-r', null,
-        UI.button('Salvar e testar', {
-          icon: ICONS.play,
-          title: 'Salva o agendamento e dispara uma execução de teste imediatamente',
-          onClick: () => submitScheduleModal(true),
-        }),
-        UI.button(m.isEdit ? 'Salvar alterações' : 'Criar agendamento', {
-          variant: 'primary',
-          icon: ICONS.check,
-          onClick: () => submitScheduleModal(false),
-        }),
-      ),
-    );
-
+  function renderScheduleModalBody() {
+    if (!AI.modalEl || AI.modalEl._kind !== 'schedule' || !AI.schedModal) return;
+    UI.closeDropdown(true);
+    const bodyEl = AI.modalEl._body;
+    const m = AI.schedModal;
+    const render = renderScheduleModalBody;
     const owner = findAgent(m.agentId);
-    const agentSelect = UI.select([
-      ['', 'Nenhum (tarefa comum)', { icon: ICONS.terminal }],
-      ...(AI.agents || []).map((a) => [a.id, a.name, { icon: ICONS[a.icon] || ICONS.bot, hint: a.role }]),
-      ...(m.agentId && !owner ? [[m.agentId, 'Agente removido']] : []),
-    ], m.agentId, (v) => { m.agentId = v; m.ownBrain = false; renderScheduleModalBody(); }, { label: 'Agente' });
-    agentSelect.classList.add('ai-sched-kit-sel');
-    const useBrain = m.agentId && !m.ownBrain;
+    const byAgent = m.agentId && !m.ownBrain;
+    const own = (id) => { m.agentId = id; m.ownBrain = false; render(); };
 
-    bodyEl.replaceChildren(
-      h('div.ai-sched-field', null, h('label', null, 'Quem executa'), agentSelect,
-        owner ? h('small.ai-sched-owner', null, `Roda com o SOUL, a memória e o cérebro de ${owner.name}. O resultado chega como mensagem na conversa com ele.`) : null),
-      h('div.ai-sched-field', null, h('label', null, 'Nome da tarefa'), nameField),
-      h('div.ai-sched-field', null, h('label', null, 'Instruções (Prompt)'), promptTa),
-      h('div.ai-sched-box', null,
-        h('div.ai-m-sec-title', null, h('span', null, 'Frequência e horário')),
-        kindSeg,
-        freqBody,
-        previewEl,
-      ),
-      h('div.ai-sched-grid2', null,
-        useBrain ? null : h('div.ai-sched-field', null, h('label', null, 'Assinatura'), accSelect),
-        useBrain ? null : h('div.ai-sched-field', null, h('label', null, 'Modelo'), mdlSelect),
-        effSelect && !useBrain ? h('div.ai-sched-field', null, h('label', null, 'Esforço'), effSelect) : null,
-        m.agentId ? null : h('div.ai-sched-field', null, h('label', null, 'Contexto / Pasta'), projSelect, folderRow),
-        h('div.ai-sched-field', null, h('label', null, 'Permissão'), permSeg),
-        h('div.ai-sched-field', null, h('label', null, 'Sessão'), memSeg),
-      ),
-      notifyRow,
-      footer,
-    );
+    const where = UI.select([
+      ['', m.cwd ? folderBasename(m.cwd) : 'Pasta pessoal', { icon: ICONS.folder }],
+      ...(AI.projects || []).map((p) => [p.id, p.name, { icon: ICONS[p.icon] || ICONS.folder, hint: 'Projeto' }]),
+      ['+', 'Escolher outra pasta…', { icon: ICONS.folderPlus }],
+    ], m.projectId || '', (v) => {
+      if (v === '+') { aiSend('pickScheduleFolder', { current: m.cwd || AI.defaultCwd || '' }); render(); return; }
+      m.projectId = v;
+    }, { width: 220, label: 'Pasta de trabalho' });
+
+    bodyEl.replaceChildren(...[
+      h('div.ai-fm-block', { 'data-f': 'name' },
+        fmText('ai-fm-title', { value: m.name, placeholder: 'Nome do agendamento', onInput: (v) => { m.name = v; } })),
+      fmBlock('prompt', 'O que fazer', fmArea({
+        value: m.prompt,
+        placeholder: 'Ex.: Leia meus e-mails não lidos e a agenda de hoje e me mande um resumo em tópicos.',
+        onInput: (v) => { m.prompt = v; },
+      })),
+      buildWhen(m, render),
+      (AI.agents || []).length || m.agentId ? fmBlock('who', 'Quem faz',
+        h('div.ai-fm-picks', null,
+          fmPick(!m.agentId, () => own(''), svg(ICONS.sparkles), h('span', null, 'Conversa comum')),
+          ...(AI.agents || []).map((a) => fmPick(m.agentId === a.id, () => own(a.id), makeAgentAvatarEl(a, 'xs'), h('span', null, a.name))),
+          m.agentId && !owner ? fmPick(true, () => {}, svg(ICONS.bot), h('span', null, 'Agente removido')) : null),
+        owner ? h('small.ai-fm-hint', null, `Usa o modelo e a memória de ${owner.name}. O resultado chega na conversa com ${owner.name}.`) : null) : null,
+      h('div.ai-fm-rows', null,
+        byAgent ? null : fmRow('Modelo', '', ...fmModel(m, render)),
+        m.agentId ? null : fmRow('Pasta de trabalho', '', where),
+        fmPerm(m, render)),
+      fmMore(m, () => `${m.sessionMode === 'reuse' ? 'sempre a mesma conversa' : 'conversa nova a cada vez'} · ${m.notifyOnDone ? 'avisa ao terminar' : 'sem aviso'}`,
+        fmRow('Conversa', 'Na mesma conversa a IA lembra das vezes anteriores',
+          UI.seg([['new', 'Nova a cada vez'], ['reuse', 'Sempre a mesma']], m.sessionMode, (v) => { m.sessionMode = v; }, { size: 'sm' })),
+        fmToggle('Avisar ao terminar', 'Notificação com um som curto', m.notifyOnDone, (v) => { m.notifyOnDone = v; })),
+    ].filter(Boolean));
   }
 
   /* ───────────────────────────── Servidor (VPS / Solas AI Hub) ───────────────────────────── */
@@ -8223,6 +8248,35 @@ void main() {
       svg(l.step === 'error' ? ICONS.triangleAlert : ICONS.check), h('span', null, l.msg))));
   }
 
+  /* ───────── Páginas de ajuste (Servidor e Configurações): linhas simples à vista, o resto em dobras ───────── */
+
+  // Repinta sem tirar o cursor de quem está digitando e sem fechar um menu aberto.
+  function repaintPage(inner, again, ...kids) {
+    clearTimeout(inner._later);
+    if (inner.querySelector('.select.open')) { inner._later = setTimeout(again, 400); return; }
+    const a = inner.contains(document.activeElement) ? document.activeElement : null;
+    const key = a?.dataset.k;
+    const pos = key ? [a.selectionStart, a.selectionEnd, a.scrollTop] : null;
+    inner.replaceChildren(...kids.flat().filter(Boolean));
+    const el = key ? inner.querySelector(`[data-k="${key}"]`) : null;
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    try { el.setSelectionRange(pos[0], pos[1]); } catch {}
+    el.scrollTop = pos[2];
+  }
+
+  // Dobra: título à esquerda, resumo do conteúdo à direita. Lembra se estava aberta.
+  function pgFold(id, title, digest, ...kids) {
+    const open = AI.pgOpen || (AI.pgOpen = {});
+    const sum = h('small', null, digest());
+    return h('details.ai-fm-more.ai-pg-fold', {
+      open: !!open[id],
+      ontoggle: (e) => { open[id] = e.target.open; sum.textContent = digest(); },
+    }, h('summary', null, svg(ICONS.chevronRight), h('span', null, title), sum),
+      h('div.ai-pg-fold-in', null, ...kids.flat().filter(Boolean)));
+  }
+  const pgSec = (title, ...kids) => h('section.ai-pg-sec', null, h('h2', null, title), ...kids);
+
   function renderServerPage() {
     const inner = refs.srvPage?.firstChild;
     if (!inner) return;
@@ -8230,152 +8284,165 @@ void main() {
     if (!st) { inner.replaceChildren(h('div.ai-set-loading', null, h('span.ai-spinner'))); return; }
     const c = st.cfg || {};
     const busy = !!st.busy;
-    const draft = AI.srvDraft || (AI.srvDraft = {
+    const connected = !!c.connected;
+    const info = c.info || {};
+    const hs = c.hubStatus || {};
+    const alive = connected && !!hs.alive;
+    const saved = {
       name: c.name || '', host: c.host || '', port: String(c.port || 22), user: c.user || 'root',
       keyMode: c.keyMode || 'solas', keyPath: c.keyPath || '',
-    });
-    const persist = (extra = {}) => aiSend('serverSave', {
-      ...draft, port: parseInt(draft.port, 10) || 22,
-      syncAccounts: c.syncAccounts !== false, syncConnections: c.syncConnections !== false, ...extra,
-    });
-    const fld = (key, placeholder, opts = {}) => {
-      return UI.field({ placeholder, value: draft[key], onInput: (v) => { draft[key] = v; }, ...opts });
     };
+    const draft = AI.srvDraft || (AI.srvDraft = { ...saved });
+    const persist = (from) => aiSend('serverSave', {
+      ...from, port: parseInt(from.port, 10) || 22,
+      syncAccounts: c.syncAccounts !== false, syncConnections: c.syncConnections !== false,
+    });
     const copy = (txt) => { navigator.clipboard?.writeText(txt); toast('Copiado'); Sound.play('tick'); };
+    const fmtWhen = (ts) => ts ? new Date(ts * 1000).toLocaleString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
 
-    const info = c.info || {};
-    const connected = !!c.connected;
-    const statusBadge = busy
-      ? h('span.ai-srv-badge.busy', null, h('span.ai-voice-spin'), 'Trabalhando…')
+    // ── Topo: o estado em uma frase
+    const nRun = (hs.running || []).length;
+    const state = busy ? ['busy', 'Trabalhando…']
+      : alive ? ['ok', 'No ar']
+        : connected ? (c.hubStatus ? ['bad', 'Hub parado'] : ['', 'Verificando…'])
+          : c.host ? ['bad', 'Não conectado'] : null;
+    const line = alive
+      ? [nRun ? `${nRun} ${nRun === 1 ? 'tarefa rodando' : 'tarefas rodando'}` : 'Nada rodando agora',
+          hs.queued ? `${hs.queued} na fila` : '', hs.nextRunAt ? `próximo agendado ${fmtWhen(hs.nextRunAt)}` : ''].filter(Boolean).join(' · ')
       : connected
-        ? h('span.ai-srv-badge.on', null, h('i'), 'Conectado')
-        : h('span.ai-srv-badge', null, h('i'), c.host ? 'Não conectado' : 'Não configurado');
+        ? (c.hubStatus ? 'O servidor está ligado, mas o Hub não responde. Reinstalar costuma resolver.' : 'Lendo o estado do servidor.')
+        : 'Ligue um servidor Linux seu e os agentes continuam trabalhando com o PC desligado.';
+    const install = () => { persist(draft); AI.srvLog = []; renderServerLog(); setTimeout(() => aiSend('serverConnect'), 60); };
+    const head = h('div.ai-conn-head', null,
+      h('div.ai-conn-head-txt', null,
+        h('div.ai-pg-title', null, h('h1', null, connected ? (c.name || 'Servidor') : 'Servidor'),
+          state ? h(`span.ai-pg-st${state[0] ? '.' + state[0] : ''}`, { role: 'status' }, state[0] === 'busy' ? h('span.ai-voice-spin') : h('i'), state[1]) : null),
+        h('p', null, line)),
+      connected ? h('div.ai-conn-head-acts', null,
+        c.hubStatus && !alive ? UI.button('Reinstalar Hub', { variant: 'primary', disabled: busy, onClick: install }) : null,
+        UI.iconButton(ICONS.rotateCw, { label: 'Atualizar', onClick: () => aiSend('serverRefresh') })) : null);
 
-    // ── Chave SSH
+    // ── Endereço e chave (na configuração inicial e na dobra "Acesso")
+    const needHost = [];
+    const syncHost = () => needHost.forEach((b) => { b.disabled = busy || !draft.host.trim(); });
+    const fld = (key, label, placeholder) => {
+      const f = UI.field({ placeholder, value: draft[key], onInput: (v) => { draft[key] = v; syncHost(); } });
+      f.input.dataset.k = key;
+      f.input.setAttribute('aria-label', label);
+      return h(`div.ai-srv-f.${key}`, null, h('small', null, label), f);
+    };
+    const address = h('div.ai-srv-grid', null,
+      fld('host', 'Endereço', '203.0.113.10'), fld('user', 'Usuário', 'root'), fld('port', 'Porta', '22'), fld('name', 'Apelido', 'Minha VPS'));
     const pub = st.pubKey || '';
     const authCmd = pub ? `mkdir -p ~/.ssh && echo '${pub}' >> ~/.ssh/authorized_keys && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys` : '';
-    const keyBody = draft.keyMode === 'custom'
-      ? h('div.ai-srv-grid1', null, fld('keyPath', 'C:\\Users\\voce\\.ssh\\id_ed25519', { icon: ICONS.lock }))
-      : pub
-        ? h('div.ai-srv-key', null,
-          h('small', null, 'Rode este comando uma vez no servidor (pelo painel/console da VPS) para autorizar o Solas:'),
-          h('div.ai-srv-code', null, h('code', null, authCmd),
-            UI.iconButton(ICONS.copy, { label: 'Copiar comando', size: 'sm', onClick: () => copy(authCmd) })))
-        : h('div.ai-conn-acts', null, UI.button('Gerar chave do Solas', { variant: 'primary', icon: ICONS.lock, onClick: () => aiSend('serverGenKey') }));
+    const key = h('div.ai-srv-key', null,
+      UI.seg([['solas', 'Chave do Solas'], ['custom', 'Minha chave']], draft.keyMode, (v) => {
+        draft.keyMode = v;
+        if (v === 'solas' && !pub) aiSend('serverGenKey');
+        renderServerPage();
+      }, { size: 'sm' }),
+      ...(draft.keyMode === 'custom'
+        ? [fld('keyPath', 'Caminho do arquivo da chave', 'C:\\Users\\voce\\.ssh\\id_ed25519')]
+        : pub
+          ? [h('p.ai-fm-hint', null, 'Cole este comando uma vez no terminal do servidor. Ele libera a entrada do Solas.'),
+              h('div.ai-srv-code', null, h('code', null, authCmd), UI.iconButton(ICONS.copy, { label: 'Copiar comando', size: 'sm', onClick: () => copy(authCmd) }))]
+          : [h('p.ai-fm-hint', null, 'O Solas cria uma chave só para este servidor.'),
+              UI.button('Gerar chave', { icon: ICONS.lock, onClick: () => aiSend('serverGenKey') })]));
+    const hostBtn = (label, opts) => { const b = UI.button(label, opts); needHost.push(b); return b; };
+    const testBtn = () => hostBtn('Testar conexão', { variant: connected ? '' : 'ghost', onClick: () => { persist(draft); AI.srvLog = []; renderServerLog(); setTimeout(() => aiSend('serverTest'), 60); } });
 
-    // ── Credenciais
-    const syncCard = h('div.ai-set-card', null,
-      h('div.ai-set-row', null,
-        h('div', null, h('b', null, 'Credenciais no servidor'),
-          h('small', null, `Enviadas ao conectar · logins reconciliados a cada 3 min (o mais novo vence nos dois lados) · última: ${fmtAgo(c.credSyncAt || c.syncedAt)}`))),
-      h('div.ai-set-row', null,
-        h('div', null, h('b', null, 'Assinaturas'), h('small', null, 'Logins do Claude Code, do Codex e do Antigravity (para os agentes rodarem lá com seus planos).')),
-        UI.toggle(c.syncAccounts !== false, (v) => persist({ syncAccounts: v }))),
-      h('div.ai-set-row', null,
-        h('div', null, h('b', null, 'Conexões'), h('small', null, 'Google, Instagram, WhatsApp, bancos, MCPs… com os tokens de acesso.')),
-        UI.toggle(c.syncConnections !== false, (v) => persist({ syncConnections: v }))),
-      UI.note('Os segredos saem descriptografados deste PC só dentro do túnel SSH e ficam em ~/.solas-hub com permissão 600 (só seu usuário lê). Qualquer pessoa com root na VPS consegue lê-los: use um servidor que só você controla.'),
-      h('div.ai-conn-acts', null,
-        UI.button('Reenviar credenciais', { variant: 'ghost', icon: ICONS.rotateCw, disabled: busy || !connected, onClick: () => aiSend('serverSync') })),
-    );
-
-    // ── Remover (confirmação inline)
-    const rmWrap = h('div.ai-conn-acts');
-    const rmIdle = () => rmWrap.replaceChildren(
-      UI.button('Remover servidor', { variant: 'ghost', icon: ICONS.trash, disabled: busy || !c.host, onClick: rmAsk }));
-    const rmAsk = () => rmWrap.replaceChildren(
-      h('span.ai-srv-ask', null, 'Apagar também as credenciais que estão no servidor?'),
-      UI.button('Apagar e remover', { variant: 'danger', size: 'sm', onClick: () => { AI.srvDraft = null; aiSend('serverRemove', { wipe: true }); } }),
-      UI.button('Só remover', { variant: 'ghost', size: 'sm', onClick: () => { AI.srvDraft = null; aiSend('serverRemove', { wipe: false }); } }),
-      UI.button('Cancelar', { variant: 'ghost', size: 'sm', onClick: rmIdle }));
+    // ── Remover (confirmação na própria linha)
+    const rm = h('div.ai-srv-rm');
+    const rmDo = (wipe) => { AI.srvDraft = null; aiSend('serverRemove', { wipe }); };
+    const rmIdle = () => rm.replaceChildren(UI.button('Remover servidor', {
+      variant: 'ghost', icon: ICONS.trash, disabled: busy,
+      onClick: () => rm.replaceChildren(
+        h('span', null, 'Apagar também os logins que estão no servidor?'),
+        UI.button('Apagar e remover', { variant: 'danger', size: 'sm', onClick: () => rmDo(true) }),
+        UI.button('Só remover', { size: 'sm', onClick: () => rmDo(false) }),
+        UI.button('Cancelar', { variant: 'ghost', size: 'sm', onClick: rmIdle })),
+    }));
     rmIdle();
 
-    const spec = (ico, lbl, val) => val ? h('div.ai-srv-spec', null, svg(ico), h('div', null, h('small', null, lbl), h('b', null, val))) : null;
-    const specs = info.os ? h('div.ai-srv-specs', null,
-      spec(ICONS.server, 'Sistema', info.os),
-      spec(ICONS.cpu, 'CPU', info.cpus ? `${info.cpus} núcleos · ${info.arch || ''}` : ''),
-      spec(ICONS.layers, 'Memória', info.ram ? `${(info.ram / 1024).toFixed(1)} GB` : ''),
-      spec(ICONS.database, 'Disco', info.disk),
-      spec(ICONS.claude, 'Claude Code', info.claude || '—'),
-      spec(ICONS.codex, 'Codex', info.codex || '—'),
-      spec(ICONS.antigravity, 'Antigravity', info.agy || '—'),
-    ) : null;
+    // ── O que vai para o servidor
+    const syncRows = [
+      fmToggle('Enviar assinaturas', 'Logins do Claude Code, Codex e Antigravity, para usar seus planos lá', c.syncAccounts !== false, (v) => { c.syncAccounts = v; persist(saved); }),
+      fmToggle('Enviar conexões', 'Acesso aos apps conectados, como Google, Instagram e bancos', c.syncConnections !== false, (v) => { c.syncConnections = v; persist(saved); }),
+    ];
+    const syncWarn = h('p.ai-fm-hint', null, 'Os logins viajam criptografados, mas quem tem acesso root ao servidor consegue ler. Use só um servidor que é seu.');
+    const log = h('div.ai-srv-log', { hidden: true, 'aria-live': 'polite' });
+    const err = c.lastError && !busy ? h('div.ai-ls-err', { role: 'alert' }, svg(ICONS.triangleAlert), h('span', null, c.lastError)) : null;
 
-    // ── Hub 24/7 (daemon)
-    const hs = c.hubStatus || {};
-    const alive = !!hs.alive;
+    if (!connected) {
+      const step = (n, title, ...kids) => h('section.ai-srv-step', null, h('i', null, String(n)), h('div', null, h('h2', null, title), ...kids));
+      repaintPage(inner, renderServerPage,
+        head, err,
+        step(1, 'Onde ele está', address),
+        step(2, 'Autorize o Solas', key),
+        step(3, 'O que os agentes podem usar lá', h('div.ai-fm-rows', null, ...syncRows), syncWarn),
+        h('div.ai-srv-go', null,
+          hostBtn('Conectar servidor', { variant: 'primary', onClick: install }), testBtn(),
+          c.host ? rm : null),
+        log);
+      syncHost();
+      renderServerLog();
+      return;
+    }
+
+    // ── Tarefa avulsa
     const hubAccs = AI.accounts.filter((a) => ['claude', 'codex', 'antigravity'].includes(a.provider));
-    if (!AI.srvJob) AI.srvJob = { prompt: '', accountId: (findAccount(AI.selectedAccountId) && hubAccs.some((a) => a.id === AI.selectedAccountId)) ? AI.selectedAccountId : (hubAccs[0]?.id || '') };
+    if (!AI.srvJob) AI.srvJob = { prompt: '', accountId: hubAccs.some((a) => a.id === AI.selectedAccountId) ? AI.selectedAccountId : (hubAccs[0]?.id || '') };
     const job = AI.srvJob;
-    const jobTa = h('textarea.ai-set-ta.ai-set-ta-sm', { rows: 3, spellcheck: 'false', placeholder: 'Ex.: Todo dia gere o relatório de vendas e salve em ~/relatorios…', oninput: (e) => { job.prompt = e.target.value; } });
+    const runJob = () => {
+      const p = job.prompt.trim();
+      if (!p || runBtn.disabled) return;
+      const acc = findAccount(job.accountId);
+      aiSend('serverSubmit', { prompt: p, accountId: job.accountId, model: acc && job.accountId === AI.selectedAccountId ? AI.selectedModel : '', name: p.split('\n')[0].slice(0, 48) });
+      job.prompt = ''; jobTa.value = '';
+      syncRun();
+      Sound.play('pop');
+    };
+    const jobTa = h('textarea', {
+      rows: 2, 'data-k': 'job', placeholder: 'O que o servidor deve fazer?', 'aria-label': 'Tarefa para o servidor',
+      oninput: (e) => { job.prompt = e.target.value; syncRun(); },
+      onkeydown: (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runJob(); } },
+    });
     jobTa.value = job.prompt;
-    const fmtWhen = (ts) => ts ? new Date(ts * 1000).toLocaleString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
-    const hubCard = connected ? h('div.ai-set-card', null,
-      h('div.ai-set-row', null,
-        h('div', null, h('b', null, 'Hub 24/7'),
-          h('small', null, alive
-            ? `Rodando (v${hs.version || '?'}) · ${(hs.running || []).length} em execução · ${hs.queued || 0} na fila · próximo agendado: ${fmtWhen(hs.nextRunAt)}`
-            : (c.hubStatus ? 'Serviço parado ou sem resposta — use “Reinstalar Hub”.' : 'Aguardando primeira leitura do servidor…'))),
-        h(`span.ai-srv-badge${alive ? '.on' : ''}`, null, h('i'), alive ? 'Online' : 'Offline')),
-      ...(hs.running || []).map((r) => h('div.ai-srv-log-row.ok', null, h('span.ai-voice-spin'), h('span', null, `${r.name} · desde ${fmtWhen(r.startedAt)}`))),
-      h('div.ai-set-row', null,
-        h('div', null, h('b', null, 'Rodar agendados no servidor'),
-          h('small', null, 'Os agendados passam a rodar no Hub, mesmo com o PC desligado. Os resultados viram conversas aqui (🖥) quando o Solas abrir.')),
-        UI.toggle(!!c.runSchedules, (v) => aiSend('serverRunSchedules', { on: v }))),
-      h('div.ai-set-row', null, h('div', null, h('b', null, 'Rodar tarefa agora no servidor'), h('small', null, 'O agente trabalha sozinho no servidor e entrega um relatório ao terminar.'))),
-      jobTa,
-      h('div.ai-conn-acts', null,
-        hubAccs.length ? UI.select(hubAccs.map((a) => [a.id, `${a.label} · ${providerTitle(a.provider)}`]), job.accountId, (v) => { job.accountId = v; }, { width: 260, label: 'Assinatura' }) : UI.note('Conecte uma assinatura primeiro.'),
-        UI.button('Rodar no servidor', {
-          variant: 'primary', icon: ICONS.rocket, disabled: busy || !alive || !hubAccs.length,
-          onClick: () => {
-            const p = job.prompt.trim();
-            if (!p) { toast('Escreva a tarefa'); return; }
-            const acc = findAccount(job.accountId);
-            aiSend('serverSubmit', { prompt: p, accountId: job.accountId, model: acc && job.accountId === AI.selectedAccountId ? AI.selectedModel : '', name: p.split(String.fromCharCode(10))[0].slice(0, 48) });
-            job.prompt = ''; jobTa.value = '';
-            Sound.play('pop');
-          },
-        }),
-        UI.button('Atualizar', { variant: 'ghost', icon: ICONS.rotateCw, disabled: busy, onClick: () => aiSend('serverRefresh') })),
-    ) : null;
+    const runBtn = UI.button('Rodar no servidor', { variant: 'primary', size: 'sm', onClick: runJob });
+    const syncRun = () => { runBtn.disabled = busy || !alive || !hubAccs.length || !job.prompt.trim(); };
+    syncRun();
 
-    inner.replaceChildren(...[
-      h('div.ai-conn-head', null,
-        h('div.ai-conn-head-txt', null,
-          h('div.ai-conn-eyebrow', null, 'Servidor'),
-          h('h1', null, 'Solas AI Hub'),
-          h('p', null, 'Conecte uma VPS ou servidor seu. O Solas instala o Hub lá, envia suas assinaturas e conexões, e os agentes passam a poder usar o servidor — base para trabalhos que continuam rodando com o PC desligado.')),
-        statusBadge),
-      h('div.ai-set-card', null,
-        h('div.ai-set-row', null, h('div', null, h('b', null, 'Acesso SSH'), h('small', null, 'Linux (Ubuntu/Debian/Fedora…) com acesso por chave SSH.'))),
-        h('div.ai-srv-grid', null,
-          h('div.ai-srv-f', null, h('small', null, 'Nome'), fld('name', 'Minha VPS')),
-          h('div.ai-srv-f', null, h('small', null, 'Endereço (IP ou domínio)'), fld('host', '203.0.113.10', { icon: ICONS.globe })),
-          h('div.ai-srv-f', null, h('small', null, 'Porta'), fld('port', '22')),
-          h('div.ai-srv-f', null, h('small', null, 'Usuário'), fld('user', 'root', { icon: ICONS.user }))),
-        h('div.ai-set-row', null,
-          h('div', null, h('b', null, 'Chave'), h('small', null, 'Use a chave gerada pelo Solas (recomendado) ou uma sua.')),
-          UI.seg([['solas', 'Chave do Solas'], ['custom', 'Minha chave']], draft.keyMode, (v) => { draft.keyMode = v; if (v === 'solas' && !pub) aiSend('serverGenKey'); renderServerPage(); })),
-        keyBody,
-        h('div.ai-conn-acts', null,
-          UI.button(connected ? 'Reinstalar Hub' : 'Conectar e instalar Hub', {
-            variant: 'primary', icon: ICONS.rocket, disabled: busy || !draft.host.trim(),
-            onClick: () => { persist(); AI.srvLog = []; renderServerLog(); setTimeout(() => aiSend('serverConnect'), 60); },
-          }),
-          UI.button('Testar conexão', { variant: 'ghost', icon: ICONS.plug, disabled: busy || !draft.host.trim(), onClick: () => { persist(); setTimeout(() => aiSend('serverTest'), 60); } }),
-          UI.button('Salvar', { variant: 'ghost', icon: ICONS.check, disabled: busy, onClick: () => { persist(); toast('Servidor salvo'); } })),
-        h('div.ai-srv-log', { hidden: true }),
-        c.lastError && !busy ? UI.note(`Último erro: ${c.lastError}`) : null,
-      ),
-      specs ? h('div.ai-set-card', null, h('div.ai-set-row', null, h('div', null, h('b', null, 'Servidor'), h('small', null, connected ? `Hub instalado ${fmtAgo(c.installedAt)}` : 'Hub ainda não instalado'))), specs) : null,
-      hubCard,
-      syncCard,
-      h('div.ai-set-card', null,
-        h('div.ai-set-row', null, h('div', null, h('b', null, 'Agentes'),
-          h('small', null, connected ? 'Os agentes já recebem nas instruções como acessar o servidor (SSH) e podem rodar tarefas longas, servidores e cron lá. No servidor, use solas-agent <id-da-conta> para rodar Claude/Codex com suas assinaturas.' : 'Depois de conectar, os agentes recebem automaticamente o acesso ao servidor.')))),
-      rmWrap,
-    ].filter(Boolean));
+    const gb = info.ram ? `${(info.ram / 1024).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} GB` : '';
+    const spec = (label, v) => v ? fmRow(label, '', h('span.ai-fm-val', null, v)) : null;
+
+    repaintPage(inner, renderServerPage,
+      head, err, log,
+      nRun ? h('div.ai-srv-runs', null, ...hs.running.map((r) => h('div.ai-srv-log-row', null, h('span.ai-voice-spin'), h('span', null, r.name), h('small', null, `desde ${fmtWhen(r.startedAt)}`)))) : null,
+      h('div.ai-pg-ask', null, jobTa,
+        h('div.ai-pg-ask-ft', null,
+          hubAccs.length
+            ? UI.select(hubAccs.map((a) => [a.id, a.label, { icon: ICONS[a.provider], hint: providerTitle(a.provider) }]), job.accountId, (v) => { job.accountId = v; }, { width: 190, label: 'Assinatura' })
+            : UI.button('Conectar assinatura', { size: 'sm', onClick: () => openAccountsModal() }),
+          h('small', null, 'O resultado vira uma conversa aqui'),
+          runBtn)),
+      h('div.ai-fm-rows', null,
+        fmToggle('Rodar agendados no servidor', 'Continuam funcionando com o PC desligado', !!c.runSchedules, (v) => { c.runSchedules = v; aiSend('serverRunSchedules', { on: v }); }),
+        ...syncRows,
+        fmRow('Logins no servidor', `Atualizados sozinhos. Última vez: ${fmtAgo(c.credSyncAt || c.syncedAt)}`,
+          UI.button('Enviar agora', { size: 'sm', disabled: busy, onClick: () => aiSend('serverSync') }))),
+      syncWarn,
+      h('div.ai-pg-folds', null,
+        info.os ? pgFold('srv-info', 'Sobre a máquina', () => [info.os, gb].filter(Boolean).join(' · '),
+          h('div.ai-fm-rows', null,
+            spec('Sistema', info.os), spec('Processador', info.cpus ? `${info.cpus} núcleos · ${info.arch || ''}` : ''), spec('Memória', gb), spec('Disco', info.disk),
+            spec('Claude Code', info.claude), spec('Codex', info.codex), spec('Antigravity', info.agy), spec('Hub', hs.version ? `v${hs.version}` : ''))) : null,
+        pgFold('srv-ssh', 'Acesso e instalação', () => `${c.user || 'root'}@${c.host}`,
+          address, key,
+          h('p.ai-fm-hint', null, 'Trocar o endereço ou o usuário desliga este servidor até você conectar de novo.'),
+          h('div.ai-srv-go', null,
+            UI.button('Salvar', { variant: 'primary', disabled: busy, onClick: () => { persist(draft); toast('Servidor salvo'); } }),
+            testBtn(), hostBtn('Reinstalar Hub', { onClick: install }), rm))));
+    syncHost();
     renderServerLog();
   }
 
@@ -8384,95 +8451,86 @@ void main() {
     if (!inner) return;
     const ins = AI.instr;
     if (!ins) { inner.replaceChildren(h('div.ai-set-loading', null, h('span.ai-spinner'))); return; }
-    let enabled = ins.enabled;
-    const ta = h('textarea.ai-set-ta', { spellcheck: 'false', rows: 22 });
-    ta.value = ins.text || '';
-    const state = h('span.ai-set-state', null, ins.isDefault ? 'Padrão do Solas' : 'Personalizado');
-    const dirty = () => { state.textContent = ta.value.trim() === (ins.text || '').trim() ? (ins.isDefault ? 'Padrão do Solas' : 'Personalizado') : 'Alterações não salvas'; };
-    ta.addEventListener('input', dirty);
-    const saveNow = () => { aiSend('setInstructions', { enabled, text: ta.value }); toast('Instruções salvas · valem a partir da próxima mensagem'); };
-    ta.addEventListener('keydown', (e) => { if (e.key === 's' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveNow(); } });
+    const drafts = AI.setDrafts || (AI.setDrafts = {}); // textos editados e ainda não salvos
+    const put = (x) => aiSend('setInstructions', x);
 
-    let ueEnabled = !!ins.ultraEfficient;
-    const ueTa = h('textarea.ai-set-ta.ai-set-ta-sm', { spellcheck: 'false', rows: 9 });
-    ueTa.value = ins.ultraEfficientText || '';
-    const ueState = h('span.ai-set-state', null, ins.ultraEfficientIsDefault ? 'Padrão do Solas' : 'Personalizado');
-    const ueDirty = () => {
-      ueState.textContent = ueTa.value.trim() === (ins.ultraEfficientText || '').trim()
-        ? (ins.ultraEfficientIsDefault ? 'Padrão do Solas' : 'Personalizado')
-        : 'Alterações não salvas';
-    };
-    ueTa.addEventListener('input', ueDirty);
-    const saveUeNow = () => {
-      aiSend('setInstructions', { ultraEfficient: ueEnabled, ultraEfficientText: ueTa.value });
-      toast('Instruções do Modo Ultra Eficiente salvas');
-    };
-    ueTa.addEventListener('keydown', (e) => { if (e.key === 's' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveUeNow(); } });
-
-    inner.replaceChildren(
-      h('div.ai-conn-head', null,
-        h('div.ai-conn-head-txt', null,
-          h('div.ai-conn-eyebrow', null, 'Configurações'),
-          h('h1', null, 'Instruções dos agentes'),
-          h('p', null, 'O texto que o Solas entrega ao Claude Code, ao Codex e ao Antigravity em toda mensagem: onde eles estão, quais apps estão conectados e como usar. Vale para todas as conversas, inclusive as já abertas.'))),
-      h('div.ai-set-card', null,
-        h('div.ai-set-row', null,
-          h('div', null, h('b', null, 'Injetar as instruções do Solas'),
-            h('small', null, 'Desligado, os agentes não recebem nada e não sabem que os conectores existem (só pela descrição das ferramentas).')),
-          UI.toggle(enabled, (v) => { enabled = v; aiSend('setInstructions', { enabled: v, text: ta.value }); })),
-      ),
-      h('div.ai-set-card', null,
-        h('div.ai-set-row', null,
-          h('div', null, h('b', null, 'Modo Ultra Eficiente'),
-            h('small', null, 'Quando ligado (também alternável direto na barra de digitação), reforça em toda mensagem e em todos os agentes um protocolo obrigatório de eficiência máxima.')),
-          UI.toggle(ueEnabled, (v) => {
-            ueEnabled = v;
-            AI.ultraEfficient = v;
-            aiSend('setInstructions', { ultraEfficient: v, ultraEfficientText: ueTa.value });
-            renderComposerBar();
-          })),
-        h('div.ai-set-row', null,
-          h('div', null, h('small', null, 'Instruções injetadas enquanto o Modo Ultra Eficiente estiver ativo:')),
-          ueState),
-        ueTa,
-        h('div.ai-conn-acts', null,
-          UI.button('Salvar', { variant: 'primary', icon: ICONS.check, onClick: saveUeNow }),
-          UI.button('Restaurar padrão', {
-            variant: 'ghost',
-            icon: ICONS.rotateCw,
-            disabled: ins.ultraEfficientIsDefault && ueTa.value.trim() === (ins.ultraEfficientDefault || '').trim(),
-            onClick: () => { aiSend('setInstructions', { ultraEfficient: ueEnabled, resetUltraEfficient: true }); toast('Padrão do Modo Ultra Eficiente restaurado'); },
-          })),
-      ),
-      h('div.ai-set-card', null,
-        h('div.ai-set-row', null,
-          h('div', null, h('b', null, 'Sua localização'),
-            h('small', null, 'Cidade ou endereço. Os agentes usam em entregas, corridas, clima e lugares (iFood, mapas…).')),
-          (() => {
-            const f = UI.field({ value: ins.location || '', placeholder: 'Ex.: São Sebastião do Paraíso - MG', width: 300 });
-            const commit = () => { const v = f.input.value.trim(); if (v === (ins.location || '')) return; ins.location = v; aiSend('setInstructions', { location: v }); toast('Localização salva'); };
-            f.input.addEventListener('blur', commit);
-            f.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } });
-            return f;
-          })())),
-      h('div.ai-set-card', null,
-        h('div.ai-set-row', null,
-          h('div', null, h('b', null, 'Texto das instruções'),
-            h('small', null, 'Variáveis trocadas a cada mensagem: {apps} apps conectados · {date} data · {cwd} pasta do projeto · {location} sua localização · {agent} Claude Code, Codex ou Antigravity')),
-          state),
+    const textFold = ({ id, title, hint, cur, def, isDefault, save, vars }) => {
+      const val = () => drafts[id] ?? cur;
+      const dirty = () => val().trim() !== cur.trim();
+      const stateTxt = () => dirty() ? 'Não salvo' : isDefault ? 'Padrão do Solas' : 'Personalizado';
+      const ta = h('textarea.ai-fm-ta.ai-pg-ta', {
+        spellcheck: 'false', 'data-k': id, 'aria-label': title,
+        oninput: () => { drafts[id] = ta.value; paint(); },
+        onkeydown: (e) => { if (e.key.toLowerCase() === 's' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (dirty()) commit(); } },
+      });
+      ta.value = val();
+      const setText = (t) => { ta.value = t; drafts[id] = t; paint(); ta.focus(); };
+      const commit = () => { save(val()); delete drafts[id]; toast('Salvo · vale a partir da próxima mensagem'); };
+      const st = h('small.ai-pg-state');
+      const saveB = UI.button('Salvar', { variant: 'primary', size: 'sm', onClick: commit });
+      const undoB = UI.button('Desfazer', { variant: 'ghost', size: 'sm', onClick: () => { setText(cur); delete drafts[id]; paint(); } });
+      const defB = UI.button('Usar o padrão', { variant: 'ghost', size: 'sm', title: 'Traz o texto original do Solas; só vale depois de salvar', onClick: () => setText(def) });
+      const paint = () => {
+        const d = dirty();
+        st.textContent = stateTxt();
+        saveB.disabled = !d;
+        undoB.hidden = !d;
+        defB.hidden = !def || val().trim() === def.trim();
+      };
+      paint();
+      return pgFold(id, title, stateTxt,
+        h('p.ai-fm-hint', null, hint),
         ta,
-        h('div.ai-conn-acts', null,
-          h('button.ai-conn-btn.primary', { onclick: saveNow }, svg(ICONS.check), h('span', null, 'Salvar')),
-          h('button.ai-conn-btn.ghost', {
-            disabled: ins.isDefault && ta.value.trim() === (ins.default || '').trim(),
-            onclick: () => { aiSend('setInstructions', { enabled, reset: true }); toast('Instruções do Solas restauradas'); },
-          }, svg(ICONS.rotateCw), h('span', null, 'Restaurar padrão'))),
-      ),
-      h('div.ai-set-card', null,
-        h('div.ai-set-row', null, h('div', null, h('b', null, 'O que entra em {apps} agora'),
-          h('small', null, 'Só os conectores ligados e ativos em Conexões.'))),
-        h('pre.ai-set-pre', null, ins.apps || '(nenhum app conectado)')),
-    );
+        vars ? h('div.ai-pg-vars', null, h('span', null, 'Inserir'), ...vars.map(([v, label]) =>
+          h('button.ai-fm-pick', { type: 'button', title: `Entra como ${v} e é trocado a cada mensagem`, onclick: () => { ta.setRangeText(v, ta.selectionStart, ta.selectionEnd, 'end'); setText(ta.value); } }, label))) : null,
+        h('div.ai-pg-ft', null, st, defB, undoB, saveB));
+    };
+
+    const loc = UI.field({ value: ins.location || '', placeholder: 'Cidade ou endereço', onEnter: () => loc.input.blur() });
+    loc.input.dataset.k = 'location';
+    loc.input.setAttribute('aria-label', 'Sua localização');
+    loc.input.addEventListener('blur', () => {
+      const v = loc.input.value.trim();
+      if (!loc.isConnected || v === (ins.location || '')) return;
+      ins.location = v;
+      put({ location: v });
+      toast('Localização salva');
+    });
+    const nApps = (ins.apps || '').split('\n').filter((l) => /^\s*[-•]/.test(l)).length;
+
+    repaintPage(inner, renderSettingsPage,
+      h('div.ai-conn-head', null, h('div.ai-conn-head-txt', null,
+        h('h1', null, 'Configurações'),
+        h('p', null, 'Valem para todas as conversas e agentes, inclusive as já abertas.'))),
+      h('div.ai-fm-rows', null,
+        fmRow('Sua localização', 'Usada em entregas, corridas, clima e lugares', loc),
+        fmToggle('Modo ultraeficiente', 'Respostas mais diretas, que gastam menos cota. Também dá para ligar na barra de digitação', ins.ultraEfficient, (v) => {
+          ins.ultraEfficient = v;
+          AI.ultraEfficient = v;
+          put({ ultraEfficient: v });
+          renderComposerBar();
+        }),
+        fmToggle('Instruções do Solas', 'Contam aos agentes onde eles estão e quais apps podem usar. Sem elas, eles quase não usam suas conexões', ins.enabled, (v) => {
+          ins.enabled = v;
+          put({ enabled: v });
+        })),
+      pgSec('O que os agentes leem',
+        h('div.ai-pg-folds', null,
+          textFold({
+            id: 'instr', title: 'Instruções do Solas', cur: ins.text || '', def: ins.default, isDefault: ins.isDefault,
+            hint: 'Vai no começo de toda mensagem.',
+            save: (t) => { ins.text = t; put({ text: t }); },
+            vars: [['{apps}', 'Apps conectados'], ['{date}', 'Data'], ['{cwd}', 'Pasta do projeto'], ['{location}', 'Sua localização'], ['{agent}', 'Nome do agente']],
+          }),
+          textFold({
+            id: 'ultra', title: 'Modo ultraeficiente', cur: ins.ultraEfficientText || '', def: ins.ultraEfficientDefault, isDefault: ins.ultraEfficientIsDefault,
+            hint: 'Entra junto só quando o modo está ligado.',
+            save: (t) => { ins.ultraEfficientText = t; put({ ultraEfficientText: t }); },
+          }),
+          pgFold('apps', 'Apps conectados', () => nApps ? `${nApps} ${nApps === 1 ? 'ligado' : 'ligados'}` : 'Nenhum',
+            h('p.ai-fm-hint', null, 'Montado pelo Solas com o que está ligado em Conexões.'),
+            ins.apps ? h('pre.ai-pg-pre', null, ins.apps) : null,
+            h('div.ai-pg-ft', null, UI.button('Abrir Conexões', { size: 'sm', onClick: () => setView('connections') }))))));
   }
 
   /* ───────────────────────────── ⭐ Página Skills Universais ───────────────────────────── */
@@ -8606,28 +8664,6 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       .slice(0, 64) || 'skill';
   }
 
-  function buildSkillCreatorBadge(sk) {
-    if (sk.createdBy === 'agent') {
-      const label = sk.createdByName ? `Criada por ${sk.createdByName}` : 'Criada por agente';
-      return h('span.ai-sk-pill.origin-agent', {
-        title: `Skill criada automaticamente pelo agente ${sk.createdByName || 'especializado'}`,
-      }, svg(ICONS.bot), h('span', null, label));
-    }
-    if (sk.createdBy === 'chat') {
-      const provName = sk.createdByName || 'Conversa IA';
-      return h('span.ai-sk-pill.origin-chat', {
-        title: `Skill criada durante uma conversa com ${provName}`,
-      }, svg(skillProviderIcon(sk.createdByProvider)), h('span', null, `Criada por ${provName}`));
-    }
-    if (sk.createdBy === 'migrated') {
-      const srcName = sk.createdByName || sk.migratedFrom || 'externa';
-      return h('span.ai-sk-pill.origin-migrated', {
-        title: `Migrada de ${srcName} para uso universal no Solas`,
-      }, svg(skillProviderIcon(sk.migratedFrom)), h('span', null, `Migrada · ${srcName}`));
-    }
-    return null;
-  }
-
   function renderSkillsPage() {
     const inner = refs.skillsPage?.firstChild;
     if (!inner) return;
@@ -8637,18 +8673,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
     const activeCount = skills.filter((s) => s.enabled).length;
     const aiCreatedCount = skills.filter((s) => s.createdBy === 'agent' || s.createdBy === 'chat').length;
     const migratedCount = skills.filter((s) => s.createdBy === 'migrated').length;
-    const totalUses = skills.reduce((sum, s) => sum + (s.useCount || 0), 0);
 
-    const scanBtn = UI.button('Reescanear PC', {
-      variant: 'ghost',
-      icon: ICONS.rotateCw,
-      disabled: AI.skillsScanning,
-      onClick: () => {
-        AI.skillsScanning = true;
-        aiSend('detectExternalSkills');
-        renderSkillsPage();
-      },
-    });
     const newBtn = UI.button('Nova skill', {
       variant: 'primary',
       icon: ICONS.plus,
@@ -8659,51 +8684,18 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       h('div.ai-conn-head-txt', null,
         h('div.ai-conn-eyebrow', null, 'Habilidades Universais'),
         h('h1', null, 'Skills'),
-        h('p', null, 'Crie habilidades avançadas entendidas por Claude Code, OpenAI Codex, Antigravity e todos os seus agentes — e migre skills já instaladas no seu PC para uso universal no Solas.'),
+        h('p', null, 'Passo a passo que a IA segue quando o assunto aparece, em qualquer modelo ou agente.'),
       ),
-      h('div.ai-conn-head-acts', null, scanBtn, newBtn),
+      h('div.ai-conn-head-acts', null, newBtn),
     );
 
     const nodes = [head];
 
     if (skills.length) {
-      const stats = h('div.ai-sched-stats.ai-sk-stats', null,
-        h('div.ai-sched-stat', null,
-          h('span.k', null, 'Ativas'),
-          h('div.v', null,
-            h('span.ai-sched-dot.ok'),
-            h('b', null, String(activeCount)),
-            h('small', null, `de ${skills.length}`),
-          ),
-        ),
-        h('div.ai-sched-stat', null,
-          h('span.k', null, 'Criadas por IA'),
-          h('div.v', null,
-            h('b', null, String(aiCreatedCount)),
-            h('small', null, aiCreatedCount === 1 ? 'skill de agente/chat' : 'skills de agentes/chats'),
-          ),
-        ),
-        h('div.ai-sched-stat', null,
-          h('span.k', null, 'Migradas'),
-          h('div.v', null,
-            h('b', null, String(migratedCount)),
-            h('small', null, 'universais no Solas'),
-          ),
-        ),
-        h('div.ai-sched-stat', null,
-          h('span.k', null, 'Ativações'),
-          h('div.v', null,
-            h('b', null, String(totalUses)),
-            h('small', null, totalUses === 1 ? 'uso registrado' : 'usos registrados'),
-          ),
-        ),
-      );
-      nodes.push(stats);
-
       const qInput = h('input', {
         type: 'text',
         value: AI.skillQuery,
-        placeholder: `Buscar skills por nome, /slug, tag ou criador (${skills.length})…`,
+        placeholder: 'Buscar por nome, comando ou tag',
         spellcheck: 'false',
         oninput: (e) => {
           AI.skillQuery = e.target.value;
@@ -8728,10 +8720,10 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
         { id: 'ai', label: 'Criadas por IA', count: aiCreatedCount },
         { id: 'migrated', label: 'Migradas', count: migratedCount },
         { id: 'paused', label: 'Pausadas', count: skills.filter((s) => !s.enabled).length },
-      ];
+      ].filter((f) => f.count || f.id === 'all' || f.id === AI.skillFilter);
       const filterPills = h('div.ai-conn-cats', null,
         ...filters.map((f) =>
-          h(`button.ai-conn-cat${AI.skillFilter === f.id ? '.active' : ''}`, {
+          h(`button.ai-cat-pill${AI.skillFilter === f.id ? '.cur' : ''}`, {
             onclick: () => {
               AI.skillFilter = f.id;
               renderSkillsPage();
@@ -8754,7 +8746,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       // Faixa compacta de modelos prontos
       nodes.push(
         h('section.ai-conn-sec', null,
-          h('div.ai-conn-sec-hd', null, h('span.ai-conn-sec-lbl', null, 'CRIAR A PARTIR DE MODELO AVANÇADO')),
+          h('div.ai-conn-sec-hd', null, h('span.ai-conn-sec-lbl', null, 'Modelos prontos')),
           h('div.ai-sched-tpl-strip', null,
             ...SKILL_TEMPLATES.map((tpl) =>
               h('button.ai-sched-tpl-pill', {
@@ -8768,11 +8760,11 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       nodes.push(
         h('div.ai-sched-empty', null,
           h('div.ai-sched-empty-ico', null, svg(ICONS.sparkles)),
-          h('h2', null, 'Nenhuma Solas Skill criada ainda'),
-          h('p', null, 'Skills são procedimentos reutilizáveis que qualquer provedor (Claude Code, Codex ou Antigravity) interpreta automaticamente — ou quando você digita /slug no chat. Seus agentes e conversas também podem criar skills para você!'),
+          h('h2', null, 'Nenhuma skill ainda'),
+          h('p', null, 'Uma skill ensina a IA a fazer algo do seu jeito. Ela é usada sozinha quando faz sentido, ou quando você digita o comando no chat.'),
         ),
         h('section.ai-conn-sec', null,
-          h('div.ai-conn-sec-hd', null, h('span.ai-conn-sec-lbl', null, 'COMEÇAR COM UM MODELO PRONTO')),
+          h('div.ai-conn-sec-hd', null, h('span.ai-conn-sec-lbl', null, 'Comece com um modelo pronto')),
           h('div.ai-sched-tpl-grid', null,
             ...SKILL_TEMPLATES.map((tpl) =>
               h('button.ai-sched-tpl-card', {
@@ -8825,147 +8817,66 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       return;
     }
 
-    const grid = h('div.ai-sk-grid', null, ...list.map(buildSkillCard));
+    const grid = h('div.ai-ls', null, ...list.map(buildSkillCard));
     slot.replaceChildren(grid);
   }
 
-  function buildSkillCard(sk) {
-    const ico = ICONS[sk.icon] || ICONS.sparkles;
-    const icoStyle = sk.color
-      ? `color:${sk.color};background:color-mix(in srgb,${sk.color} 14%,transparent);border-color:color-mix(in srgb,${sk.color} 30%,transparent)`
-      : '';
-    const creatorBadge = buildSkillCreatorBadge(sk);
-    const confirmingDel = AI.skillConfirmDel === sk.id;
+  function useSkillInChat(sk) {
+    setView('chat');
+    if (!refs.input) return;
+    const prefix = `/${sk.slug} `;
+    const cur = getComposerText();
+    setComposerText(cur.startsWith(prefix) ? cur : prefix + cur);
+    refs.input.focus();
+  }
 
-    const badges = [];
-    if (creatorBadge) badges.push(creatorBadge);
-    badges.push(
-      h(`span.ai-sk-pill.act-${sk.activation || 'auto'}`, {
-        title: sk.activation === 'always'
-          ? 'Injetada integralmente em todos os turnos'
-          : sk.activation === 'manual'
-            ? `Ativada somente ao digitar /${sk.slug} ou pedir explicitamente`
-            : 'Indexada automaticamente e carregada sob demanda quando relevante',
-      }, skillActivationLabel(sk.activation)),
-    );
-    badges.push(h('span.ai-sk-pill.cat', null, skillCategoryLabel(sk.category)));
-    if (sk.scope === 'agents' && sk.agentIds?.length) {
-      badges.push(
-        h('span.ai-sk-pill.scope', { title: 'Restrita a agentes selecionados' },
-          svg(ICONS.users), h('span', null, `${sk.agentIds.length} agente${sk.agentIds.length > 1 ? 's' : ''}`)),
-      );
-    }
-    if (sk.companionFiles?.length) {
-      badges.push(
-        h('span.ai-sk-pill.files', { title: sk.companionFiles.join(', ') },
-          svg(ICONS.fileText), h('span', null, `+${sk.companionFiles.length} arq.`)),
-      );
-    }
-    if (sk.useCount > 0) {
-      badges.push(h('span.ai-sk-pill.uses', null, `${sk.useCount} uso${sk.useCount === 1 ? '' : 's'}`));
-    }
-
-    const toggleEl = UI.toggle(!!sk.enabled, (on) => {
-      aiSend('toggleSkill', { skillId: sk.id, enabled: on });
-    }, { label: sk.enabled ? 'Desativar skill' : 'Ativar skill' });
-
-    const pinBtn = UI.iconButton(sk.pinned ? ICONS.pinOff : ICONS.pin, {
-      label: sk.pinned ? 'Desafixar do topo' : 'Fixar no topo',
-      size: 'sm',
-      active: !!sk.pinned,
-      onClick: () => aiSend('toggleSkillPin', { skillId: sk.id }),
-    });
-
-    const slugChip = h('button.ai-sk-slug', {
-      type: 'button',
-      title: `Copiar /${sk.slug}`,
-      onclick: (e) => {
-        e.stopPropagation();
+  function openSkillMenu(sk, x, y) {
+    closeCtx();
+    const item = (icon, label, run, cls = '') => h(`button.ai-ctx-item${cls}`, { onclick: () => { closeCtx(); run(); } }, svg(icon), h('span', null, label));
+    placeCtx(h('div.ai-ctx', null,
+      item(ICONS.send, 'Usar no chat', () => useSkillInChat(sk)),
+      item(ICONS.pencil, 'Editar', () => openSkillModal({ skill: sk })),
+      item(sk.pinned ? ICONS.pinOff : ICONS.pin, sk.pinned ? 'Desafixar' : 'Fixar no topo', () => aiSend('toggleSkillPin', { skillId: sk.id })),
+      item(ICONS.copy, 'Duplicar', () => aiSend('duplicateSkill', { skillId: sk.id })),
+      item(ICONS.slash, 'Copiar comando', () => {
         navigator.clipboard?.writeText(`/${sk.slug}`).catch(() => {});
-        Sound.play('tick');
         toast(`/${sk.slug} copiado`);
-      },
-    }, `/${sk.slug}`);
+      }),
+      h('div.ai-ctx-sep'),
+      item(ICONS.trash, 'Excluir', () => { AI.skillConfirmDel = sk.id; renderSkillsPage(); }, '.danger')), x, y);
+  }
 
-    const useBtn = UI.button('Usar no chat', {
-      variant: 'ghost',
-      size: 'sm',
-      icon: ICONS.send,
-      onClick: () => {
-        setView('chat');
-        if (refs.input) {
-          const prefix = `/${sk.slug} `;
-          const cur = getComposerText();
-          setComposerText(cur.startsWith(prefix) ? cur : prefix + cur);
-          refs.input.focus();
-        }
-        toast(`/${sk.slug} inserido no composer`);
-      },
-    });
+  function buildSkillCard(sk) {
+    const by = sk.createdBy === 'migrated' ? 'Migrada'
+      : sk.createdBy === 'agent' || sk.createdBy === 'chat' ? `Por ${sk.createdByName || 'IA'}` : '';
+    const forN = sk.scope === 'agents' && sk.agentIds?.length ? `${sk.agentIds.length} agente${sk.agentIds.length > 1 ? 's' : ''}` : '';
+    const side = [by, forN, skillActivationLabel(sk.activation)].filter(Boolean).join(' · ');
+    const act = (icon, label, onClick) => h('button.ai-ls-ib', { type: 'button', title: label, 'aria-label': label, onclick: onClick }, svg(icon));
 
-    const editBtn = UI.button('Editar', {
-      variant: 'ghost',
-      size: 'sm',
-      icon: ICONS.pencil,
-      onClick: () => openSkillModal({ skill: sk }),
-    });
+    const acts = AI.skillConfirmDel === sk.id
+      ? h('div.ai-ls-acts.on', null,
+          UI.button('Excluir', { size: 'sm', variant: 'danger', onClick: () => {
+            AI.skillConfirmDel = '';
+            aiSend('deleteSkill', { skillId: sk.id });
+            toast(`Skill "${sk.name}" excluída`);
+          } }),
+          UI.button('Cancelar', { size: 'sm', variant: 'ghost', onClick: () => { AI.skillConfirmDel = ''; renderSkillsPage(); } }))
+      : h('div.ai-ls-acts', null,
+          act(ICONS.send, `Usar /${sk.slug} no chat`, () => useSkillInChat(sk)),
+          act(ICONS.ellipsis, 'Mais opções', (e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            openSkillMenu(sk, r.left, r.bottom + 4);
+          }));
 
-    const dupBtn = UI.iconButton(ICONS.copy, {
-      label: 'Duplicar skill',
-      size: 'sm',
-      onClick: () => aiSend('duplicateSkill', { skillId: sk.id }),
-    });
-
-    const delWrap = confirmingDel
-      ? h('div.ai-sk-del-confirm', null,
-          UI.button('Confirmar', {
-            variant: 'danger',
-            size: 'sm',
-            onClick: () => {
-              AI.skillConfirmDel = '';
-              aiSend('deleteSkill', { skillId: sk.id });
-              toast(`Skill "${sk.name}" removida`);
-            },
-          }),
-          UI.button('Cancelar', {
-            variant: 'ghost',
-            size: 'sm',
-            onClick: () => { AI.skillConfirmDel = ''; renderSkillsPage(); },
-          }),
-        )
-      : UI.iconButton(ICONS.trash, {
-          label: 'Excluir skill',
-          size: 'sm',
-          onClick: () => { AI.skillConfirmDel = sk.id; renderSkillsPage(); },
-        });
-
-    return h(`article.ai-sk-card${sk.enabled ? '' : '.paused'}${sk.pinned ? '.pinned' : ''}`, null,
-      h('div.ai-sk-card-top', null,
-        h('div.ai-sk-ico', { style: icoStyle }, svg(ico)),
-        h('div.ai-sk-title-wrap', null,
-          h('div.ai-sk-name-row', null,
-            h('h3.ai-sk-name', { title: sk.name }, sk.name),
-            slugChip,
-          ),
-        ),
-        h('div.ai-sk-top-ctrls', null, pinBtn, toggleEl),
-      ),
-      h('div.ai-sk-badges', null, ...badges),
-      sk.description ? h('p.ai-sk-desc', null, sk.description) : null,
-      sk.trigger
-        ? h('div.ai-sk-trigger', null,
-            h('span.k', null, 'Quando usar'),
-            h('span.v', null, sk.trigger),
-          )
-        : null,
-      sk.tags?.length
-        ? h('div.ai-sk-tags', null, ...sk.tags.slice(0, 6).map((t) => h('span.ai-sk-tag', null, `#${t}`)))
-        : null,
-      h('div.ai-sk-card-foot', null,
-        useBtn,
-        h('div.ai-sk-foot-acts', null, editBtn, dupBtn, delWrap),
-      ),
-    );
+    return h(`div.ai-ls-item${sk.enabled ? '' : '.off'}`, { oncontextmenu: (e) => { e.preventDefault(); openSkillMenu(sk, e.clientX, e.clientY); } },
+      h('div.ai-ls-row', null,
+        h('button.ai-ls-main', { type: 'button', title: sk.trigger ? `Quando usar: ${sk.trigger}` : '', onclick: () => openSkillModal({ skill: sk }) },
+          skillIconEl(sk),
+          h('span.ai-ls-txt', null,
+            h('b', null, h('span', null, sk.name), sk.pinned ? svg(ICONS.pin) : null, h('code', null, `/${sk.slug}`)),
+            h('small', null, sk.description || sk.trigger || skillCategoryLabel(sk.category)))),
+        h('div.ai-ls-end', null, h('span.ai-ls-side', { title: sk.useCount ? `Usada ${sk.useCount}x` : '' }, side), acts),
+        UI.toggle(!!sk.enabled, (on) => aiSend('toggleSkill', { skillId: sk.id, enabled: on }), { label: 'Ligada' })));
   }
 
   function buildExternalSkillsSection() {
@@ -8979,11 +8890,9 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
     if (pendingFiltered.length > 0) {
       extHeaderActs.push(
         UI.button(
-          AI.skillsMigratingAll ? 'Migrando…' : `Migrar todas (${pendingFiltered.length})`,
+          AI.skillsMigratingAll ? 'Trazendo…' : `Trazer todas (${pendingFiltered.length})`,
           {
-            variant: 'primary',
             size: 'sm',
-            icon: ICONS.arrowRightLeft,
             disabled: AI.skillsMigratingAll || !!AI.skillsMigratingPath,
             onClick: () => {
               AI.skillsMigratingAll = true;
@@ -8997,7 +8906,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       );
     }
     extHeaderActs.push(
-      UI.button('Reescanear', {
+      UI.button('Procurar de novo', {
         variant: 'ghost',
         size: 'sm',
         icon: ICONS.rotateCw,
@@ -9027,7 +8936,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       bodyNode = h('div.ai-sk-ext-empty', null,
         svg(ICONS.compass),
         h('div', null,
-          h('b', null, 'Nenhuma skill externa detectada neste PC'),
+          h('b', null, 'Nenhuma skill encontrada neste PC'),
           h('p', null, 'Escaneamos automaticamente ~/.claude/skills, ~/.claude/commands, ~/.codex/skills, ~/.agents/skills, ~/.gemini/antigravity/skills e as pastas dos seus projetos.'),
         ),
       );
@@ -9037,19 +8946,19 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
         h('span', null, 'Nenhuma skill detectada para este provedor.'),
       );
     } else {
-      bodyNode = h('div.ai-sk-ext-grid', null, ...filtered.map(buildExternalSkillCard));
+      bodyNode = h('div.ai-ls', null, ...filtered.map(buildExternalSkillCard));
     }
 
     return h('section.ai-sk-ext-sec', null,
       h('div.ai-sk-ext-head', null,
         h('div.ai-sk-ext-head-txt', null,
-          h('div.ai-conn-sec-lbl', null, 'DETECTADAS NESTE PC · CLAUDE CODE · CODEX · ANTIGRAVITY'),
+          h('div.ai-conn-sec-lbl', null, 'Encontradas neste PC'),
           h('p', null,
             pendingAll.length
-              ? `${pendingAll.length} skill${pendingAll.length > 1 ? 's' : ''} pronta${pendingAll.length > 1 ? 's' : ''} para migrar ao Solas e ficar universal para todos os agentes e provedores.`
+              ? `${pendingAll.length} skill${pendingAll.length > 1 ? 's' : ''} do Claude Code, Codex e Antigravity que ainda não ${pendingAll.length > 1 ? 'estão' : 'está'} no Solas.`
               : all.length
-                ? 'Todas as skills encontradas no PC já foram migradas para o Solas.'
-                : 'Traga skills já existentes nos seus CLIs locais para o formato universal do Solas com 1 clique.',
+                ? 'Todas já estão no Solas.'
+                : 'Skills do Claude Code, Codex e Antigravity aparecem aqui.',
           ),
         ),
         h('div.ai-sk-ext-acts', null, ...extHeaderActs),
@@ -9057,7 +8966,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       all.length
         ? h('div.ai-conn-cats', null,
             ...extFilters.map((f) =>
-              h(`button.ai-conn-cat${AI.skillExtFilter === f.id ? '.active' : ''}`, {
+              h(`button.ai-cat-pill${AI.skillExtFilter === f.id ? '.cur' : ''}`, {
                 onclick: () => { AI.skillExtFilter = f.id; renderSkillsPage(); },
               },
                 f.icon ? svg(f.icon) : null,
@@ -9073,53 +8982,26 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
 
   function buildExternalSkillCard(ext) {
     const busy = AI.skillsMigratingPath === ext.path || AI.skillsMigratingAll;
-    const originLbl = ext.originKind === 'project'
-      ? 'Projeto'
-      : ext.originKind === 'solas-profile'
-        ? 'Perfil Solas'
-        : 'Global do PC';
-
-    const previewBtn = UI.button('Ver', {
-      variant: 'ghost',
-      size: 'sm',
-      icon: ICONS.eye,
-      onClick: () => openExternalSkillPreviewModal(ext),
-    });
-
-    const actionEl = ext.alreadyMigrated
-      ? h('span.ai-sk-migrated-ok', null, svg(ICONS.check), h('span', null, 'Migrada'))
-      : UI.button(busy ? 'Migrando…' : 'Migrar para Solas', {
-          variant: 'primary',
-          size: 'sm',
-          icon: ICONS.arrowRightLeft,
-          disabled: busy,
-          onClick: () => {
-            AI.skillsMigratingPath = ext.path;
-            aiSend('migrateExternalSkill', { path: ext.path, source: ext.source });
-            renderSkillsPage();
-          },
-        });
-
-    return h(`article.ai-sk-ext-card${ext.alreadyMigrated ? '.done' : ''}`, null,
-      h('div.ai-sk-ext-top', null,
-        h(`span.ai-sk-prov-badge.prov-${ext.source}`, null,
-          svg(skillProviderIcon(ext.source)),
-          h('span', null, ext.sourceLabel || ext.source),
-        ),
-        h('span.ai-sk-pill.cat', null, originLbl),
-        ext.companionFiles?.length
-          ? h('span.ai-sk-pill.files', { title: ext.companionFiles.join(', ') },
-              svg(ICONS.fileText), h('span', null, `+${ext.companionFiles.length} arq.`))
-          : null,
-      ),
-      h('div.ai-sk-ext-title-row', null,
-        h('b.ai-sk-ext-name', { title: ext.name }, ext.name),
-        h('code.ai-sk-ext-slug', null, `/${ext.slug}`),
-      ),
-      ext.description ? h('p.ai-sk-ext-desc', null, ext.description) : null,
-      h('div.ai-sk-ext-path', { title: ext.path }, ext.displayPath || ext.path),
-      h('div.ai-sk-ext-foot', null, previewBtn, actionEl),
-    );
+    const origin = ext.originKind === 'project' ? 'Projeto' : ext.originKind === 'solas-profile' ? 'Perfil Solas' : 'Global';
+    const nFiles = ext.companionFiles?.length || 0;
+    return h(`div.ai-ls-item${ext.alreadyMigrated ? '.off' : ''}`, null,
+      h('div.ai-ls-row', null,
+        h('button.ai-ls-main', { type: 'button', title: ext.displayPath || ext.path, onclick: () => openExternalSkillPreviewModal(ext) },
+          h('span.ai-ls-ico', { title: ext.sourceLabel || ext.source }, svg(skillProviderIcon(ext.source))),
+          h('span.ai-ls-txt', null,
+            h('b', null, h('span', null, ext.name), h('code', null, `/${ext.slug}`)),
+            h('small', null, ext.description || ext.displayPath || ext.path))),
+        h('span.ai-ls-side', null, [origin, nFiles ? `+${nFiles} arq.` : ''].filter(Boolean).join(' · ')),
+        ext.alreadyMigrated
+          ? h('span.ai-ls-ok', null, svg(ICONS.check), 'No Solas')
+          : UI.button(busy ? 'Trazendo…' : 'Trazer', {
+              size: 'sm', disabled: busy,
+              onClick: () => {
+                AI.skillsMigratingPath = ext.path;
+                aiSend('migrateExternalSkill', { path: ext.path, source: ext.source });
+                renderSkillsPage();
+              },
+            })));
   }
 
   function openExternalSkillPreviewModal(ext) {
@@ -9142,8 +9024,8 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       h('div.ai-modal-foot', null,
         UI.button('Fechar', { variant: 'ghost', onClick: () => closeModal() }),
         ext.alreadyMigrated
-          ? h('span.ai-sk-migrated-ok', null, svg(ICONS.check), h('span', null, 'Já migrada para o Solas'))
-          : UI.button('Migrar para Solas Universal', {
+          ? h('span.ai-sk-migrated-ok', null, svg(ICONS.check), h('span', null, 'Já está no Solas'))
+          : UI.button('Trazer para o Solas', {
               variant: 'primary',
               icon: ICONS.arrowRightLeft,
               onClick: () => {
@@ -9180,13 +9062,13 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
     closeModal();
 
     const existing = opts?.skill || null;
-    const tpl = opts?.template || null;
-    const src = existing || tpl || {};
+    const src = existing || opts?.template || {};
 
     AI.skillModal = {
       id: existing?.id || '',
       isEdit: !!existing,
-      slugTouched: !!existing,
+      _slugTouched: !!existing,
+      _adv: false,
       name: src.name || '',
       slug: src.slug || '',
       description: src.description || '',
@@ -9201,436 +9083,193 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       color: src.color || '',
       enabled: existing ? !!existing.enabled : true,
       pinned: existing ? !!existing.pinned : false,
-      createdBy: existing?.createdBy || 'user',
-      createdByName: existing?.createdByName || '',
-      createdByProvider: existing?.createdByProvider || '',
-      migratedFrom: existing?.migratedFrom || '',
-      useCount: existing?.useCount || 0,
     };
 
-    const bodyEl = h('div.ai-modal-body.ai-sk-modal-body');
-    const modal = h('div.ai-modal.ai-sk-modal', { onclick: (e) => e.stopPropagation() },
-      h('div.ai-modal-hd', null,
-        h('div', null,
-          h('h3', null, existing ? 'Editar Skill Universal' : 'Nova Skill Universal'),
-          h('p', null, 'Disponível em Claude Code, OpenAI Codex, Antigravity e em todos os agentes do Solas'),
-        ),
-        UI.iconButton(ICONS.x, { label: 'Fechar', size: 'sm', onClick: () => closeModal() }),
-      ),
-      bodyEl,
-    );
-    const bg = h('div.ai-modal-bg', { onclick: () => closeModal() }, modal);
-    bg._kind = 'skill';
-    bg._body = bodyEl;
-    AI.modalEl = bg;
-    document.body.append(bg);
-    renderSkillModalBody();
-    Sound.play('open');
+    openEditor('skill', {
+      title: existing ? 'Editar skill' : 'Nova skill',
+      state: AI.skillModal,
+      render: renderSkillModalBody,
+      save: submitSkillModal,
+      actions: () => [
+        UI.button('Cancelar', { variant: 'ghost', onClick: () => AI.modalEl?._tryClose() }),
+        UI.button(existing ? 'Salvar' : 'Criar skill', { variant: 'primary', title: 'Ctrl+Enter', onClick: submitSkillModal }),
+      ],
+    });
+  }
+
+  function submitSkillModal() {
+    const m = AI.skillModal;
+    if (!m) return;
+    if (!m.name.trim()) { fmInvalid('name', 'Dê um nome à skill'); return; }
+    if (!m.instructions.trim()) { fmInvalid('instructions', 'Escreva o passo a passo da skill'); return; }
+    if (m.scope === 'agents' && !m.agentIds.length) { fmInvalid('scope', 'Escolha pelo menos um agente'); return; }
+    editorSend('saveSkill', {
+      id: m.id,
+      name: m.name.trim(),
+      slug: m.slug.trim() || skillSlugifyClient(m.name),
+      description: m.description.trim(),
+      trigger: m.trigger.trim(),
+      category: m.category,
+      activation: m.activation,
+      scope: m.scope,
+      agentIds: m.scope === 'agents' ? m.agentIds : [],
+      instructions: m.instructions.trim(),
+      tags: m.tagsText.split(',').map((s) => s.trim().replace(/^#/, '')).filter(Boolean),
+      icon: m.icon,
+      color: m.color,
+      enabled: !!m.enabled,
+      pinned: !!m.pinned,
+    });
+  }
+
+  function skillIconEl(sk) {
+    const el = h('span.ai-sk-ico', null, svg(ICONS[sk.icon] || ICONS.sparkles));
+    if (sk.color) el.style.setProperty('--sk-c', sk.color);
+    return el;
   }
 
   function renderSkillModalBody() {
-    const body = AI.modalEl?._body;
+    if (!AI.modalEl || AI.modalEl._kind !== 'skill' || !AI.skillModal) return;
+    UI.closeDropdown(true);
+    const bodyEl = AI.modalEl._body;
     const m = AI.skillModal;
-    if (!body || !m) return;
+    const render = renderSkillModalBody;
 
-    const nodes = [];
+    const look = fmLookBtn(skillIconEl(m), (paint) => [
+      h('div.ai-fm-icos', null, ...SKILL_ICONS.map((ic) => {
+        const b = UI.iconButton(ICONS[ic] || ICONS.sparkles, { label: ic, active: m.icon === ic, onClick: () => { m.icon = ic; render(); paint(); } });
+        return b;
+      })),
+      fmSwatches(SKILL_COLORS, m.color, (id) => { m.color = id; render(); paint(); }),
+    ]);
 
-    // Banner de autoria se criada por agente/chat ou migrada
-    if (m.isEdit && m.createdBy && m.createdBy !== 'user') {
-      const originBadge = buildSkillCreatorBadge(m);
-      nodes.push(
-        h('div.ai-sk-origin-banner', null,
-          originBadge,
-          h('span', null,
-            m.useCount > 0 ? `Usada ${m.useCount} vez${m.useCount === 1 ? '' : 'es'} no Solas.` : 'Pronta para uso universal em todos os provedores.',
-          ),
-        ),
-      );
-    }
-
-    // Nome + Slug
-    let slugInputEl = null;
-    const nameField = UI.field({
-      placeholder: 'Ex.: Revisor de Código Sênior',
-      value: m.name,
-      autofocus: !m.isEdit,
-      onInput: (val) => {
-        m.name = val;
-        if (!m.slugTouched) {
-          m.slug = val.trim() ? skillSlugifyClient(val) : '';
-          if (slugInputEl) slugInputEl.value = m.slug;
-        }
-      },
-    });
-    const slugField = UI.field({
-      placeholder: 'revisor-codigo-senior',
-      value: m.slug,
-      icon: ICONS.slash,
-      onInput: (val) => {
-        m.slugTouched = true;
-        m.slug = val;
-      },
-    });
-    slugInputEl = slugField.querySelector('input');
-
-    nodes.push(
-      h('div.ai-sk-row-2', null,
-        h('div.ai-sched-field', null, h('label', null, 'Nome da skill'), nameField),
-        h('div.ai-sched-field', null, h('label', null, 'Comando / Slug'), slugField),
-      ),
-    );
-
-    // Categoria (UI.select) + Ativação (UI.seg)
-    const catSel = UI.select(
-      SKILL_CATEGORIES.map((c) => [c.id, c.label]),
-      m.category,
-      (v) => { m.category = v; },
-      { label: 'Categoria' },
-    );
-    const actSeg = UI.seg([
-      ['auto', 'Automática'],
-      ['always', 'Sempre ativa'],
-      ['manual', 'Manual (/slug)'],
-    ], m.activation, (v) => {
-      m.activation = v;
-      renderSkillModalBody();
-    });
+    const slugF = UI.field({ value: m.slug, placeholder: 'revisor-de-codigo', onInput: (v) => { m._slugTouched = true; m.slug = v; } });
+    const count = h('small');
+    const paintCount = () => {
+      const n = Math.round(m.instructions.length / 4);
+      count.textContent = n ? `~${n.toLocaleString('pt-BR')} tokens` : '';
+    };
+    paintCount();
+    const agents = AI.agents || [];
     const actHint = m.activation === 'always'
-      ? 'Instruções completas injetadas automaticamente em todo turno.'
+      ? 'Entra inteira em toda conversa e gasta tokens sempre'
       : m.activation === 'manual'
-        ? `Ativada somente quando você digitar /${m.slug || 'slug'} ou pedir ao agente.`
-        : 'Leve no contexto: o agente vê o índice e carrega a skill sob demanda quando relevante (recomendado).';
+        ? `Só quando você digitar /${m.slug || 'comando'}`
+        : 'A IA lê o resumo e carrega a skill quando fizer sentido';
 
-    nodes.push(
-      h('div.ai-sk-row-2', null,
-        h('div.ai-sched-field', null, h('label', null, 'Categoria'), catSel),
-        h('div.ai-sched-field', null, h('label', null, 'Modo de ativação'), actSeg, h('small.ai-sk-hint', null, actHint)),
-      ),
-    );
-
-    // Descrição + Quando ativar
-    const descField = UI.field({
-      placeholder: 'Resumo curto (1-2 frases) que ajuda os modelos a saberem quando escolher esta skill…',
-      value: m.description,
-      onInput: (v) => { m.description = v; },
-    });
-    const trigField = UI.field({
-      placeholder: 'Ex.: Quando o usuário pedir code review, análise de PR, refatoração ou auditoria…',
-      value: m.trigger,
-      onInput: (v) => { m.trigger = v; },
-    });
-    nodes.push(
-      h('div.ai-sched-field', null, h('label', null, 'Descrição curta'), descField),
-      h('div.ai-sched-field', null, h('label', null, 'Quando ativar (gatilho / intenção)'), trigField),
-    );
-
-    // Instruções completas (Markdown)
-    const countLbl = h('span.ai-sk-ta-count');
-    const updateCount = () => {
-      const chars = (m.instructions || '').length;
-      const approxTok = Math.max(0, Math.round(chars / 4));
-      countLbl.textContent = `${chars} caracteres · ~${approxTok} tokens`;
-    };
-    updateCount();
-    const instrTa = h('textarea.ai-sched-ta.ai-sk-ta', {
-      placeholder: '## Objetivo\nDescreva o passo a passo, regras obrigatórias, checklists, formato de saída e exemplos…',
-      spellcheck: 'false',
-      oninput: (e) => { m.instructions = e.target.value; updateCount(); },
-    }, m.instructions);
-
-    nodes.push(
-      h('div.ai-sched-field', null,
-        h('div.ai-sk-lbl-row', null,
-          h('label', null, 'Instruções completas (Markdown)'),
-          countLbl,
-        ),
-        instrTa,
-      ),
-    );
-
-    // Escopo (Global vs Agentes específicos)
-    const scopeSeg = UI.seg([
-      ['global', 'Global (todos chats e agentes)'],
-      ['agents', 'Agentes específicos'],
-    ], m.scope, (v) => {
-      m.scope = v;
-      renderSkillModalBody();
-    });
-    const scopeBox = h('div.ai-sched-box', null,
-      h('div.ai-sched-field', null, h('label', null, 'Onde esta skill pode ser usada'), scopeSeg),
-    );
-    if (m.scope === 'agents') {
-      const agList = AI.agents || [];
-      if (!agList.length) {
-        scopeBox.append(h('small.ai-sk-hint', null, 'Você ainda não criou agentes especializados. A skill funcionará globalmente até selecionar agentes.'));
-      } else {
-        scopeBox.append(
-          h('div.ai-sk-agent-picks', null,
-            ...agList.map((ag) => {
-              const on = m.agentIds.includes(ag.id);
-              return h(`button.ai-sk-ag-pick${on ? '.on' : ''}`, {
-                type: 'button',
-                onclick: () => {
-                  if (on) m.agentIds = m.agentIds.filter((x) => x !== ag.id);
-                  else m.agentIds.push(ag.id);
-                  Sound.play('click');
-                  renderSkillModalBody();
-                },
-              }, makeAgentAvatarEl(ag, 'xs'), h('span', null, ag.name));
-            }),
-          ),
-        );
-      }
-    }
-    nodes.push(scopeBox);
-
-    // Tags + Aparência (Ícone & Cor com UI.swatch)
-    const tagsField = UI.field({
-      placeholder: 'review, arquitetura, typescript (separadas por vírgula)',
-      value: m.tagsText,
-      icon: ICONS.tag,
-      onInput: (v) => { m.tagsText = v; },
-    });
-
-    const iconPicker = h('div.ai-sk-icon-picks', null,
-      ...SKILL_ICONS.map((ic) =>
-        h(`button.ai-sk-icon-pick${m.icon === ic ? '.on' : ''}`, {
-          type: 'button',
-          title: ic,
-          onclick: () => { m.icon = ic; Sound.play('click'); renderSkillModalBody(); },
-        }, svg(ICONS[ic] || ICONS.sparkles)),
-      ),
-    );
-    const colorPicker = h('div.ai-sk-color-picks', null,
-      ...SKILL_COLORS.map((c) =>
-        UI.swatch(c.id || 'var(--accent)', {
-          active: m.color === c.id,
-          label: c.label,
-          onClick: () => { m.color = c.id; renderSkillModalBody(); },
-        }),
-      ),
-    );
-
-    nodes.push(
-      h('div.ai-sched-field', null, h('label', null, 'Tags (opcional)'), tagsField),
-      h('div.ai-sched-box', null,
-        h('div.ai-sk-row-2', null,
-          h('div.ai-sched-field', null, h('label', null, 'Ícone'), iconPicker),
-          h('div.ai-sched-field', null, h('label', null, 'Cor de destaque'), colorPicker),
-        ),
-        h('div.ai-sk-switches', null,
-          h('div.ai-sk-sw-item', null,
-            h('span', null, 'Skill ativa'),
-            UI.toggle(!!m.enabled, (v) => { m.enabled = v; }, { label: 'Skill ativa' }),
-          ),
-          h('div.ai-sk-sw-item', null,
-            h('span', null, 'Fixar no topo'),
-            UI.toggle(!!m.pinned, (v) => { m.pinned = v; }, { label: 'Fixar no topo' }),
-          ),
-        ),
-      ),
-    );
-
-    // Rodapé
-    const saveSkill = () => {
-      if (!m.name.trim()) { toast('Dê um nome para a skill'); return; }
-      if (!m.instructions.trim()) { toast('Escreva as instruções da skill'); return; }
-      const tags = (m.tagsText || '')
-        .split(',')
-        .map((s) => s.trim().replace(/^#/, ''))
-        .filter(Boolean);
-      aiSend('saveSkill', {
-        id: m.id,
-        name: m.name.trim(),
-        slug: (m.slug || '').trim() || skillSlugifyClient(m.name),
-        description: m.description.trim(),
-        trigger: m.trigger.trim(),
-        category: m.category,
-        activation: m.activation,
-        scope: m.scope,
-        agentIds: m.scope === 'agents' ? m.agentIds : [],
-        instructions: m.instructions.trim(),
-        tags,
-        icon: m.icon,
-        color: m.color,
-        enabled: !!m.enabled,
-        pinned: !!m.pinned,
-      });
-    };
-
-    nodes.push(
-      h('div.ai-modal-foot', null,
-        UI.button('Cancelar', { variant: 'ghost', onClick: () => closeModal() }),
-        UI.button(m.isEdit ? 'Salvar alterações' : 'Criar Skill Universal', {
-          variant: 'primary',
-          icon: ICONS.check,
-          onClick: saveSkill,
-        }),
-      ),
-    );
-
-    body.replaceChildren(...nodes);
+    bodyEl.replaceChildren(...[
+      h('div.ai-fm-id', { 'data-f': 'name' },
+        look,
+        h('div.ai-fm-id-t', null,
+          fmText('ai-fm-title', {
+            value: m.name, placeholder: 'Nome da skill', next: '.ai-fm-ta.sub',
+            onInput: (v) => {
+              m.name = v;
+              if (!m._slugTouched) { m.slug = v.trim() ? skillSlugifyClient(v) : ''; slugF.input.value = m.slug; }
+            },
+          }),
+          fmArea({ cls: '.sub', next: '.ai-fm-ta.line, .ai-fm-ta.big', value: m.description, placeholder: 'O que ela faz, em uma frase', onInput: (v) => { m.description = v; } }))),
+      m.activation === 'auto' ? fmBlock('trigger', 'Quando usar',
+        fmArea({ cls: '.line', next: '.ai-fm-ta.big', value: m.trigger, placeholder: 'Ex.: quando eu pedir revisão de código ou análise de um PR', onInput: (v) => { m.trigger = v; } })) : null,
+      fmBlock('instructions', ['Passo a passo', count], fmArea({
+        cls: '.big',
+        value: m.instructions,
+        placeholder: 'Escreva como explicaria para alguém fazer no seu lugar: a ordem, as regras e o formato da resposta.',
+        onInput: (v) => { m.instructions = v; paintCount(); },
+      })),
+      h('div.ai-fm-rows', null,
+        fmRow('Ativação', actHint,
+          UI.seg([['auto', 'Automática'], ['always', 'Sempre'], ['manual', 'Manual']], m.activation, (v) => { m.activation = v; render(); }, { size: 'sm' })),
+        agents.length || m.scope === 'agents' ? h('div.ai-fm-row-wrap', { 'data-f': 'scope' },
+          fmRow('Quem pode usar', '', UI.seg([['global', 'Todos'], ['agents', 'Só alguns agentes']], m.scope, (v) => { m.scope = v; render(); }, { size: 'sm' })),
+          m.scope === 'agents' ? h('div.ai-fm-picks', null, ...agents.map((a) => {
+            const on = m.agentIds.includes(a.id);
+            return fmPick(on, () => { m.agentIds = on ? m.agentIds.filter((x) => x !== a.id) : [...m.agentIds, a.id]; render(); }, makeAgentAvatarEl(a, 'xs'), h('span', null, a.name));
+          })) : null) : null),
+      fmMore(m, () => [`/${m.slug || 'comando'}`, skillCategoryLabel(m.category), m.pinned ? 'fixada' : ''].filter(Boolean).join(' · '),
+        fmRow('Comando', 'O que você digita no chat para chamar', h('span.ai-fm-slash', null, '/'), slugF),
+        fmRow('Categoria', '', UI.select(SKILL_CATEGORIES.map((c) => [c.id, c.label, { icon: ICONS[c.icon] }]), m.category, (v) => { m.category = v; }, { width: 180, label: 'Categoria' })),
+        fmRow('Tags', 'Separadas por vírgula', UI.field({ value: m.tagsText, placeholder: 'review, segurança', onInput: (v) => { m.tagsText = v; } })),
+        fmToggle('Fixar no topo da lista', '', m.pinned, (v) => { m.pinned = v; }),
+        fmToggle('Skill ligada', '', m.enabled, (v) => { m.enabled = v; })),
+    ].filter(Boolean));
   }
 
-  function renderConnectionsPage() {
+  function renderConnectionsPage({ keepForm = false } = {}) {
     if (!refs.connTopSlot) return;
     renderConnectionsNav();
-    if (refs.connSearchInput) {
-      refs.connSearchInput.placeholder = `Buscar conexão (${AI.connections.length} disponíveis)…`;
-    }
     renderConnectionsTop();
-    renderConnectionsCatalog();
+    // uma atualização de fundo não apaga a chave que está sendo colada
+    const typing = keepForm && refs.connCatalogEl.contains(document.activeElement) && document.activeElement.value;
+    if (!typing) renderConnectionsCatalog();
     renderConnectionsDetected();
-    renderConnectionsCustom();
+  }
+
+  const connMatches = (c) => {
+    const q = AI.connQuery.trim().toLowerCase();
+    return !q || `${c.name} ${c.kind} ${c.description || ''} ${c.category || ''} ${c.account || ''} ${c.url || ''}`.toLowerCase().includes(q);
+  };
+  const connSec = (label, count, ...kids) => h('section.ai-pg-sec', null, h('h2', null, label, count ? h('small', null, String(count)) : null), ...kids);
+  const connNeedsYou = (c) => c.enabled && c.status !== 'ok';
+
+  // App já conectado: a linha abre os detalhes; à direita, só o liga/desliga (ou "Reconectar" quando precisa).
+  function connRow(c) {
+    const busy = AI.connBusy === c.kind;
+    const err = (AI.connErrorKind === c.kind && AI.connError) || (c.status === 'error' && c.lastError) || '';
+    const sub = connNeedsYou(c)
+      ? (c.status === 'reconnect' ? 'O acesso venceu, entre de novo' : err || 'Não está respondendo')
+      : [c.custom && c.createdBy ? `por ${c.createdBy}` : '', c.account || c.serverName || c.description].filter(Boolean).join(' · ');
+    const sw = UI.toggle(c.enabled, (v) => {
+      c.enabled = v;
+      aiSend('toggleConnector', { kind: c.kind, enabled: v });
+      row.classList.toggle('off', !v);
+      renderConnectionsNav();
+      renderTopBar();
+    }, { label: `Usar ${c.name} nas conversas` });
+    sw.title = 'Usar nas conversas';
+    const row = h(`div.ai-cn${c.enabled ? '' : '.off'}`, null,
+      h('button.ai-cn-main', { type: 'button', title: err || null, onclick: () => openConnSheet(c.kind) },
+        connLogoEl(c),
+        h('span.ai-ls-txt', null, h('b', null, h('span', null, c.name)),
+          h('small', null, connNeedsYou(c) ? h('em.err', null, sub) : sub))),
+      c.enabled && c.status === 'reconnect'
+        ? UI.button(busy ? 'Aguardando…' : 'Reconectar', {
+            size: 'sm', disabled: busy,
+            onClick: () => { if (c.auth === 'oauth') startConnectorConnect(c, { mode: 'oauth' }); else openConnSheet(c.kind); },
+          })
+        : sw);
+    return row;
   }
 
   function renderConnectionsTop() {
-    if (!refs.connTopSlot) return;
-    refs.connTopSlot.replaceChildren();
+    if (!refs.connTopSlot || !refs.connHeadEl) return;
+    const lv = AI.connAuthLive;
+    const shown = AI.connections.filter((c) => (c.connected || c.custom) && !isGoogleApp(c));
+    const orphanErr = AI.connError && !AI.connSheetKind && !AI.connections.some((c) => c.kind === AI.connErrorKind) ? AI.connError : '';
+    refs.connHeadEl.replaceChildren(...[
+      h('div.ai-conn-head', null,
+        h('div.ai-conn-head-txt', null,
+          h('h1', null, 'Conexões'),
+          h('p', null, 'Apps que qualquer conversa ou agente pode usar.')),
+        h('div.ai-conn-head-acts', null, UI.button('Adicionar servidor MCP', { icon: ICONS.plus, onClick: () => openMcpModal() }))),
+      lv ? h('div.ai-conn-live', { role: 'status' },
+        h('span.ai-spinner'),
+        h('div.ai-conn-live-txt', null, `Autorize o ${lv.name || lv.kind} na aba que abriu`,
+          h('span.ai-conn-live-sub', null, 'Assim que você concluir, ele aparece aqui.')),
+        lv.url ? UI.button('Abrir aba', { size: 'sm', onClick: () => { if (typeof newTab === 'function') newTab(lv.url); } }) : null,
+        lv.url ? UI.button('Copiar link', { size: 'sm', variant: 'ghost', onClick: () => { navigator.clipboard?.writeText(lv.url); toast('Link copiado'); } }) : null,
+        UI.button('Cancelar', { size: 'sm', variant: 'ghost', onClick: () => cancelConnectorAuth() })) : null,
+      orphanErr ? h('div.ai-ls-err', { role: 'alert' }, svg(ICONS.triangleAlert), h('span', null, orphanErr)) : null,
+    ].filter(Boolean));
 
-    const connectedOfficial = AI.connections.filter((c) => c.connected && !c.custom);
-    const customList = AI.connections.filter((c) => c.custom);
-    const activeOfficialN = connectedOfficial.filter((c) => c.enabled && c.status === 'ok').length;
-    const activeCustomN = customList.filter((c) => c.enabled && c.status === 'ok').length;
-
-    const buildConnectedCard = (c) => {
-      const st = connStatusInfo(c);
-      const busy = AI.connBusy === c.kind;
-      const subTxt = c.account || c.serverName || c.description;
-
-      const gearBtn = h('button.ai-conn-gear', {
-        title: 'Detalhes e ferramentas',
-        onclick: (e) => { e.stopPropagation(); openConnSheet(c.kind); },
-      }, svg(ICONS.settings));
-
-      const sw = UI.toggle(c.enabled, (v) => {
-        c.enabled = v;
-        aiSend('toggleConnector', { kind: c.kind, enabled: v });
-        renderConnectionsTop();
-        renderConnectionsNav();
-        renderTopBar();
-      }, { label: `Ativar ${c.name} nas conversas` });
-      sw.title = c.enabled ? 'Ativo nas conversas (clique para pausar)' : 'Pausado (clique para ativar)';
-      sw.addEventListener('click', (e) => e.stopPropagation());
-
-      const footRight = c.status === 'reconnect'
-        ? h('button.ai-conn-btn', {
-            disabled: busy,
-            onclick: (e) => {
-              e.stopPropagation();
-              if (c.auth === 'oauth') startConnectorConnect(c, { mode: 'oauth' });
-              else openConnSheet(c.kind);
-            },
-          }, svg(ICONS.rotateCw), h('span', null, busy ? 'Aguardando…' : 'Reconectar'))
-        : sw;
-
-      const pills = [];
-      if (c.custom) {
-        pills.push(h('span.ai-conn-pill', null, (c.transport || 'mcp').toUpperCase()));
-        if (c.createdBy) {
-          pills.push(h('span.ai-conn-pill.open', { title: `Criado pelo agente ${c.createdBy}` }, `por ${c.createdBy}`));
-        }
-      }
-
-      return h(`div.ai-conn-card${!c.enabled ? '.paused' : ''}`, {
-        style: 'cursor:pointer',
-        onclick: () => openConnSheet(c.kind),
-      },
-        h('div.ai-conn-top', null,
-          connLogoEl(c),
-          h('div.ai-conn-meta', null,
-            h('div.ai-conn-name-row', null, h('span.ai-conn-name', null, c.name), ...pills),
-            h('div.ai-conn-sub', { title: subTxt }, subTxt),
-          ),
-          gearBtn,
-        ),
-        h('div.ai-conn-foot', null,
-          h(`div.ai-conn-status${st.cls ? '.' + st.cls : ''}`, null,
-            h(`span.ai-conn-dot${st.dot ? '.' + st.dot : ''}`),
-            h('span', null, st.text),
-          ),
-          footRight,
-        ),
-        (c.status === 'error' && c.lastError)
-          ? h('div.ai-conn-err', null, c.lastError)
-          : (AI.connErrorKind === c.kind && AI.connError && !AI.connSheetKind
-              ? h('div.ai-conn-err', null, AI.connError)
-              : null),
-      );
-    };
-
-    const head = h('div.ai-conn-head', null,
-      h('div.ai-conn-head-txt', null,
-        h('div.ai-conn-eyebrow', null, 'Conexões'),
-        h('h1', null, 'Conexões & MCP'),
-        h('p', null, 'Conecte seus apps e servidores MCP — Claude Code, Codex, Antigravity e sua Equipe de agentes passam a usar automaticamente em qualquer conversa.'),
-      ),
-      h('div.ai-conn-head-acts', null,
-        UI.button('Servidor MCP', {
-          icon: ICONS.plus,
-          onClick: () => refs.connCustomEl?.scrollIntoView({ behavior: 'smooth', block: 'center' }),
-        }),
-      ),
-    );
-    refs.connTopSlot.append(head);
-
-    // Banner live quando aguardando login OAuth na aba
-    if (AI.connAuthLive) {
-      const lv = AI.connAuthLive;
-      refs.connTopSlot.append(
-        h('div.ai-conn-live', null,
-          h('span.ai-spinner'),
-          h('div.ai-conn-live-txt', null,
-            `Aguardando autorização do ${lv.name || lv.kind}…`,
-            h('span.ai-conn-live-sub', null, 'Conclua o login na aba aberta no Solas e volte aqui.'),
-          ),
-          lv.url
-            ? h('button.ai-conn-btn.primary', {
-                onclick: () => { if (typeof newTab === 'function') newTab(lv.url); },
-              }, svg(ICONS.externalLink), h('span', null, 'Abrir aba'))
-            : null,
-          lv.url
-            ? h('button.ai-conn-btn', {
-                onclick: () => { navigator.clipboard?.writeText(lv.url); toast('Link copiado'); },
-              }, svg(ICONS.copy), h('span', null, 'Copiar'))
-            : null,
-          h('button.ai-conn-btn.ghost', { onclick: () => cancelConnectorAuth() }, 'Cancelar'),
-        ),
-      );
-    }
-
-    // Seção 1: CONECTADOS · N (apps do catálogo)
-    if (connectedOfficial.length) {
-      const grid = h('div.ai-conn-grid');
-      for (const c of connectedOfficial) grid.append(buildConnectedCard(c));
-      refs.connTopSlot.append(
-        h('section.ai-conn-sec', null,
-          h('div.ai-conn-sec-hd', null,
-            h('span.ai-conn-sec-lbl', null,
-              `CONECTADOS · ${connectedOfficial.length}${activeOfficialN < connectedOfficial.length ? ` (${activeOfficialN} ativo${activeOfficialN === 1 ? '' : 's'})` : ''}`,
-            ),
-          ),
-          grid,
-        ),
-      );
-    }
-
-    // Seção 2: CONECTORES CUSTOMIZADOS · N (criados por você ou pelo Braço Direito / agentes)
-    if (customList.length) {
-      const cgrid = h('div.ai-conn-grid');
-      for (const c of customList) cgrid.append(buildConnectedCard(c));
-      refs.connTopSlot.append(
-        h('section.ai-conn-sec', null,
-          h('div.ai-conn-sec-hd', null,
-            h('span.ai-conn-sec-lbl', null,
-              `CONECTORES CUSTOMIZADOS · ${customList.length}${activeCustomN < customList.length ? ` (${activeCustomN} ativo${activeCustomN === 1 ? '' : 's'})` : ''}`,
-            ),
-            h('span.ai-conn-sec-hint', null, 'Disponíveis para Claude Code, Codex, Antigravity e Equipe'),
-          ),
-          cgrid,
-        ),
-      );
-    }
+    // quem precisa de você vem primeiro
+    const sorted = (list) => list.filter(connMatches).sort((a, b) => connNeedsYou(b) - connNeedsYou(a));
+    const apps = sorted(shown.filter((c) => !c.custom)), mcps = sorted(shown.filter((c) => c.custom));
+    refs.connTopSlot.replaceChildren(...[
+      apps.length ? connSec('Conectados', apps.length, h('div.ai-cn-grid', null, ...apps.map(connRow))) : null,
+      mcps.length ? connSec('Servidores MCP', mcps.length, h('div.ai-cn-grid', null, ...mcps.map(connRow))) : null,
+    ].filter(Boolean));
+    refs.connTopSlot.hidden = !apps.length && !mcps.length;
   }
 
   // Créditos/uso de uma conta nativa (connect.Usage: plan, used, limit, unit, resets_at)
@@ -9732,58 +9371,22 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
   function buildCatalogTile(c) {
     const busy = AI.connBusy === c.kind;
     const expanded = AI.connExpanded === c.kind;
-    const isOpen = c.auth === 'none' && c.transport === 'http';
-    const isStdio = c.transport === 'stdio';
     const needsForm = c.auth === 'token' || c.auth === 'otp' || c.auth === 'browser' || (c.envFields && c.envFields.length > 0) || !!c.argPrompt;
 
-    let badge = null;
-    if (isOpen) badge = h('span.ai-conn-pill.open', null, '1 clique');
-    else if (isStdio) badge = h('span.ai-conn-pill', null, 'Local');
-    else if (c.auth === 'token') badge = h('span.ai-conn-pill', null, 'API Key');
-
-    const acts = h('div.ai-conn-acts');
-    if (!expanded) {
-      const primaryBtn = h('button.ai-conn-btn', {
-        disabled: busy || (!!AI.connBusy && AI.connBusy !== c.kind),
-        onclick: () => {
+    const showForm = () => { AI.connError = ''; AI.connErrorKind = ''; AI.connExpanded = c.kind; renderConnectionsCatalog(); };
+    const acts = expanded ? null : h('div.ai-cn-acts', null,
+      !busy && c.supportsTokenFallback && !needsForm
+        ? h('button.ai-ls-ib', { type: 'button', title: 'Conectar com chave de API', 'aria-label': `Conectar ${c.name} com chave de API`, onclick: showForm }, svg(ICONS.lock)) : null,
+      busy && c.auth === 'oauth' ? UI.button('Cancelar', { variant: 'ghost', size: 'sm', onClick: () => cancelConnectorAuth() }) : null,
+      UI.button(busy ? (c.auth === 'oauth' ? 'Aguardando aba…' : 'Conectando…') : 'Conectar', {
+        size: 'sm', disabled: !!AI.connBusy,
+        onClick: () => {
+          if (needsForm) { showForm(); return; }
           AI.connError = '';
           AI.connErrorKind = '';
-          if (needsForm) {
-            AI.connExpanded = c.kind;
-            renderConnectionsCatalog();
-          } else {
-            startConnectorConnect(c, { mode: c.auth === 'oauth' ? 'oauth' : '' });
-          }
+          startConnectorConnect(c, { mode: c.auth === 'oauth' ? 'oauth' : '' });
         },
-      },
-        busy ? h('span.ai-spinner', { style: 'width:12px;height:12px;border-width:1.6px' }) : svg(ICONS.plus),
-        h('span', null, busy ? (c.auth === 'oauth' ? 'Aguardando aba…' : 'Conectando…') : 'Conectar'),
-      );
-      acts.append(primaryBtn);
-
-      if (busy && c.auth === 'oauth') {
-        acts.append(h('button.ai-conn-btn.ghost', { onclick: () => cancelConnectorAuth() }, 'Cancelar'));
-      } else if (!busy && c.supportsTokenFallback) {
-        acts.append(
-          h('button.ai-conn-btn.ghost', {
-            title: 'Conectar usando uma chave de API / token',
-            onclick: () => { AI.connExpanded = c.kind; renderConnectionsCatalog(); },
-          }, 'Chave API'),
-        );
-      }
-
-      if (c.custom && !busy) {
-        acts.append(
-          h('button.ai-conn-btn.ghost.danger', {
-            style: 'margin-left:auto',
-            onclick: () => {
-              aiSend('disconnectConnector', { kind: c.kind, removeCustom: true });
-              toast(`${c.name} removido`);
-            },
-          }, 'Remover'),
-        );
-      }
-    }
+      }));
 
     let expandEl = null;
     if (expanded && c.auth === 'otp') {
@@ -9797,7 +9400,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
         expandEl.append(
           h('button.ai-conn-link', {
             onclick: () => { if (typeof newTab === 'function') newTab(c.helpUrl); },
-          }, 'Abrir página da chave / painel ↗'),
+          }, 'Pegar a chave no site'),
         );
       }
 
@@ -9874,241 +9477,114 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       setTimeout(() => (tokenInput || argInput || Object.values(envInputs)[0])?.focus(), 20);
     }
 
-    return h('div.ai-conn-card', null,
-      h('div.ai-conn-top', null,
+    return h(`div.ai-cn${expanded ? '.open' : ''}`, null,
+      h('div.ai-cn-main', { title: c.description || null },
         connLogoEl(c),
-        h('div.ai-conn-meta', null,
-          h('div.ai-conn-name-row', null,
-            h('span.ai-conn-name', null, c.name),
-            badge,
-          ),
-          h('div.ai-conn-desc', { title: c.description }, c.description),
-        ),
-      ),
+        h('span.ai-ls-txt', null, h('b', null, h('span', null, c.name)), h('small', null, c.description))),
       acts,
-      AI.connErrorKind === c.kind && AI.connError ? h('div.ai-conn-err', null, AI.connError) : null,
+      AI.connErrorKind === c.kind && AI.connError ? h('div.ai-ls-err', { role: 'alert' }, svg(ICONS.triangleAlert), h('span', null, AI.connError)) : null,
       expandEl,
     );
   }
 
   function renderConnectionsCatalog() {
-    if (!refs.connCatalogEl || !refs.connCatsEl) return;
-    refs.connCatalogEl.replaceChildren();
-    refs.connCatsEl.replaceChildren();
-
-    const available = AI.connections.filter((c) => !c.connected && !c.custom);
-    const cats = [];
-    for (const c of available) {
-      const cat = c.category || 'Outros';
-      if (!cats.includes(cat)) cats.push(cat);
-    }
+    if (!refs.connCatalogEl) return;
+    const available = AI.connections.filter((c) => !c.connected && !c.custom && !isGoogleApp(c));
+    const catOf = (c) => c.category || 'Outros';
+    const cats = [...new Set(available.map(catOf))];
     if (AI.connCat && !cats.includes(AI.connCat)) AI.connCat = '';
+    const q = AI.connQuery.trim();
+    const list = available.filter((c) => (q || !AI.connCat || catOf(c) === AI.connCat) && connMatches(c));
+    const pill = (id, label) => h(`button.ai-cat-pill${AI.connCat === id ? '.cur' : ''}`, {
+      'aria-pressed': String(AI.connCat === id), onclick: () => { AI.connCat = id; renderConnectionsCatalog(); },
+    }, label);
+    const anyHit = list.length || AI.connections.some((c) => (c.connected || c.custom) && !isGoogleApp(c) && connMatches(c));
 
-    // Pills de filtro de categoria
-    const addCatPill = (id, label) => {
-      refs.connCatsEl.append(
-        h(`button.ai-cat-pill${AI.connCat === id ? '.cur' : ''}`, {
-          onclick: () => { AI.connCat = id; renderConnectionsCatalog(); },
-        }, label),
-      );
-    };
-    addCatPill('', `Todos (${available.length})`);
-    for (const cat of cats) addCatPill(cat, cat);
-
-    const q = AI.connQuery.trim().toLowerCase();
-    const filtered = available.filter((c) => {
-      if (AI.connCat && (c.category || 'Outros') !== AI.connCat) return false;
-      if (!q) return true;
-      return `${c.name} ${c.kind} ${c.description} ${c.category} ${c.url}`.toLowerCase().includes(q);
-    });
-
-    if (!filtered.length) {
-      refs.connCatalogEl.append(
-        h('div', { style: 'font:13px/1.5 var(--font);color:var(--ai-text3);padding:8px 2px' },
-          q
-            ? `Nenhuma conexão encontrada para "${AI.connQuery}". Se o app tem um servidor MCP, adicione pelo endereço ou comando abaixo.`
-            : 'Todas as conexões desta categoria já estão conectadas!',
-        ),
-      );
+    if (!list.length) {
+      refs.connCatalogEl.replaceChildren(...(q && !anyHit
+        ? [h('p.ai-fm-hint', null, `Nada com “${q}”. Se o app tem um servidor MCP, dá para adicionar pelo endereço.`)] : []));
       return;
     }
-
-    const byCat = new Map();
-    for (const c of filtered) {
-      const cat = c.category || 'Outros';
-      if (!byCat.has(cat)) byCat.set(cat, []);
-      byCat.get(cat).push(c);
-    }
-
-    for (const [cat, list] of byCat) {
-      const grid = h('div.ai-conn-grid');
-      for (const c of list) grid.append(buildCatalogTile(c));
-      refs.connCatalogEl.append(
-        h('section.ai-conn-sec', null,
-          h('div.ai-conn-sec-hd', null, h('span.ai-conn-sec-lbl', null, cat)),
-          grid,
-        ),
-      );
-    }
+    const groups = q || AI.connCat ? [['', list]] : cats.map((cat) => [cat, list.filter((c) => catOf(c) === cat)]);
+    refs.connCatalogEl.replaceChildren(connSec('Adicionar', list.length,
+      !q && cats.length > 1 ? h('div.ai-conn-cats', null, pill('', 'Tudo'), ...cats.map((cat) => pill(cat, cat))) : null,
+      ...groups.flatMap(([cat, l]) => [
+        cat && cats.length > 1 ? h('h3.ai-cn-cat', null, cat) : null,
+        h('div.ai-cn-grid', null, ...l.map(buildCatalogTile)),
+      ])));
   }
 
   function renderConnectionsDetected() {
     if (!refs.connDetectEl) return;
-    refs.connDetectEl.replaceChildren();
     const avail = (AI.localMcps || []).filter((s) => !s.alreadyAdded);
-    if (!avail.length) return;
-
-    const list = h('div.ai-conn-detect-list');
-    for (const srv of avail) {
-      list.append(
-        h('div.ai-conn-detect-chip', null,
-          h('span', null, srv.name),
-          h('span.ai-conn-detect-src', null, srv.source),
-          h('button.ai-conn-btn', {
-            style: 'height:23px;padding:0 8px;font-size:11px',
-            disabled: !!AI.connBusy,
-            onclick: () => {
-              AI.connBusy = '__custom';
-              aiSend('importLocalMcp', {
-                name: srv.name,
-                transport: srv.transport,
-                url: srv.url,
-                command: srv.command,
-                args: srv.args,
-              });
-              toast(`Importando ${srv.name}…`);
-              renderConnectionsPage();
-            },
-          }, 'Importar'),
-        ),
-      );
-    }
-
-    refs.connDetectEl.append(
-      h('div.ai-conn-detect', null,
-        h('div.ai-conn-sec-lbl', null, 'DETECTADOS NESTE PC (CLAUDE / CODEX)'),
-        list,
-      ),
-    );
+    refs.connDetectEl.replaceChildren(...(avail.length ? [connSec('Encontrados neste PC', avail.length,
+      h('div.ai-cn-grid', null, ...avail.map((srv) => h('div.ai-cn', null,
+        h('div.ai-cn-main', null, h('span.ai-ls-ico', null, svg(ICONS.server)),
+          h('span.ai-ls-txt', null, h('b', null, h('span', null, srv.name)), h('small', null, `Configurado no ${srv.source}`))),
+        UI.button('Importar', {
+          size: 'sm', disabled: !!AI.connBusy,
+          onClick: () => {
+            AI.connBusy = '__custom';
+            aiSend('importLocalMcp', { name: srv.name, transport: srv.transport, url: srv.url, command: srv.command, args: srv.args });
+            toast(`Importando ${srv.name}…`);
+            renderConnectionsPage();
+          },
+        })))))] : []));
   }
 
-  function renderConnectionsCustom() {
-    if (!refs.connCustomEl) return;
-    refs.connCustomEl.replaceChildren();
-
-    const isHttp = AI.connCustomTab === 'http';
-    const busy = AI.connBusy === '__custom';
-
-    const tabs = h('div.ai-conn-tabs', null,
-      h(`button.ai-conn-tab${isHttp ? '.cur' : ''}`, {
-        onclick: () => { AI.connCustomTab = 'http'; renderConnectionsCustom(); },
-      }, 'Remoto (HTTP)'),
-      h(`button.ai-conn-tab${!isHttp ? '.cur' : ''}`, {
-        onclick: () => { AI.connCustomTab = 'stdio'; renderConnectionsCustom(); },
-      }, 'Local (Stdio)'),
-    );
-
-    const card = h('div.ai-conn-custom', null,
-      h('div.ai-conn-custom-hd', null,
-        h('div', null,
-          h('div.ai-conn-sec-lbl', null, 'ADICIONAR SERVIDOR MCP PERSONALIZADO'),
-          h('div', { style: 'margin-top:5px;font:12.5px/1.45 var(--font);color:var(--ai-text3)' },
-            isHttp
-              ? 'Cole o endereço de qualquer servidor MCP remoto (https://…). O Solas detecta automaticamente se é aberto, OAuth de 1 clique ou Bearer Token.'
-              : 'Execute qualquer servidor MCP local via npx, uvx, node, python ou executável e use diretamente no Claude Code e no Codex.',
-          ),
-        ),
-        tabs,
-      ),
-    );
-
-    if (isHttp) {
-      const urlInp = h('input.ai-conn-inp', {
-        style: 'flex:2;min-width:220px',
-        type: 'text',
-        placeholder: 'https://mcp.exemplo.com/mcp',
-        spellcheck: 'false',
-      });
-      const nameInp = h('input.ai-conn-inp', {
-        style: 'flex:1;min-width:140px',
-        type: 'text',
-        placeholder: 'Nome (opcional)',
-        spellcheck: 'false',
-      });
-      const tokInp = h('input.ai-conn-inp', {
-        style: 'flex:1;min-width:170px',
-        type: 'password',
-        placeholder: 'Bearer Token / API Key (opcional)',
-        spellcheck: 'false',
-      });
-      const addHttp = () => {
-        const u = urlInp.value.trim();
-        if (!u) { toast('Cole o endereço https:// do servidor MCP'); return; }
-        AI.connBusy = '__custom';
-        AI.connError = '';
-        AI.connErrorKind = '';
-        aiSend('addCustomHttpMcp', { url: u, name: nameInp.value.trim(), token: tokInp.value.trim() });
-        renderConnectionsCustom();
-      };
-      urlInp.onkeydown = (e) => { if (e.key === 'Enter') addHttp(); };
-      tokInp.onkeydown = (e) => { if (e.key === 'Enter') addHttp(); };
-
-      card.append(
-        h('div.ai-conn-custom-row', null,
-          urlInp,
-          nameInp,
-          tokInp,
-          h('button.ai-conn-btn.primary', { disabled: busy, onclick: addHttp },
-            busy ? h('span.ai-spinner', { style: 'width:11px;height:11px;border-width:1.6px;border-top-color:#0c0d10' }) : svg(ICONS.plus),
-            h('span', null, busy ? 'Conectando…' : 'Adicionar'),
-          ),
-        ),
-      );
-    } else {
-      const nameInp = h('input.ai-conn-inp', { type: 'text', placeholder: 'Nome (ex.: Meu Servidor)', spellcheck: 'false' });
-      const cmdInp = h('input.ai-conn-inp', { type: 'text', placeholder: 'Comando (ex.: npx, uvx, node, python)', spellcheck: 'false' });
-      const argsInp = h('input.ai-conn-inp', { type: 'text', placeholder: 'Argumentos separados por espaço (ex.: -y @org/mcp-server)', spellcheck: 'false' });
-      const envTa = h('textarea.ai-conn-ta', { placeholder: 'Variáveis de ambiente opcionais (uma por linha):\nAPI_KEY=valor', spellcheck: 'false' });
-
-      const addStdio = () => {
-        const cmd = cmdInp.value.trim();
-        if (!cmd) { toast('Informe o comando (ex.: npx)'); return; }
-        const rawArgs = argsInp.value.trim();
-        const args = rawArgs ? (rawArgs.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || []).map((a) => a.replace(/^["']|["']$/g, '')) : [];
+  function openMcpModal() {
+    closePopover(); closeCtx(); closeModal();
+    const m = { via: 'http', url: '', name: '', token: '', command: '', args: '', env: '' };
+    const addBtn = UI.button('Adicionar', { variant: 'primary', onClick: () => save() });
+    const input = (key, placeholder, secret) => {
+      const f = UI.field({ value: m[key], placeholder, onInput: (v) => { m[key] = v; } });
+      if (secret) { f.input.type = 'password'; f.input.autocomplete = 'off'; }
+      return f;
+    };
+    const render = () => {
+      const env = fmArea({ cls: '.mono', value: m.env, placeholder: 'API_KEY=valor', onInput: (v) => { m.env = v; } });
+      AI.modalEl._body.replaceChildren(...[
+        UI.seg([['http', 'Pelo endereço'], ['stdio', 'Rodar neste PC']], m.via, (v) => { m.via = v; render(); }),
+        ...(m.via === 'http'
+          ? [fmBlock('main', 'Endereço', input('url', 'https://mcp.exemplo.com/mcp'), h('p.ai-fm-hint', null, 'Se ele pedir login, o Solas abre uma aba para você autorizar.')),
+              fmBlock('token', ['Chave de acesso', h('small', null, 'só se ele pedir')], input('token', 'Token ou API key', true))]
+          : [fmBlock('main', 'Comando', input('command', 'npx, uvx, node, python…')),
+              fmBlock('args', 'Argumentos', input('args', '-y @org/mcp-server')),
+              fmBlock('env', ['Variáveis de ambiente', h('small', null, 'uma por linha')], env)]),
+        fmBlock('name', ['Nome', h('small', null, 'opcional')], input('name', 'Como ele aparece na lista')),
+      ]);
+      setTimeout(() => AI.modalEl?._kind === 'mcp' && AI.modalEl._body.querySelector('[data-f="main"] input')?.focus(), 40);
+    };
+    const save = () => {
+      if (AI.modalEl?._busy) return;
+      const main = (m.via === 'http' ? m.url : m.command).trim();
+      if (!main) { fmInvalid('main', m.via === 'http' ? 'Cole o endereço do servidor' : 'Diga qual comando abre o servidor'); return; }
+      AI.connBusy = '__custom';
+      AI.connError = '';
+      AI.connErrorKind = '';
+      if (m.via === 'http') editorSend('addCustomHttpMcp', { url: main, name: m.name.trim(), token: m.token.trim() });
+      else {
+        const args = (m.args.trim().match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || []).map((a) => a.replace(/^["']|["']$/g, ''));
         const env = {};
-        for (const line of envTa.value.split('\n')) {
-          const idx = line.indexOf('=');
-          if (idx > 0) {
-            const k = line.slice(0, idx).trim();
-            const v = line.slice(idx + 1).trim();
-            if (k) env[k] = v;
-          }
+        for (const l of m.env.split('\n')) {
+          const i = l.indexOf('=');
+          if (i > 0 && l.slice(0, i).trim()) env[l.slice(0, i).trim()] = l.slice(i + 1).trim();
         }
-        AI.connBusy = '__custom';
-        AI.connError = '';
-        AI.connErrorKind = '';
-        aiSend('addCustomStdioMcp', { name: nameInp.value.trim(), command: cmd, args, env });
-        renderConnectionsCustom();
-      };
-
-      card.append(
-        h('div.ai-conn-custom-grid', null, nameInp, cmdInp),
-        argsInp,
-        envTa,
-        h('div.ai-conn-acts', { style: 'justify-content:flex-end' },
-          h('button.ai-conn-btn.primary', { disabled: busy, onclick: addStdio },
-            busy ? h('span.ai-spinner', { style: 'width:11px;height:11px;border-width:1.6px;border-top-color:#0c0d10' }) : svg(ICONS.plus),
-            h('span', null, busy ? 'Testando servidor…' : 'Adicionar e testar'),
-          ),
-        ),
-      );
-    }
-
-    if (AI.connErrorKind === '__custom' && AI.connError) {
-      card.append(h('div.ai-conn-err', null, AI.connError));
-    }
-
-    refs.connCustomEl.append(card);
+        editorSend('addCustomStdioMcp', { name: m.name.trim(), command: main, args, env });
+      }
+      // instalar e testar um servidor pode demorar: o rodapé só destrava com a resposta
+      clearTimeout(AI.modalEl._busyT);
+      addBtn.replaceChildren(h('span.ai-voice-spin'), h('span', null, 'Conectando…'));
+    };
+    openEditor('mcp', {
+      title: 'Adicionar servidor MCP', state: m, render, save,
+      actions: () => [UI.button('Cancelar', { variant: 'ghost', onClick: () => AI.modalEl?._tryClose() }), addBtn],
+    });
+    AI.modalEl._fail = (msg) => {
+      AI.modalEl._setBusy(false);
+      addBtn.replaceChildren(h('span', null, 'Adicionar'));
+      if (msg) fmInvalid('main', msg);
+    };
   }
 
   /* ───────────────────────────── ⭐ Sheet de Detalhes & Ferramentas do Conector ───────────────────────────── */
@@ -10167,6 +9643,15 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       bodyEl.append(h('div.ai-conn-sheet-url', null, endpoint));
     }
 
+    if (isGoogleApp(c)) {
+      bodyEl.append(
+        UI.note('Usa as contas e permissões do Google.'),
+        UI.actions(UI.button('Abrir Google', { icon: ICONS.settings, onClick: () => openConnSheet('google') })),
+      );
+      appendConnTools(bodyEl, c);
+      return;
+    }
+
     const sw = UI.toggle(c.enabled, (v) => {
       c.enabled = v;
       aiSend('toggleConnector', { kind: c.kind, enabled: v });
@@ -10219,7 +9704,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       ),
     );
 
-    // WhatsApp do Solas: "Só leitura" desliga o envio pelos agentes (guardado no Rust, src/whatsapp/bridge.rs)
+    // WhatsApp do Solas: "Só leitura" desliga o envio pelos agentes (guardado no Rust, src/wa_web.rs)
     if (c.kind === 'whatsapp' && typeof WhatsappUI !== 'undefined') {
       const shown = WhatsappUI.aiReadOnly();
       const ro = UI.toggle(shown, (v) => send({ t: 'whatsapp', op: 'aiReadOnly', on: v }), { label: 'Só leitura' });
@@ -10379,6 +9864,20 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       );
     }
 
+    const kids = c.kind === 'google' ? AI.connections.filter(isGoogleApp) : [];
+    if (kids.length) {
+      bodyEl.append(
+        h('div.ai-conn-sec-lbl', null, `Apps · ${kids.length}`),
+        UI.note('Se um app pedir permissão, clique em Reconectar e marque todas as caixas.'),
+        h('div.ai-conn-apps', null, ...kids.map((k) => h('button.ai-conn-app', { type: 'button', title: k.description, onclick: () => openConnSheet(k.kind) },
+          connLogoEl(k), h('span', null, k.name), h('small', null, `@${k.kind}`)))),
+      );
+      return;
+    }
+    appendConnTools(bodyEl, c);
+  }
+
+  function appendConnTools(bodyEl, c) {
     const tools = c.tools || [];
     if (tools.length) {
       const writeN = tools.filter((t) => !t.readOnly || t.destructive).length;
@@ -10493,6 +9992,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       refs.input?.focus();
       return;
     }
+    AI.doneUnseen.delete(convId);
     AI.activeConv = null;
     AI.activeProjectId = AI.conversations.find(c => c.id === convId)?.projectId || '';
     AI.activeConvId = convId;
@@ -10825,10 +10325,24 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
     return `<a class="ai-ref-pill path" data-ref-type="path" data-path="${escHtml(clean)}" title="${escHtml(clean)}"><span class="ai-ref-ico">${ico}</span><span class="ai-ref-lbl">${escHtml(lbl)}</span></a>`;
   }
 
+  function buildDocPillHtml(x, { removable = false } = {}) {
+    const t = String(x.title || 'Documento').replace(/[[\]()]/g, '');
+    return `<span class="ai-ref-pill doc" data-ref-type="doc" data-doc-id="${escHtml(x.id)}" data-token="[${escHtml(t)}](doc:${escHtml(x.id)})" title="${escHtml(t)}"${removable ? ' contenteditable="false"' : ' role="link" tabindex="0"'}><span class="ai-ref-ico">${Docs.icon(x.kind)}</span><span class="ai-ref-lbl">${escHtml(t)}</span>${removable ? '<button type="button" class="ai-ref-x" tabindex="-1" aria-label="Remover">×</button>' : ''}</span>`;
+  }
+
+  function insertDoc(x) {
+    if (!refs.input) return;
+    refs.input.append(createComposerPillEl('doc', x), document.createTextNode(' '));
+    placeCaretAtEnd(refs.input);
+    syncInputEmptyClass();
+    updateSendButtonState();
+  }
+
   function createComposerPillEl(type, item) {
     const wrap = document.createElement('span');
     wrap.innerHTML = type === 'conn'
       ? buildConnPillHtml(item, { removable: true })
+      : type === 'doc' ? buildDocPillHtml(item, { removable: true })
       : buildSkillPillHtml(item, { removable: true });
     const pill = wrap.firstElementChild;
     const xBtn = pill?.querySelector('.ai-ref-x');
@@ -11056,7 +10570,9 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
     const q = normSearchText(query.trim());
     const out = [];
     if (trigger === '@') {
+      const split = AI.connections.some((c) => isGoogleApp(c) && c.connected);
       const all = (AI.connections || []).filter((c) => {
+        if (split ? c.kind === 'google' : isGoogleApp(c)) return false;
         if (!q) return true;
         const accs = (c.accounts || []).map((a) => `${a.account || ''} ${a.label || ''}`).join(' ');
         const hay = normSearchText(`${c.name || ''} ${c.kind || ''} ${c.desc || ''} ${c.category || ''} ${accs}`);
@@ -11067,6 +10583,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       const catalog = all.filter((c) => !c.connected).sort((a, b) => String(a.name).localeCompare(String(b.name)));
       for (const c of active) out.push({ type: 'conn', group: 'active', groupLabel: 'Conexões ativas', item: c });
       for (const c of paused) out.push({ type: 'conn', group: 'paused', groupLabel: 'Pausadas · clique para ativar', item: c });
+      for (const x of Docs.match(q)) out.push({ type: 'doc', group: 'docs', groupLabel: q ? 'Documentos' : 'Documentos recentes', item: x });
       const showCatalog = q.length > 0 || (active.length + paused.length) < 5;
       if (showCatalog) {
         for (const c of catalog.slice(0, 8)) {
@@ -11134,11 +10651,11 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       const c = entry.item;
       if (!c.enabled) {
         c.enabled = true;
-        aiSend('toggleConnector', { kind: c.kind, enabled: true });
+        aiSend('toggleConnector', { kind: c.via || c.kind, enabled: true });
         renderConnectionsNav();
         toast(`${c.name} ativado`);
       }
-    } else {
+    } else if (entry.type === 'skill') {
       const sk = entry.item;
       if (!sk.enabled) {
         sk.enabled = true;
@@ -11205,7 +10722,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
     const hd = h('div.ai-mention-hd', null,
       h(`span.ai-mention-tag${isConn ? '.conn' : '.skill'}`, null,
         svg(isConn ? ICONS.plug : ICONS.zap),
-        h('span', null, isConn ? 'Conexões' : 'Skills'),
+        h('span', null, isConn ? 'Conexões e documentos' : 'Skills'),
       ),
       m.query ? h('span.ai-mention-q', null, `${m.trigger}${m.query}`) : null,
       h('span.ai-mention-cnt', null, `${items.length}`),
@@ -11233,7 +10750,19 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
           lastGroup = entry.group;
           list.append(h('div.ai-mention-sec', null, entry.groupLabel));
         }
-        if (entry.type === 'conn') {
+        if (entry.type === 'doc') {
+          const x = entry.item;
+          list.append(h(`button.ai-mention-item${idx === m.activeIdx ? '.active' : ''}`, {
+            type: 'button',
+            onmousedown: (e) => e.preventDefault(),
+            onmouseenter: () => setMentionActive(idx),
+            onclick: () => selectMentionItem(entry),
+          },
+            h('div.ai-mention-ico.doc', null, svg(Docs.icon(x.kind))),
+            h('div.ai-mention-meta', null,
+              h('div.ai-mention-top', null, h('span.ai-mention-name', null, x.title)),
+              h('div.ai-mention-sub', null, `${Docs.kindName(x.kind)}, ${fmtRelTime(x.updated)}`))));
+        } else if (entry.type === 'conn') {
           const c = entry.item;
           const col = connColorFor(c.kind);
           const neutral = connNeutralFor(c.kind) ? '1' : '0';
@@ -11461,6 +10990,9 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
 
   function wireRefPillInteractions(root) {
     if (!root) return;
+    for (const el of root.querySelectorAll('.ai-ref-pill[data-ref-type="doc"]')) {
+      el.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); Sound.play('click'); Docs.open(el.dataset.docId); });
+    }
     for (const el of root.querySelectorAll('.ai-ref-pill[data-ref-type="conn"]')) {
       el.addEventListener('click', (e) => {
         e.preventDefault();
@@ -11626,6 +11158,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       if (/^https?:\/\//i.test(target) && !/\s/.test(target)) {
         return stash(`<a data-href="${escHtml(target)}">${escHtml(label)}</a>`);
       }
+      if (/^doc:[\w-]+$/.test(target)) return stash(buildDocPillHtml({ id: target.slice(4), title: unescHtml(label), kind: Docs.kind(target.slice(4)) }));
       const localPath = normalizeLocalPath(target);
       if (isAbsoluteWinPath(localPath)) {
         const sk = findSkillByPath(localPath);
@@ -11646,6 +11179,28 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
     s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
     s = s.replace(/\x00T(\d+)\x00/g, (_, i) => tokens[Number(i)]);
     return s;
+  }
+
+  // Realce leve de sintaxe numa passada só; cobre as linguagens comuns sem biblioteca externa.
+  const HL_WORDS = new Set(('abstract and as assert async await break case catch class const continue crate def default del delete do elif else enum except export extends extern false False final finally fn for foreach from func function global go if impl implements import in instanceof interface is lambda let local loop match mod module move mut namespace new nil None not null or package pass private protected pub public raise readonly ref return self Self static struct super switch then this throw trait true True try type typeof undefined unsafe use using var void where while with yield end elseif until repeat select insert update from where join create table into values order by group limit echo param').split(' '));
+  function highlightCode(code, lang) {
+    if (!lang || code.length > 40000 || /^(text|txt|plaintext|md|markdown|log|csv)$/.test(lang)) return escHtml(code);
+    if (/^(diff|patch)$/.test(lang)) {
+      return code.split('\n').map((l) => (/^[+-]/.test(l) ? `<span class="hl-${l[0] === '+' ? 'add' : 'del'}">${escHtml(l)}</span>` : escHtml(l))).join('\n');
+    }
+    const com = /^(py|python|sh|bash|zsh|shell|ps1|powershell|yaml|yml|toml|ruby|rb|r|dockerfile|ini|conf|env)$/.test(lang) ? '#.*'
+      : /^(sql|lua|luau)$/.test(lang) ? '--.*' : /^(html|xml|svg|vue)$/.test(lang) ? '<!--[\\s\\S]*?-->'
+        : /^css$/.test(lang) ? '\\/\\*[\\s\\S]*?\\*\\/' : '\\/\\/.*|\\/\\*[\\s\\S]*?\\*\\/';
+    const re = new RegExp(`(${com})|("(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'|\`(?:\\\\.|[^\`\\\\])*\`)(\\s*:)?|(\\b\\d[\\w.]*\\b)|([A-Za-z_$][\\w$]*)(?=(\\s*\\()?)`, 'g');
+    let out = '', last = 0;
+    for (const m of code.matchAll(re)) {
+      const cls = m[1] ? 'com' : m[2] ? (m[3] && /^jsonc?$/.test(lang) ? 'key' : 'str') : m[4] ? 'num' : HL_WORDS.has(m[5]) ? 'kw' : m[6] ? 'fn' : '';
+      if (!cls) continue;
+      const tok = m[1] || m[2] || m[4] || m[5];
+      out += `${escHtml(code.slice(last, m.index))}<span class="hl-${cls}">${escHtml(tok)}</span>`;
+      last = m.index + tok.length;
+    }
+    return out + escHtml(code.slice(last));
   }
 
   function renderMarkdown(md) {
@@ -11672,6 +11227,14 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
             html += `<div class="ai-thread-slot" data-key="${escHtml(String(key))}" data-payload="${escHtml(JSON.stringify(parsed))}"></div>`;
             continue;
           } catch { /* JSON inválido: mostra como código */ }
+        }
+        if (AiDate.isLang(langL)) {
+          if (!blk.closed) { html += '<div class="ai-3d-skel"><span class="ai-spinner"></span><span>Preparando ficha…</span></div>'; continue; }
+          const spec = AiDate.parseBlock(blk.code);
+          if (spec) {
+            html += `<div class="ai-rich-slot" data-kind="date" data-rich-key="date_${AiRich.hashStr(blk.code)}" data-payload="${escHtml(JSON.stringify(spec))}"></div>`;
+            continue;
+          }
         }
         if (typeof AiRich !== 'undefined' && ['solas-3d', '3d', 'solas-audio', 'solas-video', 'solas-table', 'csv', 'tsv'].includes(langL)) {
           if (!blk.closed) {
@@ -11701,7 +11264,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
             // Se JSON inválido, cai no bloco de código normal para o usuário ver o conteúdo
           }
         }
-        html += `<div class="ai-codeblock"><div class="ai-code-head"><span>${escHtml(blk.lang || 'código')}</span><button type="button" class="ai-code-copy">${ICONS.copy}<span>Copiar</span></button></div><pre><code class="ai-code-body">${escHtml(blk.code)}</code></pre></div>`;
+        html += `<div class="ai-codeblock"><div class="ai-code-head"><span>${escHtml(blk.lang || 'código')}</span><button type="button" class="ai-code-copy">${ICONS.copy}<span>Copiar</span></button></div><pre><code class="ai-code-body">${highlightCode(blk.code, langL)}</code></pre></div>`;
         continue;
       }
 
@@ -11834,6 +11397,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
     }
 
     hydrateThreadCards(root);
+    AiDate.hydrate(root);
     if (typeof AiRich !== 'undefined') {
       AiRich.hydrateRoot(root, { resolveMedia: resolveMediaTarget });
     }
@@ -11865,6 +11429,8 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
             svg(ICONS.externalLink), h('span', null, canRead ? 'Abrir no app padrão' : 'Abrir arquivo')),
           h('button.ai-ctx-item', { onclick: () => { closeCtx(); send({ t: 'revealPath', path: p }); } },
             svg(ICONS.folder), h('span', null, 'Mostrar na pasta')),
+          h('button.ai-ctx-item', { onclick: () => { closeCtx(); Docs.saveFiles([p]); } },
+            svg(ICONS.book), h('span', null, 'Guardar nos Documentos')),
         ), e.clientX, e.clientY);
       });
     }
@@ -11883,8 +11449,10 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
   /* ───────────────────────────── Eventos IPC ───────────────────────────── */
 
   function recv(ev, d) {
-    if (Radar.recv(ev, d)) return;
+    if (Radar.recv(ev, d) || Guard.recv(ev, d) || Brain.recv(ev, d) || Docs.recv(ev, d)) return;
     switch (ev) {
+      case 'datePhoto': AiDate.onPhoto(d); break;
+
       case 'defaultCwd':
         AI.defaultCwd = d.cwd || '';
         if (AI.shellBuilt) renderTopBar();
@@ -11992,8 +11560,13 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
         renderRailButton();
         break;
 
+      case 'sidebar':
+        AI.side = d.lists || {};
+        if (AI.shellBuilt) renderConvList();
+        break;
+
       case 'projects':
-        AI.projects = Array.isArray(d.projects) ? d.projects : [];
+        AI.projects = sideOrdered('projects', Array.isArray(d.projects) ? d.projects : []);
         if (AI.activeProjectId && !findProject(AI.activeProjectId)) AI.activeProjectId = '';
         if (AI.activeConv?.projectId && !findProject(AI.activeConv.projectId)) AI.activeConv.projectId = '';
         if (AI.shellBuilt) {
@@ -12199,15 +11772,19 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
         break;
 
       case 'nativeDrag':
-        if (AI.open) AI._nativeDrag?.(d.on);
+        if (AI.open && AI.view === 'docs') Docs.dragging(d.on);
+        else if (AI.open) AI._nativeDrag?.(d.on);
         break;
 
       case 'nativeDrop':
+        // Na página de Documentos, soltar guarda; na conversa, anexa.
+        if (AI.open && AI.view === 'docs') { Docs.dragging(false); AI._docDrop = d.batch; Docs.saveFiles(d.paths || []); break; }
         if (AI.open) AI._triggerDropFeedback?.(d.x, d.y);
         if (d.batch) reserveAttachmentBatch(d.batch, d.count > 1 ? `${d.count} arquivos` : d.name);
         break;
 
       case 'attachmentsPicked':
+        if (d.batch && d.batch === AI._docDrop) { for (const a of d.attachments || []) aiSend('removeStagedAttachment', { path: a.path }); break; }
         finishAttachmentBatch(d);
         if (Array.isArray(d.errors) && d.errors.length) {
           toast(d.errors[0]);
@@ -12282,7 +11859,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       case 'turnCompacting':
         AI.ctxCompacting.add(d.convId);
         if (AI.activeConv && AI.activeConv.id === d.convId) {
-          toast(`Contexto em ${fmtCompactTokens(d.preTokens || 0)} — compactando antes de enviar…`);
+          toast(`Contexto em ${fmtCompactTokens(d.preTokens || 0)}, compactando antes de enviar…`);
           refreshContextGauge();
         }
         break;
@@ -12291,7 +11868,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
         AI.ctxCompacting.delete(d.convId);
         if (AI.activeConv && AI.activeConv.id === d.convId) {
           if (d.ok !== false) AI.activeConv.ctxUsed = 0;
-          if (d.rollover) toast('Limite de contexto atingido — sessão renovada com o resumo da conversa');
+          if (d.rollover) toast('Limite de contexto atingido. Sessão renovada com o resumo da conversa');
           else if (d.auto) toast('Contexto compactado automaticamente');
           else if (d.ok) toast('Contexto compactado');
           else toast(d.error || 'Não foi possível compactar o contexto agora.');
@@ -12301,6 +11878,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
 
       case 'turnDone':
         AI.runningConvs.delete(d.convId);
+        if (!AI.open || AI.activeConvId !== d.convId) AI.doneUnseen.add(d.convId);
         AI.ctxCompacting.delete(d.convId);
         if (AI.activeConv && AI.activeConv.id === d.convId) {
           if (typeof d.ctxUsed === 'number') AI.activeConv.ctxUsed = d.ctxUsed;
@@ -12334,11 +11912,13 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
         renderRailButton();
         break;
 
-      case 'server':
+      case 'server': {
+        const srvSame = JSON.stringify(AI.srv) === JSON.stringify(d); // já desenhado pelo próprio clique
         AI.srv = d;
         if (refs.srvNavDot) { refs.srvNavDot.hidden = !d?.cfg?.connected; }
-        if (AI.view === 'server') renderServerPage();
+        if (AI.view === 'server' && !srvSame) renderServerPage();
         break;
+      }
 
       case 'hubRuns':
         for (const r of d.runs || []) toast(`🖥 Servidor: “${r.name}” ${r.status === 'ok' ? 'concluída' : 'falhou'}`);
@@ -12351,12 +11931,14 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
         if (AI.view === 'server') renderServerLog();
         break;
 
-      case 'instructions':
+      case 'instructions': {
+        const insSame = JSON.stringify(AI.instr) === JSON.stringify(d);
         AI.instr = d;
         AI.ultraEfficient = !!d.ultraEfficient;
         if (AI.shellBuilt) renderComposerBar();
-        if (AI.view === 'settings') renderSettingsPage();
+        if (AI.view === 'settings' && !insSame) renderSettingsPage();
         break;
+      }
       case 'connections': {
         const wasEmpty = (AI.connections || []).length === 0;
         AI.connections = Array.isArray(d.connections) ? d.connections : [];
@@ -12364,7 +11946,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
           renderConnectionsNav();
           if (AI.view === 'connections') {
             renderTopBar();
-            renderConnectionsPage();
+            renderConnectionsPage({ keepForm: true });
           }
           if (AI.connSheetKind) renderConnSheetBody();
           if (AI.mention?.trigger === '@') {
@@ -12396,6 +11978,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       }
 
       case 'connAuthUrl':
+        if (AI.modalEl?._kind === 'mcp') closeModal();
         AI.connAuthLive = { kind: d.kind || '', name: d.name || '', url: d.url || '' };
         renderRailButton();
         if (d.url && typeof newTab === 'function') {
@@ -12437,6 +12020,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
         }
         AI.otpSent = null;
         AI.otpInstalling = false;
+        if (AI.connBusy === '__custom' && AI.modalEl?._kind === 'mcp') closeModal();
         AI.connBusy = '';
         AI.connAuthLive = null;
         AI.connExpanded = '';
@@ -12468,6 +12052,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
 
       case 'connAuthCancelled':
         elevenBatch = null;
+        if (AI.modalEl?._kind === 'mcp') AI.modalEl._fail('');
         AI.connBusy = '';
         AI.connAuthLive = null;
         if (AI.connSheetKind) renderConnSheetBody();
@@ -12478,10 +12063,12 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
         if (d.kind === 'elevenlabs' && elevenBatch) {
           finishElevenBatch(d.msg || 'A autorização não foi concluída. As contas anteriores foram mantidas.');
         }
+        const inMcp = AI.connBusy === '__custom' && AI.modalEl?._kind === 'mcp';
         AI.connBusy = '';
         AI.connAuthLive = null;
-        AI.connError = d.msg || 'Erro ao conectar servidor MCP';
+        AI.connError = d.msg || 'Não foi possível conectar';
         AI.connErrorKind = d.kind || '';
+        if (inMcp) { AI.modalEl._fail(AI.connError); AI.connError = ''; AI.connErrorKind = ''; }
         const target = AI.connections.find((x) => x.kind === d.kind);
         AI.otpInstalling = false;
         if (target && !target.connected && (target.supportsTokenFallback || target.auth === 'token' || target.auth === 'otp' || target.auth === 'browser')) {
@@ -12553,7 +12140,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       case 'externalSkillsMigrated':
         AI.skillsMigratingAll = false;
         Sound.play('star');
-        toast(`${d.count || 0} skill${d.count === 1 ? '' : 's'} migrada${d.count === 1 ? '' : 's'} para o Solas!`);
+        toast(`${d.count || 0} skill${d.count === 1 ? '' : 's'} no Solas`);
         if (AI.shellBuilt && AI.view === 'skills') renderSkillsPage();
         break;
 
@@ -12626,7 +12213,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
         break;
 
       case 'agents':
-        AI.agents = Array.isArray(d.agents) ? d.agents : [];
+        AI.agents = sideOrdered('team', Array.isArray(d.agents) ? d.agents : [], true);
         if (typeof d.teamMemoryCount === 'number') AI.teamMemoryCount = d.teamMemoryCount;
         if (AI.activeAgentId) {
           const curAg = findAgent(AI.activeAgentId);
@@ -12666,7 +12253,10 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       case 'agentBrain':
         if (AI.agentBrain && AI.agentBrain.agentId === d.agentId) {
           AI.agentBrain.data = d;
-          renderAgentBrainBody();
+          // Quem está digitando não perde o campo quando chega uma atualização: só a lista muda.
+          const at = document.activeElement, slot = AI.modalEl?._body?.querySelector('.ai-brain-mem-slot');
+          if (slot && at?.matches('input') && at.closest(AI.agentBrain.addingMem ? '.ai-brain-body' : '.ai-brain-filter-row, .br-head')) renderBrainMemoriesInto(slot);
+          else renderAgentBrainBody();
         }
         break;
 
@@ -12691,6 +12281,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
 
       case 'error':
         DM.fail();
+        AI.modalEl?._setBusy?.(false);
         refreshThreadCards(true);
         Sound.play('error');
         toast(d.msg || 'Erro na Área de IA');
@@ -12701,13 +12292,25 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
   /* ───────────────────────────── Ciclo de Vida ───────────────────────────── */
 
   function handleEscape() {
+    if (SD?.on) { sideEnd(false); return true; }
     if (AI.mention) { closeMentionMenu(); return true; }
     if (AI.lightbox) { closeLightbox(); return true; }
     if (AI.ctxEl) { closeCtx(); return true; }
-    if (AI.modalEl) { closeModal(); return true; }
+    if (AI.modalEl) {
+      if (AI.popoverEl) closePopover();
+      else if (AI.modalEl._tryClose) AI.modalEl._tryClose();
+      else closeModal();
+      return true;
+    }
     if (AI.popoverEl) { closePopover(); return true; }
     if (typeof AiReader !== 'undefined' && AiReader.handleEscape()) return true;
-    if (AI.view === 'skills' || AI.view === 'connections') { setView('chat'); return true; }
+    if (AI.view === 'docs' && Docs.escape()) return true;
+    if (AI.view !== 'chat') {
+      const s = document.activeElement?.closest?.('.ai-conn-search') ? document.activeElement : null;
+      if (s?.value) { s.value = ''; s.dispatchEvent(new Event('input', { bubbles: true })); return true; }
+      setView('chat');
+      return true;
+    }
     if (AI.searchOpen) { toggleSearch(false); return true; }
     if (AI._tinySideOpen && drawerEl.classList.contains('tiny')) {
       AI._tinySideOpen = false;
@@ -12741,6 +12344,18 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
 
   function init() {
     ensureDom();
+    AiDate.configure({
+      aiSend, openLightbox,
+      mediaUrl: aiMediaUrl,
+      resolvePath: resolveRefFilePath,
+      openFile: (p) => (AiReader.canOpen(p) ? AiReader.open(p, { reload: true }) : send({ t: 'openPath', path: p })),
+      renderMd: (md) => {
+        const el = h('div.ai-md');
+        el.innerHTML = renderMarkdown(md);
+        wireMarkdownInteractions(el);
+        return el;
+      },
+    });
     if (typeof AiReader !== 'undefined') {
       AiReader.configure({
         openLightbox: (items, idx) => openLightbox(items, idx),
@@ -12761,7 +12376,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       if (AI.mention?.el && !AI.mention.el.contains(e.target) && !refs.input?.contains(e.target)) {
         closeMentionMenu();
       }
-      if (AI.popoverEl && !AI.popoverEl.contains(e.target) && !e.target.closest('.ai-model-btn, .ai-gauge-item, .ai-pill-btn, .ai-ef-trigger, .dm-plus')) {
+      if (AI.popoverEl && !AI.popoverEl.contains(e.target) && !e.target.closest('.ai-model-btn, .ai-gauge-item, .ai-pill-btn, .ai-ef-trigger, .dm-plus, .ai-fm-pop')) {
         closePopover();
       }
     });

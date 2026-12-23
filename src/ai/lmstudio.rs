@@ -470,6 +470,7 @@ impl AiClient {
             let mut defs = vec![questions::tool(), crate::browser::tool()];
             if !readonly {
                 let mut h = mcp::McpHubRuntime::new(base_dir.into());
+                h.caller = guard::Caller { agent: agent_id.unwrap_or("").into(), conv: cid.into(), alone: false };
                 defs.extend(
                     h.build_hub_tools()
                         .as_array()

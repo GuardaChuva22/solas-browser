@@ -2,6 +2,30 @@
 use super::{AiConversation, AiMessage, TurnOutcome};
 use serde_json::Value;
 
+/// Pasta onde a conversa roda (sem pasta escolhida, a CLI roda na pasta do usuário).
+fn run_dir(c: &AiConversation) -> String {
+    if c.cwd.trim().is_empty() { super::home_dir().to_string_lossy().to_string() } else { c.cwd.clone() }
+}
+
+fn same_dir(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.trim().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    norm(a) == norm(b)
+}
+
+/// Troca a pasta da conversa sem perder de vista onde a sessão atual da CLI nasceu.
+pub(super) fn set_cwd(c: &mut AiConversation, cwd: &str) {
+    if !c.cli_session_id.is_empty() && c.cli_session_cwd.is_empty() {
+        c.cli_session_cwd = run_dir(c);
+    }
+    c.cwd = cwd.to_string();
+}
+
+/// O Claude Code guarda as sessões por pasta: em outra pasta ele não acha a sessão antiga.
+/// Nesse caso a conversa recomeça a sessão com o resumo do histórico.
+fn moved(c: &AiConversation, provider: &str) -> bool {
+    provider == "claude" && !c.cli_session_cwd.is_empty() && !same_dir(&c.cli_session_cwd, &run_dir(c))
+}
+
 /// Uma sessão pertence à combinação de conta, provedor e modelo original.
 /// Invalide o vínculo antes de gravar a nova escolha, mesmo se a CLI falhar depois.
 pub(super) fn prepare(c: &mut AiConversation, account: &str, provider: &str, model: &str) -> bool {
@@ -9,6 +33,7 @@ pub(super) fn prepare(c: &mut AiConversation, account: &str, provider: &str, mod
     // gravado, ao contrário do seletor, ainda identifica a sessão em disco.
     let owner = c.messages.iter().rev().find(|m| m.role == "assistant" && m.origin.is_null());
     if !c.cli_session_id.is_empty()
+        && !moved(c, provider)
         && c.cli_session_account_id == account
         && owner
             .is_some_and(|m| m.provider == provider && m.model == model && m.account_id == account)
@@ -17,12 +42,13 @@ pub(super) fn prepare(c: &mut AiConversation, account: &str, provider: &str, mod
     }
     c.cli_session_id.clear();
     c.cli_session_account_id.clear();
+    c.cli_session_cwd.clear();
     c.ctx_used = 0;
     c.ctx_window = 0;
     false
 }
 
-pub(super) fn record(c: &mut AiConversation, account: &str, model: &str, outcome: &TurnOutcome) {
+pub(super) fn record(c: &mut AiConversation, account: &str, model: &str, cwd: &str, outcome: &TurnOutcome) {
     // Uma DM pode ter sido reconfigurada enquanto o turno ainda rodava.
     if c.account_id != account || c.model != model {
         return;
@@ -33,6 +59,7 @@ pub(super) fn record(c: &mut AiConversation, account: &str, model: &str, outcome
         }
         c.cli_session_id.clone_from(&outcome.session_id);
         c.cli_session_account_id = account.to_owned();
+        c.cli_session_cwd = cwd.to_owned();
     }
     // Zero significa medição indisponível, inclusive logo após uma compactação.
     c.ctx_used = outcome.ctx_used;
@@ -282,11 +309,42 @@ mod tests {
         let mut c = conversation();
         let mut result = TurnOutcome::default();
         result.session_id = c.cli_session_id.clone();
-        record(&mut c, "a", "base", &result);
+        record(&mut c, "a", "base", "C:\\x", &result);
         assert_eq!(c.cli_tab_contract, 0);
         result.session_id = "new".into();
-        record(&mut c, "a", "base", &result);
+        record(&mut c, "a", "base", "C:\\x", &result);
         assert_eq!(c.cli_tab_contract, 1);
+    }
+
+    #[test]
+    fn session_does_not_follow_the_chat_to_another_folder() {
+        let claude = || {
+            let mut c = conversation();
+            c.provider = "claude".into();
+            c.messages[1].provider = "claude".into();
+            c.cwd = "C:\\um".into();
+            c
+        };
+        let mut c = claude();
+        assert!(prepare(&mut c, "a", "claude", "base"));
+        set_cwd(&mut c, "c:/um/"); // a mesma pasta escrita de outro jeito
+        assert!(prepare(&mut c, "a", "claude", "base"));
+        set_cwd(&mut c, "C:\\dois");
+        set_cwd(&mut c, "C:\\um"); // foi e voltou sem mandar mensagem
+        assert!(prepare(&mut c, "a", "claude", "base"));
+        set_cwd(&mut c, "C:\\dois");
+        assert!(!prepare(&mut c, "a", "claude", "base"));
+        // mudou de pasta com o turno rodando: a sessão gravada no fim é a da pasta antiga
+        let mut c = claude();
+        set_cwd(&mut c, "C:\\dois");
+        let mut done = TurnOutcome::default();
+        done.session_id = "nova".into();
+        record(&mut c, "a", "base", "C:\\um", &done);
+        assert!(!prepare(&mut c, "a", "claude", "base"));
+        // as outras CLIs acham a sessão pelo id
+        let mut c = conversation();
+        set_cwd(&mut c, "C:\\dois");
+        assert!(prepare(&mut c, "a", "codex", "base"));
     }
 
     #[test]
@@ -328,7 +386,7 @@ mod tests {
     #[test]
     fn latest_measurement_replaces_stale_usage_after_compaction() {
         let mut c = conversation();
-        record(&mut c, "a", "base", &TurnOutcome::default());
+        record(&mut c, "a", "base", "C:\\x", &TurnOutcome::default());
         assert_eq!((c.ctx_used, c.ctx_window), (0, 200000));
         let line = json!({"type":"event_msg","payload":{"type":"token_count","info":{
             "total_token_usage":{"total_tokens":1000000},

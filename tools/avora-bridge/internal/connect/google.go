@@ -19,6 +19,8 @@ import (
 type Google struct {
 	ClientID     string
 	ClientSecret string
+	// AdsToken is an optional Google Ads developer token.
+	AdsToken string
 	// API, when set, replaces every Google host (tests).
 	API string
 }
@@ -46,10 +48,10 @@ const (
 )
 
 func (g *Google) Info() Info {
-	info := Info{Kind: "google", Name: "Google", Auth: "oauth", Category: "Google", Apps: []string{"Gmail", "Drive", "Agenda", "Planilhas", "Tarefas", "Contatos", "YouTube"},
+	info := Info{Kind: "google", Name: "Google", Auth: "oauth", Category: "Google", Apps: googleAppNames(),
 		Ready:       g.ClientID != "" && g.ClientSecret != "",
-		Description: "Gmail, Drive, Agenda, Planilhas, Tarefas, Contatos e YouTube com um login só: e-mails, documentos, compromissos, planilhas, tarefas, contatos e o seu canal.",
-		Help:        "Clique em Conectar: o navegador abre o login do Google. Como o app do Avora é seu e não é verificado pelo Google, clique em Avançado → Acessar e marque todas as permissões. No seu projeto do Google Cloud, ative também as APIs Google Sheets, Google Tasks, People e YouTube Data v3 (Biblioteca de APIs).",
+		Description: "Um login só para todos os apps do Google. Cada app aparece separado no @ e a IA recebe só as ferramentas dele.",
+		Help:        "Clique em Conectar: o navegador abre o login do Google. Como o app do Avora é seu e não é verificado pelo Google, clique em Avançado → Acessar e marque todas as permissões. No seu projeto do Google Cloud, ative a API de cada app que for usar (Biblioteca de APIs). Sem alguma permissão, só aquele app fica indisponível.",
 		HelpURL:     "https://console.cloud.google.com/apis/credentials"}
 	if !info.Ready {
 		info.Help = "Falta o app OAuth do Google no servidor: crie um cliente OAuth do tipo App para computador no Google Cloud " +
@@ -99,7 +101,7 @@ func (g *Google) tokenCall(ctx context.Context, form url.Values) (googleToken, e
 		ContentType: "application/x-www-form-urlencoded"})
 	var api *APIError
 	if errors.As(err, &api) && strings.Contains(api.Body, "invalid_grant") {
-		return t, &AuthError{Msg: "o Google revogou o acesso do Avora; reconecte o Google em Plugins"}
+		return t, &AuthError{Msg: "o Google revogou o acesso do Avora; reconecte o Google em Conexões"}
 	}
 	if err != nil {
 		return t, err
@@ -185,12 +187,48 @@ func (g *Google) Check(ctx context.Context, env *Env) (string, error) {
 	return p.Email, nil
 }
 
+func googleAppNames() []string {
+	out := []string{}
+	for _, p := range googleApps {
+		out = append(out, p.Name)
+	}
+	return out
+}
+
 func (g *Google) Tools() []Tool {
-	return append(append(append(g.gmailTools(), g.driveTools()...), g.calendarTools()...), g.moreTools()...)
+	out := []Tool{}
+	for _, l := range [][]Tool{g.gmailTools(), g.driveTools(), g.calendarTools(), g.moreTools(), g.officeTools(), g.growthTools()} {
+		out = append(out, l...)
+	}
+	for _, p := range googleApps {
+		out = append(out, p.apiTools()...)
+	}
+	return out
 }
 
 func (g *Google) Call(ctx context.Context, env *Env, tool string, a Args) (string, error) {
+	out, err := g.route(ctx, env, tool, a)
+	return out, explainGoogle(tool, err)
+}
+
+func inTools(l []Tool, name string) bool {
+	for _, t := range l {
+		if t.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *Google) route(ctx context.Context, env *Env, tool string, a Args) (string, error) {
+	if p, ok := appOfTool(tool); ok && (tool == p.Prefix+"api" || tool == p.Prefix+"api_ler") {
+		return g.anyAPI(ctx, env, p, tool, a)
+	}
 	switch {
+	case inTools(g.officeTools(), tool) && !strings.HasPrefix(tool, "tarefas_"):
+		return g.office(ctx, env, tool, a)
+	case inTools(g.growthTools(), tool):
+		return g.growth(ctx, env, tool, a)
 	case strings.HasPrefix(tool, "gmail_"):
 		return g.gmail(ctx, env, tool, a)
 	case strings.HasPrefix(tool, "drive_"):

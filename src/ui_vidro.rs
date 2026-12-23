@@ -46,9 +46,8 @@ fn strip_comments(css: &str) -> String {
 #[test]
 fn painel_de_vidro_sempre_tem_desfoque() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
-    // whatsapp.css: cliente antigo, fora do ar.
     let files: Vec<(String, String)> = std::fs::read_dir(&dir).unwrap().flatten()
-        .map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "css") && p.file_name().unwrap() != "whatsapp.css")
+        .map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "css"))
         .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), strip_comments(&std::fs::read_to_string(&p).unwrap())))
         .collect();
     let app = &files.iter().find(|f| f.0 == "app.css").unwrap().1;

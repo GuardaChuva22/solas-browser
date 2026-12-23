@@ -365,7 +365,7 @@ const GeoUI = (() => {
     const btn = $('#b-geo');
     if (!btn) return;
     const t = activeTab();
-    const site = t && t.url && !isDownloadsUrl(t.url) ? siteKey(t.url) : '';
+    const site = t && t.url && !isInternalUrl(t.url) ? siteKey(t.url) : '';
     const rule = ruleFor(site);
     const on = !!(rule && rule.enabled);
     btn.classList.toggle('on', on);
@@ -382,7 +382,7 @@ const GeoUI = (() => {
   /** Abre o popover ancorado ao botão #b-geo. */
   function open(opts = {}) {
     const t = activeTab();
-    const curSite = opts.site || (t && t.url && !isDownloadsUrl(t.url) ? siteKey(t.url) : '');
+    const curSite = opts.site || (t && t.url && !isInternalUrl(t.url) ? siteKey(t.url) : '');
     let editingSite = curSite;
     let mode = opts.mode || (editingSite ? 'site' : 'sites');
 

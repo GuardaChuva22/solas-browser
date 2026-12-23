@@ -2,9 +2,9 @@
 
 # ✦ Solas
 
-**Seu navegador e espaço de trabalho tudo-em-um para Windows: moldura de vidro na GPU, espaços de trabalho, Área de IA Agêntica, Discord e WhatsApp nativos, senhas, extensões do Chrome, captura de tela e bloqueio de anúncios.**
+**Seu navegador e espaço de trabalho tudo-em-um para Windows: moldura de vidro na GPU, espaços de trabalho, Área de IA Agêntica, Discord nativo, WhatsApp Web na gaveta, senhas, extensões do Chrome, captura de tela e bloqueio de anúncios.**
 
-Rust · WebView2 · Windows.UI.Composition · ~24 MB
+Rust · WebView2 · Windows.UI.Composition · ~19 MB
 
 [Baixar a última versão](https://github.com/GuardaChuva22/solas-browser/releases/latest)
 
@@ -16,7 +16,7 @@ O Solas nasceu como uma moldura fina de vidro em volta da web e evoluiu para um 
 
 ## A proposta do Solas
 
-- **Menos apps pesados abertos.** Em vez de manter Electron/Web apps separados para Discord, WhatsApp e chats de IA, o Solas traz clientes **nativos em Rust** integrados à barra lateral — abrindo instantaneamente numa gaveta de vidro por cima de qualquer site.
+- **Menos apps pesados abertos.** Em vez de manter Electron/Web apps separados para Discord, WhatsApp e chats de IA, o Solas traz um cliente de Discord **nativo em Rust** e o WhatsApp Web integrados à barra lateral — abrindo instantaneamente numa gaveta de vidro por cima de qualquer site.
 - **Vidro real na GPU, sem piscar.** A composição visual usa `Windows.UI.Composition` com desfoque Gaussiano direto na placa de vídeo (`Acrylic`, `Mica` ou sólido). Vídeos e animações continuam rodando ao vivo embaixo de menus, gavetas e painéis transparentes.
 - **Privacidade e dados no seu PC.** Senhas, tokens do Discord e segredos das conexões da IA ficam criptografados com **Windows DPAPI** (só a sua conta do Windows consegue abrir). Sessão, histórico, favoritos e conversas ficam em `%LOCALAPPDATA%\Solas`.
 
@@ -28,7 +28,9 @@ O Solas nasceu como uma moldura fina de vidro em volta da web e evoluiu para um 
 - **Espaços de trabalho.** Listas de abas independentes na barra lateral, com nome e ícone. Mova abas entre espaços sem recarregar a página.
 - **Abas no topo ou na lateral.** Alterne a qualquer momento com `Ctrl+B` sem perder nada. Arraste para reordenar, fixe, silencie ou reabra abas fechadas (`Ctrl+Shift+T`).
 - **Paleta de comandos (`Ctrl+L` / `Ctrl+K`).** Busque em abas abertas, favoritos, histórico e comandos do navegador no mesmo lugar. Use `@` para pesquisar em todos os espaços.
-- **Proteção embutida.** Bloqueador [adblock-rust](https://github.com/brave/adblock-rust) (o motor do Brave) com EasyList, EasyPrivacy e lista PT-BR bloqueando anúncios e rastreadores antes mesmo de tocar a rede, com pausa por aba e exceções por site.
+- **Proteção embutida.** O [uBlock Origin](https://github.com/gorhill/uBlock) vem instalado e atualizado sozinho, com painel de filtros e sites liberados. O SmartScreen avisa sobre páginas e downloads perigosos (dá para desligar).
+- **Painel do site e limpeza de dados.** Permissões, cookies e certificado de cada site num clique, limpeza por período, barra de favoritos e buscas com atalho.
+- **Volume por aba.** Ajuste o som de cada aba, não só o mudo.
 - **Página inicial viva.** Relógio, busca, sites frequentes e um fundo ASCII animado na GPU que reage ao mouse (pausa automaticamente fora da tela inicial).
 - **Modo foco (`Ctrl+Shift+S`).** Esconde toda a moldura e deixa apenas a página.
 - **Tema claro, escuro e sons.** Acompanha o sistema automaticamente, com sons de interface próprios e volume ajustável.
@@ -44,6 +46,9 @@ Uma central completa de assistentes e agentes de IA integrada ao navegador — u
 - **Medidor de quota ao vivo:** acompanhe na barra lateral quanto resta da janela de uso de cada conta e troque de conta, modelo ou nível de esforço (**Rápido**, **Médio**, **Alto**, etc.) antes ou durante qualquer conversa.
 - **Projetos, pastas e anexos:** organize conversas por projeto/pasta de trabalho e anexe imagens ou arquivos arrastando, colando (`Ctrl+V`) ou pelo seletor. Imagens geradas aparecem direto no chat com visualizador em tela cheia.
 - **Equipe de Agentes Especializados (`Braço Direito`):** crie um agente principal (**Braço Direito**) e especialistas dedicados, cada um com seu próprio cérebro (conta + modelo), personalidade (`SOUL.md`), memória persistente (`MEMORY.md`), habilidades (`SKILLS.md`), memória compartilhada da equipe e conversa privada.
+- **Cérebro dos agentes:** ative em **Cérebro → Memória** (baixa 332 MB uma vez) e cada agente passa a buscar **por sentido** em memórias, conversas e documentos, num motor que roda no seu PC, sem gastar tokens. Ele lembra sozinho do que importa para a mensagem, mostra o que lembrou (com 👍/👎), guarda o histórico do que mudou e desenha tudo num **mapa 3D**.
+- **Documentos:** notas, páginas interativas, sites, conversas, imagens, tabelas e arquivos num só lugar, com busca por sentido, histórico de versões e lixeira de 30 dias. Você e os agentes editam o mesmo documento, e você escolhe quem vê cada um. Cite na conversa com `@`; guarde pelo menu da aba, da mensagem, do arquivo ou do print. Imagens e PDFs são lidos pelo próprio Windows.
+- **Autonomia com limites:** agentes tocam **missões** com plano e prazo e, quando rodam sozinhos, ações nos apps conectados viram um **cartão para você aprovar**, a menos que já tenha liberado. Você define o que cada um pode fazer.
 - **Automações agendadas:** programe tarefas para rodar sozinhas por intervalo, diariamente, por dias da semana, mensalmente, em data única ou expressão `cron`, escolhendo entre sessão nova ou contínua e mantendo histórico das execuções.
 - **60+ Conexões & MCPs:** conecte **Google** (Gmail, Drive, Agenda, Planilhas, Tarefas, Contatos e YouTube), **Instagram**, **LinkedIn**, **Spotify**, **ElevenLabs**, **iFood**, **Mercado Livre**, **Shopee**, **AliExpress**, **Pluggy / Pix / NFS-e**, **Google Flow** (geração de imagens/vídeos), **Notion**, **ClickUp**, **Linear**, **GitHub**, **Supabase**, **Vercel**, **Canva**, **Zapier**, **Make** e servidores MCP locais/remotos customizados (HTTP e Stdio, com OAuth 2.1 + PKCE).
 - **Integrado ao WhatsApp do Solas:** a IA pode consultar conversas recentes (com opção de modo **Só leitura**) e, quando você pedir para responder alguém, exibe um **cartão de confirmação na tela** — ela nunca envia uma mensagem sem o seu clique.
@@ -62,14 +67,13 @@ Um cliente Discord completo direto em Rust (sem abrir Discord Web), em gaveta de
 
 ---
 
-### WhatsApp nativo embutido (`Ctrl+Shift+W`)
+### WhatsApp na gaveta (`Ctrl+Shift+W`)
 
-Cliente WhatsApp Multi-Device em Rust (sem WhatsApp Web), conectado direto ao seu celular:
+O WhatsApp Web oficial numa gaveta de vidro, com a sessão guardada só neste PC:
 
-- **Pareamento rápido:** conecte escaneando o **QR Code** ou digitando o **código de pareamento** por número de telefone.
-- **Conversas e grupos completos:** fixe, silencie, arquive, marque como lida/não lida, pesquise dentro da conversa (`Ctrl+F`), responda, edite, encaminhe, favorite, reaja com emojis e veja informações de contato/grupo com nomes e fotos sincronizados.
-- **Mídia e áudio PTT de verdade:** grave mensagens de voz direto pelo microfone, ouça áudios com barra de forma de onda e velocidade `1x / 1.5x / 2x`, assista vídeos inline e baixe documentos.
-- **Estilo personalizável:** alterne entre **Vidro Solas** e **Clássico**, e ative ou pause a ponte para a Área de IA quando quiser.
+- **Sempre à mão:** abre por cima da página ou encaixado ao lado dela.
+- **Avisos em segundo plano:** com a gaveta fechada, as notificações continuam chegando (opcional).
+- **Ponte com a Área de IA:** a IA consulta conversas quando você pede e só envia depois da sua confirmação.
 
 ---
 
@@ -186,7 +190,7 @@ Acompanhe o consumo real por processo em **Menu ⋯ → Desempenho e memória**.
 
 ## Instalação
 
-1. Baixe **`Solas-windows-x64.zip`** (recomendado — já inclui `solas.exe` + `avora-bridge.exe` na mesma pasta para os conectores nativos da Área de IA) ou **`solas.exe`** na [página de versões](https://github.com/GuardaChuva22/solas-browser/releases/latest).
+1. Baixe **`Solas-v0.5.0-windows-x64.zip`** (recomendado — já inclui `solas.exe` + `avora-bridge.exe` na mesma pasta para os conectores nativos da Área de IA) ou **`solas.exe`** na [página de versões](https://github.com/GuardaChuva22/solas-browser/releases/latest).
 2. Extraia (se baixou o `.zip`) e abra o `solas.exe`. Não precisa instalar.
 
 Feito e testado no **Windows 11 (x64)**; o Windows 10 também funciona. Requer o [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), que já vem instalado no Windows 11.
@@ -255,7 +259,8 @@ O executável principal sai em `target\release\solas.exe` com toda a interface e
 src/
   main.rs       janela nativa (tao), orquestração de abas, bandeja, atalhos e IPC
   comp.rs       árvore visual Windows.UI.Composition + WebView2 CompositionController (blur GPU e cantos arredondados)
-  shield.rs     bloqueador adblock-rust: listas compiladas em disco e filtro por requisição
+  shield.rs     baixa e atualiza o uBlock Origin, carregado como extensão do WebView2
+  site.rs       painel do site (permissões, cookies, certificado), limpeza por período e sugestões de busca
   power.rs      detecção de jogo / tela cheia / memória apertada para ultraeconomia
   system.rs     instância única, iniciar com o Windows, área de transferência, monitores
   capture.rs    congela a tela (GDI), copia e salva o PNG
@@ -268,9 +273,11 @@ src/
   default_browser.rs  registrar e definir o Solas como navegador padrão do Windows
   updater.rs    auto-atualização pelas releases do GitHub (baixa, confere SHA-256 e troca ao sair)
   webfetch.rs   proxy local via WebView2 oculta para conectores atrás de desafio anti-robô e Google Flow
-  ai/           Área de IA: contas/quotas, equipes/memória, agendamentos, mídia/anexos, MCP Hub (--mcp-hub)
+  ai/           Área de IA: contas/quotas, equipes, agendamentos, missões, permissões, mídia/anexos, MCP Hub (--mcp-hub)
+    brain/      cérebro dos agentes: SQLite FTS5 + busca por sentido local (llama.cpp), grafo e organização diária
+    docs/       Documentos: versões, edição simultânea e leitura de imagens e PDFs pelo Windows
   discord/      cliente Discord nativo: Gateway zlib-stream, REST, cofre DPAPI e voz DAVE E2EE (Opus + WASAPI)
-  whatsapp/     cliente WhatsApp nativo: Multi-Device (whatsapp-rust), cache SQLite e ponte segura para a IA
+  wa_web.rs     WhatsApp Web na gaveta e ponte segura para a IA
 tools/
   avora-bridge/ conectores nativos em Go (Google, Instagram, Spotify, iFood, Mercado Livre, Pluggy/Pix…)
   flow-mcp/     servidor MCP para automação do Google Flow na WebView oculta
@@ -278,9 +285,11 @@ ui/
   index.html    estrutura da moldura e gavetas
   core.js       comum a todas as janelas: h(), svg(), ponte com o Rust e sons
   app.js        estado (espaços, abas, sessão), paleta, painéis, atalhos e configurações
-  ai.*          interface da Área de IA, equipes de agentes, automações e conexões
+  ai*           interface da Área de IA: equipes de agentes, cérebro, Documentos, automações e conexões
   discord*      interface do cliente Discord nativo e controles de voz
-  whatsapp.*    interface do cliente WhatsApp nativo e player de áudio PTT
+  wa-web.*      gaveta do WhatsApp Web
+  browse.*      barra de favoritos, limpeza de dados, painel do site e buscas com atalho
+  settings.*    página de configurações (solas://settings)
   passwords.js  gerenciador de senhas e aviso de login
   import.js     tela de importação de outro navegador (dados, contas logadas, extensões) e painel de favoritos
   onboarding.*  tela de boas-vindas da primeira execução
@@ -304,8 +313,8 @@ ui/
 ## Créditos
 
 - [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) · [wry e tao](https://github.com/tauri-apps) · [window-vibrancy](https://github.com/tauri-apps/window-vibrancy)
-- [adblock-rust](https://github.com/brave/adblock-rust) · [EasyList e EasyPrivacy](https://easylist.to) · [EasyList Portuguese](https://easylist.to)
-- [whatsapp-rust](https://crates.io/crates/whatsapp-rust) · [davey](https://crates.io/crates/davey) · [rusty-opus](https://crates.io/crates/rusty-opus) · [cpal](https://crates.io/crates/cpal)
+- [uBlock Origin](https://github.com/gorhill/uBlock) · [EasyList e EasyPrivacy](https://easylist.to) · [EasyList Portuguese](https://easylist.to)
+- [davey](https://crates.io/crates/davey) · [rusty-opus](https://crates.io/crates/rusty-opus) · [cpal](https://crates.io/crates/cpal)
 - [flow-mcp](tools/flow-mcp/LICENSE-flow-mcp)
 
 ## Licença

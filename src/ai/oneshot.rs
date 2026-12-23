@@ -27,32 +27,51 @@ pub(super) fn pick(accounts: &[AiAccount], want_acc: &str, want_model: &str) -> 
     })
 }
 
-pub(super) fn ask(base: &Path, acc: &AiAccount, model: &str, prompt: &str) -> Result<String, String> {
+/// Todos os que servem agora, do mais barato para o mais caro.
+pub(super) fn ranked(accounts: &[AiAccount]) -> Vec<(AiAccount, String)> {
+    CHEAP.iter().flat_map(|(prov, model)| accounts.iter()
+        .filter(move |a| a.provider == *prov && account_has_quota(a) && a.models.iter().any(|x| x.id == *model))
+        .map(move |a| (a.clone(), model.to_string()))).collect()
+}
+
+/// O agy recebe o esforço no nome do modelo.
+pub(super) fn agy_id(acc: &AiAccount, model: &str) -> String {
+    match resolve_effort_for_model(acc, model, "low") {
+        Some(e) if !model.ends_with(&format!("-{e}")) => format!("{model}-{e}"),
+        _ => model.to_string(),
+    }
+}
+
+pub(super) fn ask(base: &Path, acc: &AiAccount, model: &str, prompt: &str) -> Result<String, String> { ask_about(base, acc, model, prompt, None) }
+
+/// Igual a `ask`, com uma imagem para olhar (Claude e Codex).
+pub(super) fn ask_about(base: &Path, acc: &AiAccount, model: &str, prompt: &str, image: Option<&Path>) -> Result<String, String> {
+    let with_path = image.filter(|_| acc.provider == "claude").map(|p| format!("Leia a imagem {} com a ferramenta Read e então responda.\n\n{prompt}", p.display()));
+    let prompt = with_path.as_deref().unwrap_or(prompt);
     let bin = find_cli(&acc.provider).ok_or("CLI do modelo leve não encontrada.")?;
     let dir = base.join("radar_work");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let out_file = dir.join("last.txt");
+    let out_file = dir.join(format!("{}.txt", super::new_id("last")));
     let mut cmd = build_cli_cmd(&bin);
     let mut via_stdin = true;
     match acc.provider.as_str() {
         "claude" => {
-            cmd.args(["-p", "--model", model, "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--output-format", "text"])
+            cmd.args(["-p", "--model", model, "--tools", if image.is_some() { "Read" } else { "" }, "--strict-mcp-config", "--no-session-persistence", "--output-format", "text"])
                 .env("CLAUDE_CONFIG_DIR", AiClient::profile_dir_for(base, acc));
+            // Só enxerga a pasta dos documentos, e só para ler.
+            if let Some(d) = image.and_then(Path::parent) { cmd.args(["--allowedTools", "Read", "--add-dir"]).arg(d); }
         }
         "codex" => {
             let _ = std::fs::remove_file(&out_file);
             cmd.args(["exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
                 "-c", "approval_policy=\"never\"", "-c", "model_reasoning_effort=\"low\"", "--model", model, "-o"])
-                .arg(&out_file).arg("-")
+                .arg(&out_file).args(image.map(|p| format!("--image={}", p.display()))).arg("-")
                 .env("CODEX_HOME", AiClient::profile_dir_for(base, acc));
         }
         "antigravity" => {
             let home = base.join("agy_home_radar");
             std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
-            let id = match resolve_effort_for_model(acc, model, "low") {
-                Some(e) if !model.ends_with(&format!("-{e}")) => format!("{model}-{e}"),
-                _ => model.to_string(),
-            };
+            let id = agy_id(acc, model);
             // O agy só aceita o pedido por argumento (limite de ~32k do Windows)
             let short: String = prompt.chars().take(24_000).collect();
             cmd.args(["--model", &id, "--mode", "plan", "-p"]).arg(short).env("USERPROFILE", &home).env("HOME", &home);
@@ -87,6 +106,7 @@ pub(super) fn ask(base: &Path, acc: &AiAccount, model: &str, prompt: &str) -> Re
     };
     let (so, se) = (so.join().unwrap_or_default(), se.join().unwrap_or_default());
     let text = if acc.provider == "codex" { std::fs::read_to_string(&out_file).unwrap_or_default() } else { so };
+    let _ = std::fs::remove_file(&out_file);
     if status.success() && !text.trim().is_empty() {
         return Ok(text.trim().to_string());
     }

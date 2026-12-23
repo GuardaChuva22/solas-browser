@@ -1152,6 +1152,10 @@ impl Job {
 }
 
 impl App {
+    /// Alguma aba da IA está nesta URL?
+    pub fn browser_has_url(&self, url: &str) -> bool {
+        self.tabs.values().any(|t| t.sh.access.private() && t.sh.main_url.borrow().as_str() == url)
+    }
     pub fn browser_sync(&self) {
         for (id, t) in &self.tabs {
             if t.sh.access.private() {

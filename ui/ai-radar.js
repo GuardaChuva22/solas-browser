@@ -11,9 +11,9 @@ const createAiRadar = (d) => {
   const PRESETS = [
     { app: 'tinder', tool: 'tinder_matches', label: 'Tinder', hint: 'Mensagem ou match novo', mode: 'always', everyMin: 5,
       args: { filtro: 'todos', quantidade: 60 }, instructions: 'Leia a conversa e sugira uma ou duas respostas prontas para copiar, no meu tom.' },
-    { app: 'google', tool: 'gmail_buscar', label: 'Gmail', hint: 'E-mails não lidos, sem promoções', mode: 'smart', everyMin: 10,
+    { app: 'gmail', tool: 'gmail_buscar', label: 'Gmail', hint: 'E-mails não lidos, sem promoções', mode: 'smart', everyMin: 10,
       args: { busca: 'in:inbox is:unread newer_than:2d -category:promotions -category:social', quantidade: 20 } },
-    { app: 'google', tool: 'agenda_eventos', label: 'Agenda', hint: 'Evento criado ou alterado', mode: 'smart', everyMin: 30, args: {} },
+    { app: 'agenda', tool: 'agenda_eventos', label: 'Agenda', hint: 'Evento criado ou alterado', mode: 'smart', everyMin: 30, args: {} },
     { app: 'whatsapp', tool: 'whatsapp_chats', label: 'WhatsApp', hint: 'Conversas não lidas, sem grupos nem silenciados', mode: 'smart', everyMin: 5,
       args: { unread: true, groups: false, muted: false, limit: 40 } },
     { app: 'instagram', tool: 'instagram_conversas', label: 'Instagram', hint: 'DM esperando resposta', mode: 'smart', everyMin: 10, args: { quantidade: 20 } },
@@ -225,11 +225,11 @@ const createAiRadar = (d) => {
   function originChip(msg) {
     const o = msg.origin;
     if (!o) return null;
-    const [ico, txt] = o.kind === 'routine' ? [ICONS.repeat, 'Rotina'] : o.kind === 'side' ? [ICONS.messagesSquare, 'Conversa paralela'] : [ICONS.bell, 'Por conta própria'];
+    const [ico, txt] = o.kind === 'routine' ? [ICONS.repeat, 'Rotina'] : o.kind === 'mission' ? [ICONS.rocket, 'Missão'] : o.kind === 'side' ? [ICONS.messagesSquare, 'Conversa paralela'] : o.kind === 'project' ? [ICONS.folder, o.name ? 'Projeto' : 'Fora de projetos'] : [ICONS.bell, 'Por conta própria'];
     const alive = o.convId && AI.conversations.some((c) => c.id === o.convId);
     const el = h('div.dm-origin', null,
       h(alive ? 'button' : 'span', alive ? { type: 'button', title: 'Abrir a conversa de origem', onclick: () => d.openConversation(o.convId) } : null,
-        svg(ico), h('span', null, o.name ? `${txt} · ${o.name}` : txt)));
+        svg(ico), h('span', null, o.name ? `${txt} · ${o.name}` : txt)), d.seal(o));
     if (o.signals?.length) {
       const sig = (R.data?.signals || []).find((x) => o.signals.includes(x.id));
       let cur = R.voted?.[msg.id] ?? sig?.feedback ?? 0;

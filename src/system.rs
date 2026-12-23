@@ -661,6 +661,37 @@ pub fn kill_tree(pid: u32) {
         .status();
 }
 
+/// Processos que estão com o arquivo aberto.
+pub fn holders(file: &Path) -> Vec<u32> {
+    use windows::Win32::System::RestartManager::*;
+    unsafe {
+        let (mut session, mut key) = (0u32, [0u16; CCH_RM_SESSION_KEY as usize + 1]);
+        if RmStartSession(&mut session, None, windows::core::PWSTR(key.as_mut_ptr())).is_err() { return vec![]; }
+        let name = HSTRING::from(file);
+        let mut list = [RM_PROCESS_INFO::default(); 16];
+        let (mut need, mut n, mut why) = (0u32, list.len() as u32, 0u32);
+        let ok = RmRegisterResources(session, Some(&[PCWSTR(name.as_ptr())]), None, None).is_ok()
+            && RmGetList(session, &mut need, &mut n, Some(list.as_mut_ptr()), &mut why).is_ok();
+        let _ = RmEndSession(session);
+        if ok { list[..n as usize].iter().map(|p| p.Process.dwProcessId).collect() } else { vec![] }
+    }
+}
+
+/// Aviso do próprio Windows, para quando a interface do Solas nem chegou a existir.
+pub fn fatal(text: &str) {
+    unsafe { MessageBoxW(None, &HSTRING::from(text), windows::core::w!("Solas"), MB_OK | MB_ICONERROR | MB_SETFOREGROUND); }
+}
+
+#[test]
+fn acha_quem_segura_o_arquivo() {
+    let p = std::env::temp_dir().join(format!("solas-holders-{}", std::process::id()));
+    let f = std::fs::File::create(&p).unwrap();
+    assert_eq!(holders(&p), [std::process::id()]);
+    drop(f);
+    assert!(holders(&p).is_empty());
+    let _ = std::fs::remove_file(&p);
+}
+
 /// Escala (1.0 = 96 DPI) do monitor que contém o ponto — a de destino, não a atual da janela.
 pub fn scale_at(x: i32, y: i32) -> f64 {
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};

@@ -38,6 +38,7 @@ mod cofre;
 mod geo;
 mod power;
 mod shield;
+mod site;
 mod system;
 mod default_browser;
 mod webfetch;
@@ -92,7 +93,8 @@ enum Ev {
     ExtIpc(String),
     /// uma extensão abriu uma página fora do Solas (alvo do DevTools, endereço)
     ExtPage(String, String),
-    OpenUrl(String, Option<String>),
+    /// endereço, aba de origem, em segundo plano
+    OpenUrl(String, Option<String>, bool),
     Tick,
     Suspended(String, bool),
     /// outra instância pediu para aparecer / clique na bandeja
@@ -157,7 +159,10 @@ enum Ev {
 #[derive(Debug)]
 enum TabEv {
     Title(String),
-    Url(String),
+    /// endereço novo; `false` = navegação interna (pushState), sem documento novo
+    Url(String, bool),
+    /// destino do link sob o mouse
+    Status(String),
     Loading(bool),
     Favicon(String),
     History,
@@ -169,7 +174,8 @@ enum TabEv {
     CloseReq,
     NavDone(bool, i32),
     Find(i32, i32),
-    Zoom(f64),
+    /// zoom mudado pelo usuário na página + endereço dela
+    Zoom(f64, String),
     /// mensagem do script de senhas da página + endereço real dela
     Pw(Value, String),
     /// "Adicionar ao Solas" clicado numa página da Chrome Web Store
@@ -251,11 +257,53 @@ struct TabShared {
     geo_applied: RefCell<Option<geo::AppliedGeo>>,
     /// referência ao repositório de regras de localização
     geo: Rc<RefCell<geo::GeoStore>>,
+    /// zoom que o Solas aplicou por último (diferente disso = o usuário mexeu)
+    zoom: Cell<f64>,
+    /// id do script que repõe o volume da aba a cada documento novo
+    vol_script: RefCell<Option<String>>,
 }
 
 struct Tab {
     wv: comp::CompWebView,
     sh: Rc<TabShared>,
+}
+
+const VOLUME_JS: &str = include_str!("tab_volume.js");
+
+unsafe fn add_volume_js(core: &ICoreWebView2) {
+    let _ = core.AddScriptToExecuteOnDocumentCreated(
+        &HSTRING::from(VOLUME_JS),
+        &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
+    );
+}
+
+/// Aplica o volume na página atual; com `keep`, também nas próximas que a aba abrir.
+unsafe fn set_tab_volume(core: &ICoreWebView2, sh: &Rc<TabShared>, vol: f64, keep: bool) {
+    let js = HSTRING::from(format!("window.__solasVol&&__solasVol({vol})"));
+    let _ = core.ExecuteScript(&js, &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))));
+    if keep {
+        let (c, sh) = (core.clone(), sh.clone());
+        let _ = core.AddScriptToExecuteOnDocumentCreated(
+            &js,
+            &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |err, id| {
+                err?;
+                if let Some(old) = sh.vol_script.replace(Some(id)) {
+                    let _ = c.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old));
+                }
+                Ok(())
+            })),
+        );
+    }
+}
+
+/// Chave do zoom salvo: o site (sem `www.`), como nos outros navegadores.
+fn zoom_host(url: &str) -> Option<String> {
+    let u = url::Url::parse(url).ok()?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return None;
+    }
+    let h = u.host_str()?;
+    Some(h.strip_prefix("www.").unwrap_or(h).to_string())
 }
 
 struct PendingPopup {
@@ -265,6 +313,8 @@ struct PendingPopup {
     opener: String,
     proxy: EventLoopProxy<Ev>,
     attached: bool,
+    /// Ctrl+clique ou botão do meio: abre sem roubar o foco
+    background: bool,
 }
 
 impl Drop for PendingPopup {
@@ -276,6 +326,7 @@ impl Drop for PendingPopup {
             let _ = self.proxy.send_event(Ev::OpenUrl(
                 std::mem::take(&mut self.uri),
                 Some(std::mem::take(&mut self.opener)),
+                self.background,
             ));
         }
     }
@@ -292,6 +343,10 @@ struct App {
     web: comp::CompWebView,
     env: ICoreWebView2Environment,
     tabs: HashMap<String, Tab>,
+    /// volume de cada aba (0 a 1); ausente = 100%
+    vols: HashMap<String, f64>,
+    /// zoom salvo por site; ausente = 100%
+    zooms: HashMap<String, f64>,
     shown: Option<String>,
     insets: [f64; 4],
     overlay: bool,
@@ -310,6 +365,8 @@ struct App {
     ext_staged: HashMap<String, extensions::Ext>,
     ext_pop: Option<ExtPop>,
     ext_quiet: Option<Instant>,
+    /// Alvos CDP das WebViews do Solas: nunca são páginas soltas de extensão.
+    own_targets: Rc<RefCell<HashSet<String>>>,
     blocked_dirty: bool,
     last_flush: Instant,
     popup_seq: u32,
@@ -531,7 +588,8 @@ fn accel_combo(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<String> {
         "ctrl+t", "ctrl+w", "ctrl+shift+t", "ctrl+shift+n", "ctrl+l", "ctrl+k", "ctrl+e", "ctrl+tab",
         "ctrl+shift+tab", "ctrl+d", "ctrl+f", "ctrl+h", "ctrl+j", "ctrl+b", "ctrl+,", "f6", "f11",
         "ctrl+1", "ctrl+2", "ctrl+3", "ctrl+4", "ctrl+5", "ctrl+6", "ctrl+7", "ctrl+8",
-        "ctrl+9", "ctrl+shift+m", "ctrl+shift+s", "ctrl+shift+d", "alt+1", "alt+2", "alt+3",
+        "ctrl+9", "ctrl+shift+m", "ctrl+shift+s", "ctrl+shift+d", "ctrl+shift+a", "ctrl+shift+w",
+        "ctrl+shift+o", "ctrl+shift+b", "alt+d", "alt+1", "alt+2", "alt+3",
         "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9",
     ];
     HANDLED.contains(&combo.as_str()).then_some(combo)
@@ -551,6 +609,7 @@ fn accel_wants_ui(k: &str) -> bool {
         k,
         "ctrl+t" | "ctrl+l" | "ctrl+k" | "ctrl+e" | "ctrl+tab" | "ctrl+shift+tab" | "ctrl+f"
             | "ctrl+h" | "ctrl+j" | "ctrl+," | "f6" | "ctrl+shift+s" | "ctrl+shift+d"
+            | "ctrl+shift+a" | "ctrl+shift+w" | "ctrl+shift+o" | "alt+d"
     )
 }
 
@@ -1200,6 +1259,25 @@ impl App {
         self.wa_place();
     }
 
+    /// Junta os favoritos mudados nas janelas anônimas.
+    fn bookmark_inbox(&self) {
+        if incognito() || !self.ui_ready {
+            return;
+        }
+        let path = self.dirs.data.join("bookmarks-inbox.jsonl");
+        let taken = path.with_extension("lendo");
+        if std::fs::rename(&path, &taken).is_err() {
+            return;
+        }
+        let ops: Vec<Value> = std::fs::read_to_string(&taken)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        let _ = std::fs::remove_file(&taken);
+        self.emit(json!({"t":"bookmarkOps","ops":ops}));
+    }
+
     fn emit_win(&self) {
         self.emit(json!({"t":"win","max":self.window.is_maximized(),"fs":self.fullscreen}));
     }
@@ -1281,6 +1359,10 @@ impl App {
         let (tab, _send) = self.prepare_webview(wv, id, url, visible, None)?;
         let core = tab.wv.webview();
         unsafe {
+            add_volume_js(&core);
+            if let Some(v) = self.vols.get(id) {
+                set_tab_volume(&core, &tab.sh, *v, true);
+            }
             if !incognito() {
                 let _ = core.AddScriptToExecuteOnDocumentCreated(
                     &HSTRING::from(extensions::STORE_JS),
@@ -1300,6 +1382,7 @@ impl App {
             unsafe {
                 geo::sync_webview(&core, &tab.sh.geo_applied, &self.geo.borrow(), u, true);
             }
+            self.apply_site_zoom(id, &tab, u);
             tab.wv.load_url(u);
         }
         if !visible {
@@ -1307,6 +1390,42 @@ impl App {
         }
         self.tabs.insert(id.to_string(), tab);
         Ok(())
+    }
+
+    /// Põe na aba o zoom salvo do site que ela abriu.
+    fn apply_site_zoom(&self, id: &str, tab: &Tab, url: &str) {
+        if tab.sh.access.restricted() || url == "about:blank" {
+            return;
+        }
+        let z = zoom_host(url).and_then(|h| self.zooms.get(&h).copied()).unwrap_or(1.0);
+        if (tab.sh.zoom.get() - z).abs() > 0.001 {
+            tab.sh.zoom.set(z);
+            unsafe {
+                let _ = tab.wv.controller().SetZoomFactor(z);
+            }
+            self.emit(json!({"t":"zoom","id":id,"v":z}));
+        }
+    }
+
+    /// O usuário mudou o zoom: guarda para o site e repete nas outras abas dele.
+    fn save_site_zoom(&mut self, id: &str, z: f64, url: &str) {
+        self.emit(json!({"t":"zoom","id":id,"v":z}));
+        if self.tabs.get(id).is_none_or(|t| t.sh.access.restricted()) {
+            return;
+        }
+        let Some(host) = zoom_host(url) else { return };
+        if (z - 1.0).abs() < 0.001 {
+            self.zooms.remove(&host);
+        } else {
+            self.zooms.insert(host.clone(), z);
+        }
+        for (tid, tab) in &self.tabs {
+            let u = tab.sh.main_url.borrow().clone();
+            if tid != id && zoom_host(&u).as_deref() == Some(host.as_str()) {
+                self.apply_site_zoom(tid, tab, &u);
+            }
+        }
+        self.emit(json!({"t":"siteZoom","host":host,"v":z}));
     }
 
     /// Fundo padrão das páginas: SEMPRE branco, como em qualquer navegador.
@@ -1338,6 +1457,8 @@ impl App {
             suspended: Cell::new(false),
             geo_applied: RefCell::new(None),
             geo: self.geo.clone(),
+            zoom: Cell::new(1.0),
+            vol_script: RefCell::new(None),
         });
         let send = move |e: TabEv| {
             let _ = p.send_event(Ev::Tab(tid.clone(), e));
@@ -1345,6 +1466,22 @@ impl App {
 
         let (l, t, w, h) = self.stage_phys();
         wv.set_bounds(l, t, w, h);
+
+        // Registrado antes da primeira navegação (ver `ext_watch_pages`).
+        let own = self.own_targets.clone();
+        unsafe {
+            let _ = wv.webview().CallDevToolsProtocolMethod(
+                windows::core::w!("Target.getTargetInfo"),
+                windows::core::w!("{}"),
+                &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, out| {
+                    let v: Value = serde_json::from_str(&out.to_string()).unwrap_or_default();
+                    if let Some(id) = v["targetInfo"]["targetId"].as_str() {
+                        own.borrow_mut().insert(id.to_string());
+                    }
+                    Ok(())
+                })),
+            );
+        }
 
         unsafe {
             let configured = configure_wv(&wv.webview(), false);
@@ -1366,6 +1503,7 @@ impl App {
             let core = wv.webview();
             // O script precisa estar registrado antes de vincular a nova WebView.
             unsafe {
+                add_volume_js(&core);
                 let _ = core.AddScriptToExecuteOnDocumentCreated(
                     &HSTRING::from(passwords::TAB_JS),
                     &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |err, _| {
@@ -1401,7 +1539,7 @@ impl App {
         tab.wv.set_memory_low(true);
         popup.attached = true;
         self.tabs.insert(id.clone(), tab);
-        self.emit(json!({"t":"popup","id":id,"url":popup.uri,"opener":popup.opener}));
+        self.emit(json!({"t":"popup","id":id,"url":popup.uri,"opener":popup.opener,"bg":popup.background}));
     }
 
     unsafe fn hook_tab(
@@ -1478,6 +1616,8 @@ impl App {
                             return Ok(());
                         }
                         *sh.main_url.borrow_mut() = url.clone();
+                        // Retorno imediato: site lento só responde (ContentLoading) bem depois.
+                        send(TabEv::Loading(true));
                         sh.blocked.set(0);
                         send(TabEv::Blocked);
                         if !sh.access.restricted() {
@@ -1553,6 +1693,7 @@ impl App {
                         opener: opener.clone(),
                         proxy: p.clone(),
                         attached: false,
+                        background: comp::background_click(),
                     };
                     let me = me.clone();
                     comp.dispatch(move || {
@@ -1571,8 +1712,9 @@ impl App {
         // Atalhos com foco na página.
         {
             let send = send.clone();
+            let sh = sh.clone();
             ctrl.add_AcceleratorKeyPressed(
-                &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                &AcceleratorKeyPressedEventHandler::create(Box::new(move |c, args| {
                     let Some(args) = args else { return Ok(()) };
                     let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
                     args.KeyEventKind(&mut kind)?;
@@ -1585,6 +1727,16 @@ impl App {
                     if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
                         && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
                     {
+                        return Ok(());
+                    }
+                    // Ctrl+0: o do motor volta ao zoom salvo do site, não a 100%.
+                    if matches!(vk, 0x30 | 0x60) && key_down(VK_CONTROL.0) && !key_down(VK_SHIFT.0) && !key_down(VK_MENU.0) {
+                        if let Some(c) = c {
+                            args.SetHandled(true)?;
+                            sh.zoom.set(1.0);
+                            c.SetZoomFactor(1.0)?;
+                            send(TabEv::Zoom(1.0, sh.main_url.borrow().clone()));
+                        }
                         return Ok(());
                     }
                     if let Some(name) = accel_name(vk) {
@@ -1602,15 +1754,36 @@ impl App {
             )?;
         }
 
+        // Destino do link sob o mouse (a barra nativa fica desligada; a moldura desenha a dela).
+        if let Ok(c12) = core.cast::<ICoreWebView2_12>() {
+            let send = send.clone();
+            c12.add_StatusBarTextChanged(
+                &StatusBarTextChangedEventHandler::create(Box::new(move |s, _| {
+                    if let Some(s) = s.and_then(|s| s.cast::<ICoreWebView2_12>().ok()) {
+                        send(TabEv::Status(pw(|p| s.StatusBarText(p))));
+                    }
+                    Ok(())
+                })),
+                &mut tok,
+            )?;
+        }
+
         // Zoom.
         {
             let send = send.clone();
+            let sh = sh.clone();
             ctrl.add_ZoomFactorChanged(
                 &ZoomFactorChangedEventHandler::create(Box::new(move |c, _| {
                     if let Some(c) = c {
                         let mut z = 1.0;
                         c.ZoomFactor(&mut z)?;
-                        send(TabEv::Zoom(z));
+                        // Voltar ao zoom padrão ao navegar também cai aqui; só interessa o que o usuário mudou.
+                        if (z - sh.zoom.get()).abs() > 0.001 {
+                            sh.zoom.set(z);
+                            // Vira o padrão da aba: sem isso o WebView2 zera na próxima navegação.
+                            c.SetZoomFactor(z)?;
+                            send(TabEv::Zoom(z, sh.main_url.borrow().clone()));
+                        }
                     }
                     Ok(())
                 })),
@@ -1624,14 +1797,18 @@ impl App {
             let sh = sh.clone();
             let geo_store = self.geo.clone();
             core.add_SourceChanged(
-                &SourceChangedEventHandler::create(Box::new(move |s, _| {
+                &SourceChangedEventHandler::create(Box::new(move |s, args| {
                     if let Some(s) = s {
                         let url = pw(|p| s.Source(p));
+                        let mut fresh = windows::core::BOOL::from(true);
+                        if let Some(a) = args {
+                            a.IsNewDocument(&mut fresh)?;
+                        }
                         *sh.main_url.borrow_mut() = url.clone();
                         if !sh.access.restricted() {
                             geo::sync_webview(&s, &sh.geo_applied, &geo_store.borrow(), &url, false);
                         }
-                        send(TabEv::Url(url));
+                        send(TabEv::Url(url, fresh.as_bool()));
                     }
                     Ok(())
                 })),
@@ -2282,7 +2459,7 @@ impl App {
                 let _ = p.send_event(Ev::ExtIpc(req.into_body()));
             })
             .with_new_window_req_handler(move |url, _| {
-                let _ = p2.send_event(Ev::OpenUrl(url, None));
+                let _ = p2.send_event(Ev::OpenUrl(url, None, false));
                 let _ = p2.send_event(Ev::MenuOutside);
                 wry::NewWindowResponse::Deny
             })
@@ -2910,6 +3087,7 @@ impl App {
             actions.push(json!({"label":"Abrir","cmd":"open","arg":p,"primary":true}));
             actions.push(json!({"label":"Mostrar na pasta","cmd":"reveal","arg":p}));
         }
+        if ok { actions.push(json!({"label":"Guardar nos Documentos","cmd":"docCapture"})); }
         let img = ok.then(|| format!("__cap/last.png?{}", self.cap_seq));
         self.float_show(
             target,
@@ -3079,6 +3257,10 @@ impl App {
                     "quit" => self.request_quit(),
                     "updateRestart" => self.apply_update(true),
                     "dlclip" => self.dl_clip(),
+                    "docCapture" => {
+                        let png = self.store.last.lock().ok().and_then(|p| p.clone());
+                        if let Some(png) = png { ai::save_capture(&self.ai, png); }
+                    }
                     "open" => system::open_path(&s("arg")),
                     "reveal" => system::reveal(&s("arg")),
                     "openQuestion" => {
@@ -3957,6 +4139,11 @@ impl App {
                 }
             }
         }
+        if matches!(t, "show" | "nav") {
+            if let Some(vol) = v["vol"].as_f64() {
+                self.vols.insert(id.clone(), vol.clamp(0.0, 1.0));
+            }
+        }
         match t {
             "prepareElevenLogin" if v["confirmed"] == true => {
                 if let Some(step) = v["step"].as_u64() { self.prepare_eleven_login(step); }
@@ -4012,6 +4199,7 @@ impl App {
                 }
                 self.pw_sent.remove(&id);
                 self.pw_last.remove(&id);
+                self.vols.remove(&id);
                 if self.shown.as_deref() == Some(&id) {
                     self.shown = None;
                     self.comp.set_active_tab(None);
@@ -4022,6 +4210,21 @@ impl App {
                         tab.wv.set_visible(false);
                         tab.wv.set_memory_low(true);
                         self.draining_tabs.insert(id, tab);
+                    }
+                }
+            }
+            "docPage" => {
+                if let Some(tab) = self.tabs.get(&id) {
+                    let ai = (*self.ai).clone();
+                    let js = windows::core::HSTRING::from(include_str!("doc_page.js"));
+                    unsafe {
+                        let _ = tab.wv.webview().ExecuteScript(&js, &ExecuteScriptCompletedHandler::create(Box::new(move |_, out| {
+                            let mut page: Value = serde_json::from_str(&out).unwrap_or_default();
+                            if !page.is_object() { page = json!({}); }
+                            page["op"] = json!("docWeb");
+                            ai.handle(&page);
+                            Ok(())
+                        })));
                     }
                 }
             }
@@ -4047,12 +4250,22 @@ impl App {
                     }
                 }
             }
-            "zoom" => {
+            "volume" => {
+                let vol = v["v"].as_f64().unwrap_or(1.0).clamp(0.0, 1.0);
+                self.vols.insert(id.clone(), vol);
                 if let Some(tab) = self.tabs.get(&id) {
-                    unsafe {
-                        let _ = tab.wv.controller().SetZoomFactor(v["v"].as_f64().unwrap_or(1.0));
-                    }
+                    unsafe { set_tab_volume(&tab.wv.webview(), &tab.sh, vol, v["keep"].as_bool().unwrap_or(false)) };
                 }
+            }
+            "zoom" => {
+                let z = v["v"].as_f64().unwrap_or(1.0).clamp(0.25, 5.0);
+                let Some(tab) = self.tabs.get(&id) else { return };
+                tab.sh.zoom.set(z);
+                unsafe {
+                    let _ = tab.wv.controller().SetZoomFactor(z);
+                }
+                let url = tab.sh.main_url.borrow().clone();
+                self.save_site_zoom(&id, z, &url);
             }
             "find" => self.find(&id, &s("q"), &s("dir")),
             "overlay" => self.set_overlay(
@@ -4211,7 +4424,7 @@ impl App {
             }
             "save" => {
                 let key = s("key");
-                if SAVE_KEYS.contains(&key.as_str()) && !(incognito() && key != "bookmarks") {
+                if SAVE_KEYS.contains(&key.as_str()) && !incognito() {
                     let path = self.dirs.data.join(format!("{key}.json"));
                     let data = v["data"].to_string();
                     // Escrita atômica, fora da thread da interface.
@@ -4221,6 +4434,89 @@ impl App {
                             let _ = std::fs::rename(&tmp, &path);
                         }
                     });
+                }
+            }
+            // Favoritos mudados na janela anônima (outro processo): ficam numa caixa de entrada
+            // e a janela normal junta com a lista dela. Regravar a lista inteira apagaria os novos.
+            "bookmarkOps" if incognito() => {
+                use std::io::Write;
+                let path = self.dirs.data.join("bookmarks-inbox.jsonl");
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                    for op in v["ops"].as_array().into_iter().flatten() {
+                        let _ = f.write_all(format!("{op}\n").as_bytes());
+                    }
+                }
+            }
+            "siteInfo" => {
+                if let Some(tab) = self.tabs.get(&id) {
+                    let (ui, tid) = (self.ui.webview(), id.clone());
+                    let url = tab.sh.main_url.borrow().clone();
+                    let post = move |mut m: Value| {
+                        m["t"] = "siteInfo".into();
+                        m["id"] = tid.as_str().into();
+                        unsafe {
+                            let _ = ui.PostWebMessageAsJson(&HSTRING::from(m.to_string()));
+                        }
+                    };
+                    unsafe {
+                        let _ = site::info(&tab.wv.webview(), &url, post);
+                    }
+                }
+            }
+            "sitePerm" => {
+                if let Some(tab) = self.tabs.get(&id) {
+                    let url = tab.sh.main_url.borrow().clone();
+                    let n = |k: &str| v[k].as_i64().unwrap_or(0) as i32;
+                    unsafe {
+                        let _ = site::set_permission(&tab.wv.webview(), &url, n("kind"), n("state"));
+                    }
+                }
+            }
+            "siteClear" => {
+                if let Some(tab) = self.tabs.get(&id) {
+                    let url = tab.sh.main_url.borrow().clone();
+                    unsafe {
+                        let _ = site::clear_site(&tab.wv.webview(), &url);
+                    }
+                }
+            }
+            "clearData" => {
+                let ui = self.ui.webview();
+                let done = move |ok: bool| unsafe {
+                    let _ = ui.PostWebMessageAsJson(&HSTRING::from(json!({"t":"cleared","ok":ok}).to_string()));
+                };
+                let on = |k: &str| v[k].as_bool().unwrap_or(false);
+                let r = unsafe { site::clear(&self.web.webview(), on("cookies"), on("cache"), v["since"].as_f64().unwrap_or(0.0), done) };
+                if r.is_err() {
+                    self.emit(json!({"t":"cleared","ok":false}));
+                }
+            }
+            "suggest" if !incognito() => {
+                let (q, engine, p) = (s("q"), s("engine"), self.proxy.clone());
+                std::thread::spawn(move || {
+                    let list = site::suggest(&engine, &q);
+                    let _ = p.send_event(Ev::Pw(json!({"t":"suggest","q":q,"list":list})));
+                });
+            }
+            "pip" => {
+                if let Some(tab) = self.tabs.get(&id) {
+                    let js = "(async()=>{if(document.pictureInPictureElement)return document.exitPictureInPicture();\
+                        const v=[...document.querySelectorAll('video')].filter(v=>v.readyState>0)\
+                        .sort((a,b)=>(!b.paused-!a.paused)||b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight)[0];\
+                        if(!v)throw 0;v.disablePictureInPicture=false;await v.requestPictureInPicture()})()";
+                    let ui = self.ui.webview();
+                    unsafe {
+                        let _ = tab.wv.webview().CallDevToolsProtocolMethod(
+                            windows::core::w!("Runtime.evaluate"),
+                            &HSTRING::from(json!({"expression":js,"userGesture":true,"awaitPromise":true}).to_string()),
+                            &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |err, out| {
+                                if err.is_err() || out.contains("exceptionDetails") {
+                                    let _ = ui.PostWebMessageAsJson(windows::core::w!("{\"t\":\"pipNone\"}"));
+                                }
+                                Ok(())
+                            })),
+                        );
+                    }
                 }
             }
             "mem" => self.report_memory(),
@@ -4406,6 +4702,7 @@ impl App {
             }
             "ready" => {
                 self.ui_ready = true;
+                self.bookmark_inbox();
                 self.browser_sync();
                 self.open_external_links();
             }
@@ -4829,6 +5126,10 @@ fn asset(path: &str) -> Option<(Cow<'static, [u8]>, &'static str)> {
         "app.css" => include_bytes!("../ui/app.css"),
         "passwords.js" => include_bytes!("../ui/passwords.js"),
         "downloads.js" => include_bytes!("../ui/downloads.js"),
+        "settings.css" => include_bytes!("../ui/settings.css"),
+        "settings.js" => include_bytes!("../ui/settings.js"),
+        "browse.css" => include_bytes!("../ui/browse.css"),
+        "browse.js" => include_bytes!("../ui/browse.js"),
         "devtools.js" => include_bytes!("../ui/devtools.js"),
         "geo.css" => include_bytes!("../ui/geo.css"),
         "geo.js" => include_bytes!("../ui/geo.js"),
@@ -4846,10 +5147,18 @@ fn asset(path: &str) -> Option<(Cow<'static, [u8]>, &'static str)> {
         "vault.js" => include_bytes!("../ui/vault.js"),
         "ai-rich.css" => include_bytes!("../ui/ai-rich.css"),
         "ai-rich.js" => include_bytes!("../ui/ai-rich.js"),
+        "ai-date.css" => include_bytes!("../ui/ai-date.css"),
+        "ai-date.js" => include_bytes!("../ui/ai-date.js"),
         "ai-dm.css" => include_bytes!("../ui/ai-dm.css"),
         "ai-dm.js" => include_bytes!("../ui/ai-dm.js"),
         "ai-radar.css" => include_bytes!("../ui/ai-radar.css"),
         "ai-radar.js" => include_bytes!("../ui/ai-radar.js"),
+        "ai-guard.css" => include_bytes!("../ui/ai-guard.css"),
+        "ai-guard.js" => include_bytes!("../ui/ai-guard.js"),
+        "ai-brain.css" => include_bytes!("../ui/ai-brain.css"),
+        "ai-brain.js" => include_bytes!("../ui/ai-brain.js"),
+        "ai-docs.css" => include_bytes!("../ui/ai-docs.css"),
+        "ai-docs.js" => include_bytes!("../ui/ai-docs.js"),
         "ai-reader.css" => include_bytes!("../ui/ai-reader.css"),
         "ai-reader.js" => include_bytes!("../ui/ai-reader.js"),
         "ai-3d-frame.html" => include_bytes!("../ui/ai-3d-frame.html"),
@@ -5045,8 +5354,9 @@ fn main() {
     // OriginAgentCluster) nem mexer no V8 (--js-flags): o Cloudflare Turnstile e outros
     // anti-bot detectam iframes cross-origin no mesmo processo e recusam a verificação
     // ("There was a problem with verification").
+    let smart = settings["smartScreen"].as_bool().unwrap_or(true);
     let mut args = String::from(
-        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeShoppingAssistant,\
+        "--disable-features=msWebOOUI,msPdfOOUI,msEdgeShoppingAssistant,\
          BackForwardCache,SpareRendererForSitePerProcess,SkiaGraphite,Prerender2,\
          PreconnectToSearch,OptimizationHints,MediaEngagement,PreloadMediaEngagementData,\
          Translate,AutofillServerCommunication,\
@@ -5057,6 +5367,9 @@ fn main() {
          --disable-component-update --disable-domain-reliability --no-pings \
          --gpu-program-cache-size-kb=16384",
     );
+    if !smart {
+        args = args.replacen("msWebOOUI,", "msWebOOUI,msSmartScreenProtection,", 1);
+    }
     if settings["ultraLight"].as_bool().unwrap_or(false) {
         args.push_str(" --renderer-process-limit=3 --enable-low-end-device-mode");
     } else {
@@ -5134,10 +5447,12 @@ fn main() {
         "aiHasAccounts": !inc && ai.has_accounts(),
     });
 
-    let env = comp::create_environment(inc_dir.as_deref().unwrap_or(&dirs.web), &args).expect("ambiente WebView2");
     let web_dir = inc_dir.as_deref().unwrap_or(&dirs.web).to_path_buf();
     let carry = !inc && web_dir.join("EBWebView/Default").exists() && !web_dir.join("base/carried").exists();
-    let web = comp.create_webview(&env, (0, 0, 0, 0), false, false).expect("perfil dos sites");
+    let (env, web) = match comp::start_engine(&comp, &web_dir, &args) {
+        Ok(x) => x,
+        Err(e) => return system::fatal(&format!("O motor de páginas (Microsoft Edge WebView2) não abriu.\n\nReinicie o PC e tente de novo. Se continuar, reinstale o WebView2.\n\n{e}")),
+    };
     boot["carry"] = open_base(&web.webview(), &web_dir, carry);
     let _ = std::fs::write(web_dir.join("base/carried"), "1");
     let ui = comp
@@ -5256,6 +5571,11 @@ fn main() {
         web,
         env,
         tabs: HashMap::new(),
+        vols: HashMap::new(),
+        zooms: settings["siteZoom"]
+            .as_object()
+            .map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_f64()?.clamp(0.25, 5.0)))).collect())
+            .unwrap_or_default(),
         shown: None,
         insets: [52.0, 88.0, 8.0, 8.0],
         overlay: false,
@@ -5272,6 +5592,7 @@ fn main() {
         ext_staged: HashMap::new(),
         ext_pop: None,
         ext_quiet: None,
+        own_targets: Rc::default(),
         blocked_dirty: false,
         last_flush: Instant::now(),
         popup_seq: 0,
@@ -5476,6 +5797,7 @@ fn main() {
                 WindowEvent::Focused(f) => {
                     if f {
                         app.wake_shown();
+                        app.bookmark_inbox();
                     }
                 }
                 _ => {}
@@ -5671,6 +5993,11 @@ fn main() {
                 Ev::ExtPopup(id, x, y) => app.ext_popup(target, id, x, y),
                 Ev::ExtIpc(m) => app.ext_ipc(&m),
                 Ev::ExtPage(target, url) => {
+                    // Aba nossa vista solta por um instante (acontece nas da IA ao navegar): fechar e
+                    // reabrir aqui jogaria a aba da IA no espaço do usuário.
+                    if app.own_targets.borrow().contains(&target) || app.browser_has_url(&url) {
+                        return;
+                    }
                     app.ext_popup_close();
                     app.cdp("Target.closeTarget", json!({"targetId": target}));
                     // Várias entrando juntas: as páginas de boas-vindas de cada uma não viram abas.
@@ -5678,7 +6005,7 @@ fn main() {
                         app.emit(json!({"t":"openUrl","url":url,"opener":app.shown}));
                     }
                 }
-                Ev::OpenUrl(url, opener) => app.emit(json!({"t":"openUrl","url":url,"opener":opener})),
+                Ev::OpenUrl(url, opener, bg) => app.emit(json!({"t":"openUrl","url":url,"opener":opener,"bg":bg})),
                 Ev::Browser(req) => app.browser_request(req),
                 Ev::Tab(id, e) if id == "wa" => app.wa_tab_event(e),
                 Ev::Tab(id, e) => {
@@ -5686,7 +6013,7 @@ fn main() {
                         return;
                     }
                     let access = &app.tabs[&id].sh.access;
-                    if let TabEv::Url(ref url) = e {
+                    if let TabEv::Url(ref url, _) = e {
                         if access.changed(url) { app.browser_revoke(&id); }
                     }
                     if access.restricted() && matches!(e, TabEv::Fullscreen(_) | TabEv::CloseReq | TabEv::Pw(..) | TabEv::Addr(..) | TabEv::ExtAdd(_)) {
@@ -5696,8 +6023,15 @@ fn main() {
                         access.crashed();
                         *app.tabs[&id].sh.geo_applied.borrow_mut() = None;
                     }
+                    if let (TabEv::Url(u, _), Some(tab)) = (&e, app.tabs.get(&id)) {
+                        app.apply_site_zoom(&id, tab, u);
+                    }
                     if matches!(e, TabEv::NavDone(true, _)) {
                         app.dev_reload(&id);
+                        // Voltar/avançar pode restaurar uma página congelada com o volume antigo.
+                        if let (Some(v), Some(tab)) = (app.vols.get(&id), app.tabs.get(&id)) {
+                            unsafe { set_tab_volume(&tab.wv.webview(), &tab.sh, *v, false) };
+                        }
                         if let Some(tab) = app.tabs.get(&id) {
                             if !tab.sh.access.restricted() {
                                 let url = tab.sh.main_url.borrow().clone();
@@ -5709,7 +6043,8 @@ fn main() {
                     }
                     let msg = match e {
                         TabEv::Title(v) => json!({"t":"title","id":id,"v":v}),
-                        TabEv::Url(v) => json!({"t":"url","id":id,"v":v}),
+                        TabEv::Url(v, doc) => json!({"t":"url","id":id,"v":v,"doc":doc}),
+                        TabEv::Status(v) => json!({"t":"status","id":id,"v":v}),
                         TabEv::Loading(v) => json!({"t":"loading","id":id,"v":v}),
                         TabEv::Favicon(v) => json!({"t":"favicon","id":id,"v":v}),
                         TabEv::History => {
@@ -5751,7 +6086,10 @@ fn main() {
                         TabEv::CloseReq => json!({"t":"closeReq","id":id}),
                         TabEv::NavDone(ok, st) => json!({"t":"navdone","id":id,"ok":ok,"status":st}),
                         TabEv::Find(n, i) => json!({"t":"find","id":id,"n":n,"i":i}),
-                        TabEv::Zoom(z) => json!({"t":"zoom","id":id,"v":z}),
+                        TabEv::Zoom(z, url) => {
+                            app.save_site_zoom(&id, z, &url);
+                            return;
+                        }
                         TabEv::Addr(m, src) => {
                             app.on_tab_addr(&id, &m, &src);
                             return;

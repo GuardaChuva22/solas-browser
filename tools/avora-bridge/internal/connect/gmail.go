@@ -18,7 +18,10 @@ const composeParams = `{"type": "object", "properties": {
 	"para": {"type": "string", "description": "Destinatários separados por vírgula. Numa resposta, vazio = quem escreveu."},
 	"cc": {"type": "string"},
 	"assunto": {"type": "string", "description": "Numa resposta, vazio = Re: do original."},
-	"corpo": {"type": "string", "description": "Texto do e-mail, sem HTML."},
+	"cco": {"type": "string"},
+	"corpo": {"type": "string", "description": "Texto do e-mail (HTML só com html=true)."},
+	"html": {"type": "boolean"},
+	"anexos": {"type": "array", "items": {"type": "string"}, "description": "Caminhos de arquivos no PC, até 25 MB no total."},
 	"responder_a": {"type": "string", "description": "Id do e-mail que está sendo respondido (mantém a conversa)."}%s
 }, "required": ["corpo"]}`
 
@@ -86,8 +89,9 @@ type gmailPart struct {
 		Value string `json:"value"`
 	} `json:"headers"`
 	Body struct {
-		Data string `json:"data"`
-		Size int    `json:"size"`
+		Data         string `json:"data"`
+		Size         int    `json:"size"`
+		AttachmentID string `json:"attachmentId"`
 	} `json:"body"`
 	Parts []gmailPart `json:"parts"`
 }
@@ -216,21 +220,26 @@ func (g *Google) gmail(ctx context.Context, env *Env, tool string, a Args) (stri
 		if err != nil {
 			return "", err
 		}
-		msg := map[string]any{"raw": raw}
+		// The message goes through the upload endpoint, which takes attachments.
+		msg := map[string]any{}
 		if thread != "" {
 			msg["threadId"] = thread
+		}
+		send := func(path string, meta, out any) error {
+			body, ctype := related(meta, "message/rfc822", raw)
+			return g.api(ctx, env, request{Big: true, Method: "POST", URL: g.url(gmailHost, "/upload/gmail/v1/users/me"+path+"?uploadType=multipart"), Body: body, ContentType: ctype}, out)
 		}
 		if tool == "gmail_rascunho" {
 			var d struct {
 				ID string `json:"id"`
 			}
-			if err := g.api(ctx, env, request{Method: "POST", URL: g.gmailURL("/drafts"), Body: map[string]any{"message": msg}}, &d); err != nil {
+			if err := send("/drafts", map[string]any{"message": msg}, &d); err != nil {
 				return "", err
 			}
 			return fmt.Sprintf("Rascunho criado para %s (rascunho_id %s). Está em Rascunhos no Gmail; nada foi enviado.", to, d.ID), nil
 		}
 		var sent gmailMessage
-		if err := g.api(ctx, env, request{Method: "POST", URL: g.gmailURL("/messages/send"), Body: msg}, &sent); err != nil {
+		if err := send("/messages/send", msg, &sent); err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("E-mail enviado para %s (id %s).", to, sent.ID), nil
@@ -239,10 +248,10 @@ func (g *Google) gmail(ctx context.Context, env *Env, tool string, a Args) (stri
 }
 
 // compose builds the RFC 2822 message, threading it when it answers one.
-func (g *Google) compose(ctx context.Context, env *Env, a Args) (raw, thread, to string, err error) {
+func (g *Google) compose(ctx context.Context, env *Env, a Args) (raw []byte, thread, to string, err error) {
 	body, err := a.Need("corpo")
 	if err != nil {
-		return "", "", "", err
+		return nil, "", "", err
 	}
 	to, subject := a.Str("para"), a.Str("assunto")
 	headers := []string{}
@@ -250,7 +259,7 @@ func (g *Google) compose(ctx context.Context, env *Env, a Args) (raw, thread, to
 		var m gmailMessage
 		meta := "?format=metadata&metadataHeaders=From&metadataHeaders=Reply-To&metadataHeaders=Subject&metadataHeaders=Message-ID&metadataHeaders=References"
 		if err := g.api(ctx, env, request{URL: g.gmailURL("/messages/" + url.PathEscape(id) + meta)}, &m); err != nil {
-			return "", "", "", err
+			return nil, "", "", err
 		}
 		thread = m.ThreadID
 		if to == "" {
@@ -267,28 +276,37 @@ func (g *Google) compose(ctx context.Context, env *Env, a Args) (raw, thread, to
 		}
 	}
 	if to == "" {
-		return "", "", "", fmt.Errorf("falta o argumento para")
+		return nil, "", "", fmt.Errorf("falta o argumento para")
 	}
-	if strings.ContainsAny(to+a.Str("cc")+subject, "\r\n") {
-		return "", "", "", fmt.Errorf("cabeçalho inválido")
+	if strings.ContainsAny(to+a.Str("cc")+a.Str("cco")+subject, "\r\n") {
+		return nil, "", "", fmt.Errorf("cabeçalho inválido")
 	}
 	lines := []string{"To: " + to}
 	if cc := a.Str("cc"); cc != "" {
 		lines = append(lines, "Cc: "+cc)
 	}
-	lines = append(lines, "Subject: "+mime.QEncoding.Encode("utf-8", subject), "MIME-Version: 1.0",
-		"Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64")
-	lines = append(lines, headers...)
-	enc := base64.StdEncoding.EncodeToString([]byte(body))
-	var wrapped strings.Builder
-	for len(enc) > 76 {
-		wrapped.WriteString(enc[:76] + "\r\n")
-		enc = enc[76:]
+	if s := a.Str("cco"); s != "" {
+		lines = append(lines, "Bcc: "+s)
 	}
-	wrapped.WriteString(enc)
-	msg := strings.Join(lines, "\r\n") + "\r\n\r\n" + wrapped.String()
-	return base64.URLEncoding.EncodeToString([]byte(msg)), thread, to, nil
+	lines = append(lines, "Subject: "+mimeWord(subject), "MIME-Version: 1.0")
+	lines = append(lines, headers...)
+	ctype := "text/plain; charset=UTF-8"
+	if a.Bool("html") {
+		ctype = "text/html; charset=UTF-8"
+	}
+	content := []byte(wrap76([]byte(body)))
+	if files := a.List("anexos"); len(files) > 0 {
+		if ctype, content, err = mailFiles(ctype, body, files); err != nil {
+			return nil, "", "", err
+		}
+	} else {
+		lines = append(lines, "Content-Transfer-Encoding: base64")
+	}
+	lines = append(lines, "Content-Type: "+ctype)
+	return append([]byte(strings.Join(lines, "\r\n")+"\r\n\r\n"), content...), thread, to, nil
 }
+
+func mimeWord(s string) string { return mime.QEncoding.Encode("utf-8", s) }
 
 // automated senders never wait for an answer.
 var automated = regexp.MustCompile(`(?i)no-?reply|nao-?responda|naoresponda|do-?not-?reply|mailer-daemon|notifica|notification|newsletter|news@|alerts?@|bounce`)

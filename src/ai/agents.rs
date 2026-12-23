@@ -10,14 +10,16 @@
 //! - Ferramentas MCP nativas (`agent_*`) permitem que o agente gerencie sua memória, refine seu SOUL/Skills,
 //!   troque o próprio modelo/configuração e (se permitido) gerencie a equipe em tempo real.
 
+use super::brain;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const MAX_AGENT_MEMORIES: usize = 400;
-pub const MAX_TEAM_MEMORIES: usize = 250;
+/// Só o que serve entra no contexto, então o teto existe apenas contra descontrole.
+pub const MAX_AGENT_MEMORIES: usize = 5000;
+pub const MAX_TEAM_MEMORIES: usize = 3000;
 pub const MAX_INBOX_NOTES: usize = 40;
 
 fn default_true() -> bool {
@@ -116,7 +118,7 @@ pub struct AgentSkill {
     pub updated_at: u64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryEntry {
     pub id: String,
@@ -138,6 +140,27 @@ pub struct MemoryEntry {
     pub author_name: String,
     pub created_at: u64,
     pub updated_at: u64,
+    /// Confiança pela origem: 4 usuário, 3 conversa com ele, 2 agente sozinho, 1 conteúdo de fora. 0 = não informado.
+    #[serde(default)]
+    pub trust: u8,
+    /// Conversa ou app de onde saiu.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub origin: String,
+    /// Quando lembrar: uma data ("2026-12-26 09:00") ou uma situação ("quando falar do cliente X").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub due: String,
+    /// Deixou de valer nesta data; `next` é a memória que tomou o lugar.
+    #[serde(default)]
+    pub until: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub next: String,
+    /// Vezes que foi lembrada, que ajudou e que atrapalhou.
+    #[serde(default)]
+    pub used: u32,
+    #[serde(default)]
+    pub wins: f64,
+    #[serde(default)]
+    pub losses: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -184,6 +207,9 @@ pub struct AiAgent {
     pub skills: Vec<AgentSkill>,
     #[serde(default)]
     pub project_ids: Vec<String>,
+    /// Projeto dentro do qual o agente trabalha (a pasta do projeto vira a dele). Vazio = universal.
+    #[serde(default)]
+    pub home_project_id: String,
     #[serde(default)]
     pub extra_folders: Vec<String>,
     #[serde(default = "default_perm_mode")]
@@ -235,6 +261,32 @@ pub fn ensure_agent_workspace(base_dir: &Path, agent_id: &str) -> String {
     let ws = agent_workspace_dir(base_dir, agent_id);
     let _ = std::fs::create_dir_all(&ws);
     ws.to_string_lossy().to_string()
+}
+
+pub fn home_project<'a>(agent: &AiAgent, projects: &'a [super::AiProject]) -> Option<&'a super::AiProject> {
+    projects.iter().find(|p| !agent.home_project_id.is_empty() && p.id == agent.home_project_id)
+}
+
+/// Pastas do agente, a de trabalho primeiro. Dentro de um projeto é a pasta do projeto; fora, a pasta própria.
+/// Projetos que ele só conhece e pastas extras entram depois.
+pub fn work_folders(base_dir: &Path, agent: &AiAgent, projects: &[super::AiProject]) -> Vec<String> {
+    let home = home_project(agent, projects).map(|p| p.folders.clone()).unwrap_or_default();
+    let linked = agent.project_ids.iter().filter_map(|id| projects.iter().find(|p| p.id == *id)).flat_map(|p| p.folders.clone());
+    let mut out: Vec<String> = Vec::new();
+    for f in home.into_iter().filter(|f| Path::new(f.trim()).is_dir())
+        .chain(std::iter::once(ensure_agent_workspace(base_dir, &agent.id)))
+        .chain(linked)
+        .chain(agent.extra_folders.iter().cloned())
+    {
+        if !f.trim().is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(&f)) {
+            out.push(f);
+        }
+    }
+    out
+}
+
+pub fn work_dir(base_dir: &Path, agent: &AiAgent, projects: &[super::AiProject]) -> String {
+    work_folders(base_dir, agent, projects).remove(0)
 }
 
 pub fn sync_signal_path(base_dir: &Path) -> PathBuf {
@@ -330,41 +382,16 @@ pub fn delete_agent_files(base_dir: &Path, agent_id: &str) {
 
 // ───────────────────────────── memória avançada ─────────────────────────────
 
-pub fn load_memory(base_dir: &Path, agent_id: &str) -> Vec<MemoryEntry> {
-    let p = agent_dir(base_dir, agent_id).join("memory.json");
-    let Ok(raw) = std::fs::read_to_string(&p) else {
-        return Vec::new();
+/// Espelho legível: as mais importantes primeiro.
+pub(super) fn write_memory_md(base_dir: &Path, owner: &str, entries: &[MemoryEntry]) {
+    let (path, title) = if owner == brain::TEAM {
+        (agents_dir(base_dir).join("TEAM_MEMORY.md"), "Memória Compartilhada da Equipe")
+    } else {
+        (agent_dir(base_dir, owner).join("MEMORY.md"), "Memória de Longo Prazo")
     };
-    serde_json::from_str(&raw).unwrap_or_default()
-}
-
-pub fn save_memory(base_dir: &Path, agent_id: &str, entries: &[MemoryEntry]) {
-    let dir = agent_dir(base_dir, agent_id);
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(s) = serde_json::to_string_pretty(entries) {
-        let _ = std::fs::write(dir.join("memory.json"), s);
-    }
-    write_memory_md(&dir.join("MEMORY.md"), "Memória de Longo Prazo", entries);
-}
-
-pub fn load_team_memory(base_dir: &Path) -> Vec<MemoryEntry> {
-    let p = agents_dir(base_dir).join("team_memory.json");
-    let Ok(raw) = std::fs::read_to_string(&p) else {
-        return Vec::new();
-    };
-    serde_json::from_str(&raw).unwrap_or_default()
-}
-
-pub fn save_team_memory(base_dir: &Path, entries: &[MemoryEntry]) {
-    let dir = agents_dir(base_dir);
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(s) = serde_json::to_string_pretty(entries) {
-        let _ = std::fs::write(dir.join("team_memory.json"), s);
-    }
-    write_memory_md(&dir.join("TEAM_MEMORY.md"), "Memória Compartilhada da Equipe", entries);
-}
-
-fn write_memory_md(path: &Path, title: &str, entries: &[MemoryEntry]) {
+    let mut entries: Vec<&MemoryEntry> = entries.iter().collect();
+    entries.sort_by_key(|e| std::cmp::Reverse((e.pinned, e.importance, e.updated_at)));
+    entries.truncate(400);
     let mut out = format!("# {}\n\n", title);
     if entries.is_empty() {
         out.push_str("_Sem memórias salvas ainda._\n");
@@ -401,6 +428,7 @@ pub fn save_inbox(base_dir: &Path, agent_id: &str, notes: &[AgentInboxNote]) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn add_memory_entry(
     list: &mut Vec<MemoryEntry>,
     category: &str,
@@ -455,6 +483,7 @@ pub fn add_memory_entry(
         author_name: author_name.to_string(),
         created_at: now,
         updated_at: now,
+        ..Default::default()
     };
     list.insert(0, entry.clone());
     if list.len() > max_cap {
@@ -481,7 +510,7 @@ pub fn add_memory_entry(
 }
 
 /// Palavras que carregam sentido, sem acento e sem plural.
-fn terms(s: &str) -> Vec<String> {
+pub(super) fn terms(s: &str) -> Vec<String> {
     super::autonomy::fold(s)
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.len() > 1 && !matches!(*w, "de" | "do" | "da" | "dos" | "das" | "que" | "em" | "no" | "na" | "os" | "as" | "um" | "uma" | "para" | "pra" | "com" | "por" | "se" | "ao"))
@@ -489,7 +518,7 @@ fn terms(s: &str) -> Vec<String> {
         .collect()
 }
 
-fn same_memory(a: &str, b: &str) -> bool {
+pub(super) fn same_memory(a: &str, b: &str) -> bool {
     let set = |s: &str| terms(s).into_iter().collect::<std::collections::HashSet<_>>();
     let (x, y) = (set(a), set(b));
     // Número ou negação diferente muda o sentido: não junta.
@@ -502,74 +531,17 @@ fn same_memory(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b) || (key(&x) == key(&y) && x.len().min(y.len()) >= 4 && both * 100 >= x.union(&y).count() * 82)
 }
 
-/// Procura nas conversas do próprio agente gravadas em disco.
-fn search_history(base_dir: &Path, agent_id: &str, query: &str, conv_id: &str, limit: usize) -> String {
-    let q = terms(query);
-    let mut hits: Vec<(usize, u64, String)> = Vec::new();
-    for f in std::fs::read_dir(base_dir.join("convs")).into_iter().flatten().flatten() {
-        let Ok(raw) = std::fs::read_to_string(f.path()) else { continue };
-        if !raw.contains(agent_id) { continue; }
-        let Ok(c) = serde_json::from_str::<super::AiConversation>(&raw) else { continue };
-        if c.agent_id != agent_id || (!conv_id.is_empty() && c.id != conv_id) { continue; }
-        for m in c.messages.iter().filter(|m| !m.content.trim().is_empty()) {
-            let hay = super::autonomy::fold(&m.content);
-            let n = q.iter().filter(|t| hay.contains(t.as_str())).count();
-            if !q.is_empty() && n == 0 { continue; }
-            // Mostra o trecho em volta do termo, não só o começo.
-            let at = q.iter().filter_map(|t| hay.find(t.as_str())).min().map_or(0, |b| hay[..b].chars().count()).saturating_sub(120);
-            let cut: String = m.content.chars().skip(at).collect();
-            hits.push((n, m.ts, format!("- {} · {} · {} (`{}`): {}", super::scheduler::format_local_short(m.ts),
-                if m.role == "user" { "usuário" } else { "você" }, c.title, c.id, super::truncate_str(cut.trim(), 500))));
-        }
-    }
-    hits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
-    hits.truncate(limit);
-    if q.is_empty() { hits.sort_by_key(|h| h.1); }
-    if hits.is_empty() { return "Nada encontrado nas suas conversas.".into(); }
-    hits.into_iter().map(|h| h.2).collect::<Vec<_>>().join("\n")
-}
-
-pub fn search_memory_entries(
-    entries: &[MemoryEntry],
-    query: &str,
-    category: Option<&str>,
-    limit: usize,
-) -> Vec<MemoryEntry> {
-    let q_terms = terms(query);
-    let cat_filter = category.map(|c| c.trim().to_ascii_lowercase()).filter(|c| !c.is_empty());
-
-    let mut scored: Vec<(i64, &MemoryEntry)> = entries
-        .iter()
-        .filter(|m| {
-            if let Some(ref cf) = cat_filter {
-                if !m.category.eq_ignore_ascii_case(cf) {
-                    return false;
-                }
-            }
-            true
-        })
-        .filter_map(|m| {
-            if q_terms.is_empty() {
-                let s = (if m.pinned { 1000 } else { 0 }) + (m.importance as i64) * 100 + (m.updated_at as i64 / 100_000);
-                return Some((s, m));
-            }
-            let hay = super::autonomy::fold(&format!("{} {} {}", m.content, m.tags.join(" "), m.category));
-            let mut hits = 0i64;
-            for t in &q_terms {
-                if hay.contains(t) {
-                    hits += 1;
-                }
-            }
-            if hits == 0 {
-                return None;
-            }
-            let s = hits * 500 + (if m.pinned { 200 } else { 0 }) + (m.importance as i64) * 40;
-            Some((s, m))
-        })
-        .collect();
-
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.updated_at.cmp(&a.1.updated_at)));
-    scored.into_iter().take(limit).map(|(_, m)| m.clone()).collect()
+/// As últimas mensagens de uma conversa do próprio agente, na ordem.
+fn read_history(base_dir: &Path, agent_id: &str, conv_id: &str, limit: usize) -> String {
+    let safe = !conv_id.is_empty() && conv_id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+    let conv = safe.then(|| std::fs::read_to_string(base_dir.join("convs").join(format!("{conv_id}.json"))).ok()).flatten()
+        .and_then(|raw| serde_json::from_str::<super::AiConversation>(&raw).ok())
+        .filter(|c| c.agent_id == agent_id);
+    let Some(c) = conv else { return "Não achei essa conversa entre as suas.".into() };
+    let list: Vec<_> = c.messages.iter().filter(|m| !m.content.trim().is_empty()).collect();
+    if list.is_empty() { return "Conversa vazia.".into(); }
+    list[list.len().saturating_sub(limit)..].iter().map(|m| format!("- {} · {}: {}", super::scheduler::format_local_short(m.ts),
+        if m.role == "user" { "usuário" } else { "você" }, super::truncate_str(m.content.trim(), 700))).collect::<Vec<_>>().join("\n")
 }
 
 // ───────────────────────────── montagem do super-prompt do agente ─────────────────────────────
@@ -604,36 +576,46 @@ pub fn build_agent_system_prompt(
         agent.effort
     ));
 
-    // Pasta de trabalho própria do agente (workspace dedicado)
+    // Onde ele trabalha: na pasta do projeto em que está ou na pasta própria
     let ws_path = ensure_agent_workspace(base_dir, &agent.id);
-    out.push_str(&format!(
-        "\n## Sua Pasta de Trabalho Própria (Workspace)\n- Caminho: `{}`\n- Esta é a SUA pasta pessoal de trabalho (`cwd`). Salve AQUI (organizando em subpastas quando útil) tudo que você criar, gerar, modelar, pesquisar ou entregar.\n",
-        ws_path
-    ));
-
-    // Projetos vinculados (contexto / acesso secundário, NÃO são a pasta padrão de trabalho)
-    if !agent.project_ids.is_empty() || !agent.extra_folders.is_empty() {
-        let mut refs: Vec<String> = agent
-            .project_ids
-            .iter()
-            .filter_map(|pid| projects.iter().find(|p| p.id == *pid))
-            .map(|p| {
-                let f = p.folders.first().map(|s| format!(" (`{}`)", s)).unwrap_or_default();
-                format!("{}{}", p.name, f)
-            })
-            .collect();
-        for f in &agent.extra_folders {
-            if !f.trim().is_empty() {
-                refs.push(format!("`{}`", f.trim()));
+    let cwd = work_dir(base_dir, agent, projects);
+    match home_project(agent, projects) {
+        Some(p) if cwd != ws_path => out.push_str(&format!(
+            "\n## Onde você trabalha: projeto **{}**\n- Pasta do projeto, que é a sua pasta de trabalho (`cwd`): `{}`\n- O usuário colocou você dentro deste projeto. Trabalhe nele como um chat normal do projeto: leia, edite e salve os arquivos direto na pasta dele e siga as regras de lá (CLAUDE.md, AGENTS.md e afins). Pedido sem lugar definido é sobre este projeto.\n- Sua memória, skills e capacidades continuam as mesmas.\n- Sua pasta pessoal (`{}`) fica só para rascunhos seus que não pertencem ao projeto.\n",
+            p.name, cwd, ws_path
+        )),
+        home => {
+            if let Some(p) = home {
+                out.push_str(&format!(
+                    "\n## Seu projeto: **{}**\n- O usuário colocou você dentro deste projeto, mas ele não tem uma pasta disponível neste PC. Pedido sem lugar definido é sobre este projeto.\n",
+                    p.name
+                ));
             }
-        }
-        if !refs.is_empty() {
             out.push_str(&format!(
-                "- Pastas de projetos/contexto disponíveis para consulta: {}.\n- **REGRA IMPORTANTE**: NÃO salve arquivos novos, rascunhos ou entregas suas dentro das pastas dos projetos acima — use sempre a sua pasta de trabalho (`{}`), exceto se o usuário pedir explicitamente para alterar um projeto específico.\n",
-                refs.join(", "),
+                "\n## Sua Pasta de Trabalho Própria (Workspace)\n- Caminho: `{}`\n- Esta é a SUA pasta pessoal de trabalho (`cwd`). Salve AQUI (organizando em subpastas quando útil) tudo que você criar, gerar, modelar, pesquisar ou entregar.\n",
                 ws_path
             ));
         }
+    }
+
+    // Outros projetos que ele conhece: consulta, não é onde ele trabalha
+    let mut refs: Vec<String> = agent
+        .project_ids
+        .iter()
+        .filter(|pid| **pid != agent.home_project_id)
+        .filter_map(|pid| projects.iter().find(|p| p.id == *pid))
+        .map(|p| {
+            let f = p.folders.first().map(|s| format!(" (`{}`)", s)).unwrap_or_default();
+            format!("{}{}", p.name, f)
+        })
+        .collect();
+    refs.extend(agent.extra_folders.iter().filter(|f| !f.trim().is_empty()).map(|f| format!("`{}`", f.trim())));
+    if !refs.is_empty() {
+        out.push_str(&format!(
+            "- Pastas de projetos/contexto disponíveis para consulta: {}.\n- **REGRA IMPORTANTE**: NÃO salve arquivos novos, rascunhos ou entregas suas dentro das pastas dos projetos acima — use sempre a sua pasta de trabalho (`{}`), exceto se o usuário pedir explicitamente para alterar um projeto específico.\n",
+            refs.join(", "),
+            cwd
+        ));
     }
 
     // SOUL / Instruções especiais
@@ -655,44 +637,30 @@ pub fn build_agent_system_prompt(
         }
     }
 
-    // Memória avançada em camadas
+    // Memória: aqui vai só o que vale para qualquer assunto. O resto chega junto da mensagem quando faz sentido.
     if agent.memory_enabled {
-        let team_mems = load_team_memory(base_dir);
-        if !team_mems.is_empty() {
-            out.push_str("\n## Memória Compartilhada da Equipe\n");
-            let mut ranked = team_mems.clone();
-            ranked.sort_by(|a, b| {
-                b.pinned
-                    .cmp(&a.pinned)
-                    .then_with(|| b.importance.cmp(&a.importance))
-                    .then_with(|| b.updated_at.cmp(&a.updated_at))
-            });
-            for m in ranked.iter().take(12) {
-                let pin = if m.pinned { "★ " } else { "" };
-                out.push_str(&format!("- {}[{}] ({}) {}\n", pin, m.category, m.id, m.content));
-            }
-            if ranked.len() > 12 {
-                out.push_str(&format!("_(+{} memórias da equipe disponíveis via `agent_memory_search` com `scope=\"team\"`)_\n", ranked.len() - 12));
+        let mut ranked = brain::memories(base_dir, &agent.id);
+        let own = ranked.len();
+        ranked.extend(brain::memories(base_dir, brain::TEAM));
+        let total = ranked.len();
+        // Lembrete aparece na hora dele; conteúdo de fora nunca vira regra fixa.
+        ranked.retain(|m| m.due.is_empty() && m.trust != 1);
+        ranked.sort_by_key(|m| std::cmp::Reverse((m.pinned, m.importance, m.updated_at)));
+        let card = brain::card(base_dir, &agent.id);
+        if !card.is_empty() {
+            out.push_str(&format!("\n## O que você sabe do usuário\n{card}\n"));
+        }
+        let always = if card.is_empty() { 20 } else { 12 };
+        ranked.retain(|m| card.is_empty() || m.pinned || m.importance >= 4);
+        ranked.truncate(always.max(ranked.iter().filter(|m| m.pinned).count().min(30)));
+        if !ranked.is_empty() {
+            out.push_str("\n## Sua Memória (o que vale sempre)\n");
+            for m in &ranked {
+                out.push_str(&format!("- {}[{}] ({}) {}\n", if m.pinned { "★ " } else { "" }, m.category, m.id, m.content));
             }
         }
-
-        let personal_mems = load_memory(base_dir, &agent.id);
-        if !personal_mems.is_empty() {
-            out.push_str("\n## Sua Memória Pessoal de Longo Prazo\n");
-            let mut ranked = personal_mems.clone();
-            ranked.sort_by(|a, b| {
-                b.pinned
-                    .cmp(&a.pinned)
-                    .then_with(|| b.importance.cmp(&a.importance))
-                    .then_with(|| b.updated_at.cmp(&a.updated_at))
-            });
-            for m in ranked.iter().take(20) {
-                let pin = if m.pinned { "★ " } else { "" };
-                out.push_str(&format!("- {}[{}] ({}) {}\n", pin, m.category, m.id, m.content));
-            }
-            if ranked.len() > 20 {
-                out.push_str(&format!("_(+{} memórias pessoais mais antigas disponíveis via `agent_memory_search`)_\n", ranked.len() - 20));
-            }
+        if total > ranked.len() {
+            out.push_str(&format!("_(Você guarda {own} memórias suas e {} da equipe, além de conversas e documentos. O que tiver a ver com a mensagem chega junto dela em \"lembranças\"; para procurar mais, `agent_memory_search`.)_\n", total - own));
         }
     }
 
@@ -726,7 +694,7 @@ pub fn build_agent_system_prompt(
     out.push_str("\n## Seus Poderes & Ferramentas Nativas do Solas (`solas` MCP)\n");
     out.push_str("Você tem acesso direto às ferramentas nativas do Solas para operar como um agente avançado:\n");
     if agent.memory_enabled {
-        out.push_str("- `agent_memory_save` / `agent_memory_search` / `agent_memory_delete`: salve proativamente preferências importantes, decisões, fatos duráveis e lições aprendidas do usuário (sem perguntar toda vez, só o que realmente importa lembrar no futuro).\n");
+        out.push_str("- `agent_memory_save` / `agent_memory_search` / `agent_memory_delete`: salve proativamente preferências importantes, decisões, fatos duráveis e lições aprendidas do usuário (sem perguntar toda vez, só o que realmente importa lembrar no futuro). Informação que mudou: salve a nova com `replaces` e o id da antiga. Para lembrar numa data ou situação, use `remindWhen`. Antes de dizer que não sabe ou não lembra, busque: a busca entende o sentido e cobre memórias, conversas e documentos.\n");
     }
     if agent.capabilities.can_edit_soul {
         out.push_str("- `agent_soul_update`: você pode atualizar suas próprias instruções (`SOUL`) ou salvar novas Skills procedurais reutilizáveis quando o usuário pedir para mudar seu jeito de trabalhar ou aprender um novo fluxo.\n");
@@ -738,6 +706,7 @@ pub fn build_agent_system_prompt(
         out.push_str("- `agent_team_list` / `agent_consult`: inspecione a equipe (e projetos/modelos) e envie recados ou briefings estruturados para outros agentes.\n");
     }
     out.push_str("- `agent_watch_manage`: seu radar. Vigia **qualquer app conectado** ou assunto na internet sem gastar tokens e te acorda quando chega novidade. Use quando pedirem \"fica de olho\" ou \"me avisa quando\".\n");
+    out.push_str("- `agent_mission_manage`: suas missões. Um objetivo que leva dias, com plano e critério de pronto, tocado aos poucos em sessões automáticas. Use quando o usuário quer um resultado (\"cuida disso até sair\"), não uma tarefa única. Combine com ele o objetivo e como saber que acabou antes de criar.\n");
     out.push_str("- `agent_history_search`: lê e busca nas suas conversas passadas com o usuário, inclusive as paralelas.\n");
     out.push_str("- `agent_schedule_manage`: você pode **criar, listar, editar, pausar/ativar e excluir agendamentos (automações)** nativos do Solas (`action`: `list`, `create`, `update`, `toggle`, `delete`). Suporta `interval`, `daily`, `weekly`, `monthly`, `once` (ou `inMinutes` para daqui a X minutos) e `cron`. Tudo criado aqui aparece imediatamente na aba **Agendados** do Solas!\n");
     if agent.is_right_hand || agent.capabilities.can_manage_team {
@@ -766,10 +735,10 @@ pub fn mcp_agent_tools_for(base_dir: &Path, agent_id: &str) -> Vec<Value> {
     let Some(agent) = agents.iter().find(|a| a.id == agent_id) else {
         return Vec::new();
     };
-    let mut tools = vec![super::radar::tool_def(), json!({
+    let mut tools = vec![super::radar::tool_def(), super::missions::tool_def(), json!({
         "name": "agent_history_search",
         "title": "Search Past Conversations",
-        "description": "Search or read your own past conversations with the user (main chat, parallel chats and automatic runs). Give `query` to search, or `convId` alone to read the latest messages of one conversation.",
+        "description": "Search or read past conversations with the user. Give `query` to search by meaning, or `convId` alone to read the latest messages of one of your own conversations.",
         "annotations": { "readOnlyHint": true },
         "inputSchema": { "type": "object", "properties": {
             "query": { "type": "string" },
@@ -791,7 +760,9 @@ pub fn mcp_agent_tools_for(base_dir: &Path, agent_id: &str) -> Vec<Value> {
                     "importance": { "type": "integer", "minimum": 1, "maximum": 5, "description": "Priority 1..5 (4-5 stay pinned in active context)." },
                     "pinned": { "type": "boolean", "description": "Always keep at top of active memory." },
                     "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional searchable tags." },
-                    "scope": { "type": "string", "enum": ["personal", "team"], "description": "personal (default) or team (shared across all agents)." }
+                    "scope": { "type": "string", "enum": ["personal", "team"], "description": "personal (default) or team (shared across all agents)." },
+                    "replaces": { "type": "string", "description": "ID of the memory this one updates. The old version is kept as history." },
+                    "remindWhen": { "type": "string", "description": "Bring this back later: a local date ('2026-12-26 09:00') or a situation in the user's language ('quando falarmos do cliente X')." }
                 },
                 "required": ["content"]
             }
@@ -799,14 +770,15 @@ pub fn mcp_agent_tools_for(base_dir: &Path, agent_id: &str) -> Vec<Value> {
         tools.push(json!({
             "name": "agent_memory_search",
             "title": "Search Agent Memory",
-            "description": "Search your long-term memory and/or shared team memory by keywords or category.",
+            "description": "Search by meaning across your memories, team memories, past conversations and documents. Write the query as a natural question. Mentions of time (ontem, semana passada, em outubro) are understood. Pass `open` with an id from a result to read the full source.",
             "annotations": { "readOnlyHint": true },
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Search keywords (omit to list top memories)." },
+                    "query": { "type": "string", "description": "What you want to remember (omit to list top memories)." },
+                    "open": { "type": "string", "description": "ID from a previous result: returns the full text with context." },
                     "category": { "type": "string", "description": "Optional category filter." },
-                    "scope": { "type": "string", "enum": ["personal", "team", "all"], "description": "Which memory store to search (default 'all')." },
+                    "scope": { "type": "string", "enum": ["all", "personal", "team", "chats", "docs"], "description": "Where to search (default 'all')." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
                 }
             }
@@ -1175,10 +1147,14 @@ pub fn handle_mcp_agent_tool(
 
     match tool_name {
         "agent_watch_manage" => Some(super::radar::tool(base_dir, agent_id, args)),
+        "agent_mission_manage" => Some(super::missions::tool(base_dir, agent_id, args)),
 
-        "agent_history_search" => Some((search_history(
-            base_dir, agent_id, args["query"].as_str().unwrap_or(""), args["convId"].as_str().unwrap_or(""),
-            args["limit"].as_u64().unwrap_or(12).clamp(1, 40) as usize), false)),
+        "agent_history_search" => {
+            let limit = args["limit"].as_u64().unwrap_or(12).clamp(1, 40) as usize;
+            let (q, conv) = (args["query"].as_str().unwrap_or("").trim(), args["convId"].as_str().unwrap_or("").trim());
+            Some((if q.is_empty() || !conv.is_empty() { read_history(base_dir, agent_id, conv, if q.is_empty() { limit } else { 40 }) }
+                else { brain::tool_search(base_dir, agent_id, &json!({ "query": q, "scope": "chats", "limit": limit })) }, false))
+        }
 
         "agent_memory_save" => {
             if !agents[idx].memory_enabled {
@@ -1197,106 +1173,43 @@ pub fn handle_mcp_agent_tool(
                 .unwrap_or_default();
             let scope = args["scope"].as_str().unwrap_or("personal");
 
-            if scope == "team" {
-                if !(agents[idx].is_right_hand || agents[idx].capabilities.can_write_team_memory) {
-                    return Some(("Sem permissão para gravar na memória compartilhada da equipe.".into(), true));
-                }
-                let mut list = load_team_memory(base_dir);
-                let saved = add_memory_entry(
-                    &mut list,
-                    cat,
-                    content,
-                    tags,
-                    imp,
-                    pinned,
-                    "team",
-                    &agents[idx].name,
-                    MAX_TEAM_MEMORIES,
-                );
-                save_team_memory(base_dir, &list);
-                write_sync_signal(base_dir, agent_id, "team_memory", &format!("{} salvou memória na equipe", agents[idx].name));
-                return Some((format!("Memória da equipe salva (`{}` · {}): {}", saved.id, saved.category, saved.content), false));
+            let team = scope == "team";
+            if team && !(agents[idx].is_right_hand || agents[idx].capabilities.can_write_team_memory) {
+                return Some(("Sem permissão para gravar na memória compartilhada da equipe.".into(), true));
             }
-
-            let mut list = load_memory(base_dir, agent_id);
-            let saved = add_memory_entry(
-                &mut list,
-                cat,
-                content,
-                tags,
-                imp,
-                pinned,
-                "agent",
-                &agents[idx].name,
-                MAX_AGENT_MEMORIES,
-            );
-            save_memory(base_dir, agent_id, &list);
-            write_sync_signal(base_dir, agent_id, "memory", &format!("{} memorizou algo novo", agents[idx].name));
-            Some((format!("Memória pessoal salva (`{}` · {} · P{}): {}", saved.id, saved.category, saved.importance, saved.content), false))
+            let (trust, origin) = brain::provenance();
+            let due = args["remindWhen"].as_str().unwrap_or("").trim();
+            let saved = brain::remember(base_dir, brain::New {
+                owner: if team { brain::TEAM } else { agent_id }, text: content, category: cat, importance: imp,
+                // O que veio de fora não ganha lugar fixo sozinho.
+                pinned: pinned && trust > 1, tags, source: if team { "team" } else { "agent" }, author: &agents[idx].name,
+                trust, origin, due: super::truncate_str(due, 160), replaces: args["replaces"].as_str().unwrap_or("").trim(),
+            });
+            write_sync_signal(base_dir, agent_id, if team { "team_memory" } else { "memory" }, &format!("{} {}", agents[idx].name, if team { "salvou memória na equipe" } else { "memorizou algo novo" }));
+            Some((format!("Memória {} salva (`{}` · {} · P{}): {}", if team { "da equipe" } else { "pessoal" }, saved.id, saved.category, saved.importance, saved.content), false))
         }
 
-        "agent_memory_search" => {
-            let query = args["query"].as_str().unwrap_or("");
-            let cat = args["category"].as_str();
-            let scope = args["scope"].as_str().unwrap_or("all");
-            let limit = args["limit"].as_u64().unwrap_or(15).clamp(1, 50) as usize;
-            let mut lines = Vec::new();
-            if scope == "personal" || scope == "all" {
-                let mems = load_memory(base_dir, agent_id);
-                let hits = search_memory_entries(&mems, query, cat, limit);
-                if !hits.is_empty() {
-                    lines.push(format!("### Memória Pessoal ({} resultados)", hits.len()));
-                    for m in hits {
-                        lines.push(format!("- `{}` [{} · P{}] {}", m.id, m.category, m.importance, m.content));
-                    }
-                }
-            }
-            if scope == "team" || scope == "all" {
-                let mems = load_team_memory(base_dir);
-                let hits = search_memory_entries(&mems, query, cat, limit);
-                if !hits.is_empty() {
-                    lines.push(format!("### Memória da Equipe ({} resultados)", hits.len()));
-                    for m in hits {
-                        lines.push(format!("- `{}` [{} · P{}] {}", m.id, m.category, m.importance, m.content));
-                    }
-                }
-            }
-            if lines.is_empty() {
-                Some(("Nenhuma memória encontrada para esse filtro.".into(), false))
-            } else {
-                Some((lines.join("\n"), false))
-            }
-        }
+        "agent_memory_search" => Some((brain::tool_search(base_dir, agent_id, args), false)),
 
         "agent_memory_delete" => {
             let mid = args["id"].as_str().unwrap_or("").trim();
             if mid.is_empty() {
                 return Some(("Informe o `id` da memória.".into(), true));
             }
-            let scope = args["scope"].as_str().unwrap_or("personal");
-            if scope == "team" {
-                if !(agents[idx].is_right_hand || agents[idx].capabilities.can_write_team_memory) {
-                    return Some(("Sem permissão para remover memória da equipe.".into(), true));
-                }
-                let mut list = load_team_memory(base_dir);
-                let before = list.len();
+            let team = args["scope"].as_str() == Some("team");
+            if team && !(agents[idx].is_right_hand || agents[idx].capabilities.can_write_team_memory) {
+                return Some(("Sem permissão para remover memória da equipe.".into(), true));
+            }
+            let gone = brain::edit(base_dir, if team { brain::TEAM } else { agent_id }, |list| {
+                let n = list.len();
                 list.retain(|m| m.id != mid);
-                if list.len() == before {
-                    return Some((format!("Memória `{}` não encontrada na equipe.", mid), true));
-                }
-                save_team_memory(base_dir, &list);
-                write_sync_signal(base_dir, agent_id, "team_memory", &format!("{} atualizou a memória da equipe", agents[idx].name));
-                return Some((format!("Memória `{}` removida da equipe.", mid), false));
+                list.len() < n
+            });
+            if !gone {
+                return Some((format!("Memória `{mid}` não encontrada{}.", if team { " na equipe" } else { "" }), true));
             }
-            let mut list = load_memory(base_dir, agent_id);
-            let before = list.len();
-            list.retain(|m| m.id != mid);
-            if list.len() == before {
-                return Some((format!("Memória `{}` não encontrada.", mid), true));
-            }
-            save_memory(base_dir, agent_id, &list);
-            write_sync_signal(base_dir, agent_id, "memory", &format!("{} removeu uma memória antiga", agents[idx].name));
-            Some((format!("Memória `{}` removida.", mid), false))
+            write_sync_signal(base_dir, agent_id, if team { "team_memory" } else { "memory" }, &format!("{} removeu uma memória antiga", agents[idx].name));
+            Some((format!("Memória `{mid}` removida."), false))
         }
 
         "agent_soul_update" => {
@@ -1474,12 +1387,13 @@ pub fn handle_mcp_agent_tool(
         }
 
         "agent_team_list" => {
+            let projects = load_projects_json(base_dir);
             let mut out = String::from("## Equipe de Agentes no Solas\n");
             for a in &agents {
                 let rh = if a.is_right_hand { " ⭐ [Braço Direito]" } else { "" };
                 let me = if a.id == agent_id { " (você)" } else { "" };
                 out.push_str(&format!(
-                    "- `{}` — **{}**{}{} | cargo: {} | modelo: `{}` ({}) | esforço: `{}` | projetos: [{}]\n",
+                    "- `{}` — **{}**{}{} | cargo: {} | modelo: `{}` ({}) | esforço: `{}` | trabalha em: {} | projetos que conhece: [{}]\n",
                     a.id,
                     a.name,
                     rh,
@@ -1488,6 +1402,7 @@ pub fn handle_mcp_agent_tool(
                     a.model,
                     a.provider,
                     a.effort,
+                    home_project(a, &projects).map_or("universal", |p| p.name.as_str()),
                     a.project_ids.join(", ")
                 ));
             }
@@ -1591,6 +1506,7 @@ pub fn handle_mcp_agent_tool(
                         soul: args["soul"].as_str().unwrap_or("").trim().to_string(),
                         skills: Vec::new(),
                         project_ids: resolve_project_refs(&projects, &proj_refs),
+                        home_project_id: String::new(),
                         extra_folders,
                         perm_mode: if args["permMode"].as_str() == Some("readonly") { "readonly".into() } else { "agent".into() },
                         allowed_apps: Vec::new(),
@@ -1765,7 +1681,7 @@ pub fn handle_mcp_agent_tool(
                         .as_str()
                         .filter(|s| !s.trim().is_empty())
                         .map(|s| s.trim().to_string())
-                        .unwrap_or_else(|| ensure_agent_workspace(base_dir, &actor.id));
+                        .unwrap_or_else(|| work_dir(base_dir, &actor, &projects));
 
                     let task = super::scheduler::ScheduledTask {
                         id: new_id("sched"),
@@ -1872,6 +1788,5 @@ mod memory_tests {
         add("O Caio fecha o relatorio semanal na sexta.");
         add("Caio não fecha o relatório semanal na sexta");
         assert_eq!(l.len(), 2);
-        assert_eq!(search_memory_entries(&l, "relatorios", None, 5).len(), 2);
     }
 }

@@ -1,0 +1,34 @@
+/* ───────── barra de favoritos ───────── */
+#bmbar { position: absolute; height: 28px; z-index: 2; display: flex; align-items: center; gap: 2px; overflow: hidden; }
+#bmbar[hidden] { display: none; }
+.bmb {
+  display: flex; align-items: center; gap: 6px; flex: none; max-width: 170px; height: 26px; padding: 0 8px;
+  border-radius: 7px; font-size: 12px; color: var(--text2);
+}
+.bmb:hover { background: var(--hover); color: var(--text); }
+.bmb.drop { box-shadow: inset 0 0 0 1px var(--accent); }
+.bmb > svg { width: 14px; height: 14px; flex: none; }
+.bmb > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bm-none { font-size: 12px; color: var(--text3); padding: 0 8px; }
+.bm-menu { max-width: 340px; max-height: 70vh; overflow-y: auto; }
+.bm-menu .mi span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ───────── link sob o mouse ───────── */
+#status {
+  position: absolute; z-index: 3; max-width: min(60%, 720px); padding: 4px 10px; border-radius: 0 7px 0 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text2);
+  background: var(--surface); border: 1px solid var(--line); opacity: 0; pointer-events: none; transition: opacity .12s;
+}
+#status.on { opacity: 1; }
+
+/* ───────── painel do site ───────── */
+#o-lock { cursor: pointer; border-radius: 6px; padding: 3px; margin: -3px; }
+#o-lock:hover { background: var(--hover); color: var(--text); }
+.site-panel { max-height: 80vh; overflow-y: auto; }
+.site-cert { margin: 10px 0 4px; font-size: 12px; line-height: 1.45; color: var(--text3); }
+
+.eng-add { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.eng-add .field:nth-child(3) { flex: 1; min-width: 0; }
+.hist-item .ib { opacity: 0; flex: none; }
+.hist-item:hover .ib, .hist-item .ib:focus-visible { opacity: 1; }
+#switcher .sw-more { align-self: center; padding: 0 8px; font-size: 12px; color: var(--text3); }

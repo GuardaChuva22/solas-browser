@@ -15,7 +15,7 @@ use crate::browser;
 pub(super) const INSTRUCTIONS: &str = r#"
 
 ## Interactive questions
-When a decision, missing detail or approval requires the user, you MUST call solas_ask alone and wait for its result. Use it instead of a question in prose, AskUserQuestion or request_user_input. The question supports chat Markdown, including ![caption](<absolute local path>) for images, audio, video and 3D files, plus solas-table and solas-3d blocks. Include relevant previews directly in the question. Ask one specific question in the user's language, with 2–6 short, distinct options when useful. Omit options for free text. Solas adds Other automatically. Never assume approval on error, cancellation or silence. Do not start dependent work in parallel. Skip questions you can resolve yourself.
+When a decision, missing detail or approval requires the user, you MUST call solas_ask alone and wait for its result. Use it instead of a question in prose, AskUserQuestion or request_user_input. The question supports chat Markdown, including ![caption](<absolute local path>) for images, audio, video and 3D files, plus solas-table, solas-3d and solas-date blocks. Include relevant previews directly in the question. Ask one specific question in the user's language, with 2–6 short, distinct options when useful. Omit options for free text. Solas adds Other automatically. Never assume approval on error, cancellation or silence. Do not start dependent work in parallel. Skip questions you can resolve yourself.
 "#;
 
 pub(super) const ENV: &str = "SOLAS_QUESTION_CHANNEL";
