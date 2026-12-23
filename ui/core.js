@@ -41,12 +41,12 @@ const svg = (d, vb = '0 0 24 24') => {
 
 /* ───────────────────────────── sons ───────────────────────────── */
 
-// Kit de sons gerado com earshot (ui/sounds/*.webm). Decodificado uma vez, tocado via buffers.
+// Os níveis já são ajustados em tools/render_sounds.py.
 const Sound = {
-  ctx: null, master: null, bufs: {}, loading: null, last: {},
-  // ganho por som (equaliza a loudness do kit) e intervalo mínimo entre repetições (ms)
-  GAIN: { pop: 1.1, close: 1.3, tick: 0.55, click: 1.2, open: 0.8, shut: 0.9, switch: 0.9, star: 0.75, unstar: 1.1, toggle: 1.2, error: 0.65, whoosh: 0.95 },
-  GAP: { tick: 45, click: 30 },
+  ctx: null, master: null, bufs: {}, loading: null, last: {}, pending: null,
+  GAP: { tick: 95, click: 55, toggle: 65, switch: 65, pop: 75, close: 75,
+    open: 100, shut: 100, whoosh: 150, star: 220, unstar: 165, error: 320,
+    send: 120, recv: 170, think: 900 },
   init() {
     if (this.ctx) return this.ctx;
     try {
@@ -59,7 +59,7 @@ const Sound = {
   },
   load() {
     if (this.loading) return this.loading;
-    this.loading = Promise.all(Object.keys(this.GAIN).map(async (n) => {
+    this.loading = Promise.all(Object.keys(this.GAP).map(async (n) => {
       try {
         const r = await fetch(`sounds/${n}.webm`);
         this.bufs[n] = await this.ctx.decodeAudioData(await r.arrayBuffer());
@@ -68,21 +68,31 @@ const Sound = {
     return this.loading;
   },
   play(name) {
-    if (!settings.sounds) return;
+    if (!settings.sounds || !settings.volume || !Object.hasOwn(this.GAP, name)) return;
     const c = this.init(); if (!c) return;
-    if (c.state === 'suspended') c.resume();
+    if (c.state === 'suspended') c.resume().catch(() => {});
     const now = performance.now();
-    if (now - (this.last[name] || 0) < (this.GAP[name] || 0)) return;
-    this.last[name] = now;
-    const b = this.bufs[name];
-    if (!b) { this.load(); return; }
-    this.master.gain.value = settings.volume;
-    const s = c.createBufferSource(), g = c.createGain();
-    s.buffer = b;
-    s.playbackRate.value = 1 + (Math.random() - 0.5) * 0.04; // leve variação: soa vivo, não repetitivo
-    g.gain.value = this.GAIN[name] ?? 1;
-    s.connect(g).connect(this.master);
-    s.start();
+    if (now - (this.last[name] ?? -Infinity) < this.GAP[name]) return;
+
+    // Um botão pode também fechar um menu e executar uma ação no mesmo gesto.
+    const priority = { tick: 0, think: 0, click: 1, shut: 2, star: 4, error: 5 }[name] ?? 3;
+    if (this.pending && this.pending.priority > priority) return;
+    if (this.pending) clearTimeout(this.pending.timer);
+    const cue = { priority };
+    this.pending = cue;
+    cue.timer = setTimeout(async () => {
+      if (!this.bufs[name]) await this.loading;
+      if (this.pending !== cue) return;
+      this.pending = null;
+      const buffer = this.bufs[name];
+      if (!buffer || !settings.sounds || !settings.volume || performance.now() - now > 100) return;
+      this.last[name] = now;
+      this.master.gain.value = settings.volume;
+      const source = c.createBufferSource();
+      source.buffer = buffer;
+      if (priority < 2) source.playbackRate.value = .98 + Math.random() * .04;
+      source.connect(this.master);
+      source.start();
+    }, priority <= 2 ? 14 : 0);
   },
 };
-

@@ -23,12 +23,11 @@ type Google struct {
 	API string
 }
 
-// GoogleScopes: mail (read, drafts, send), Drive (read everything, create
+// GoogleScopes: mail (read, drafts, send), Drive (full: read, upload, organize
 // files), Calendar events. Consent must grant all of these.
 var GoogleScopes = []string{
 	"https://www.googleapis.com/auth/gmail.modify",
-	"https://www.googleapis.com/auth/drive.readonly",
-	"https://www.googleapis.com/auth/drive.file",
+	"https://www.googleapis.com/auth/drive",
 	"https://www.googleapis.com/auth/calendar.events",
 }
 

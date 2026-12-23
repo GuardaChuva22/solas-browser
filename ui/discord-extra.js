@@ -680,7 +680,7 @@ window.DiscordExtra = (() => {
         toast('Nota salva');
       });
 
-      tabBody.append(
+      tabBody.append(...[
         bio ? h('div.dc-prof-sec', { style: 'margin-top:0;padding-top:0;border-top:0' },
           h('h4', null, 'Sobre mim'),
           h('div', { html: ctx.renderMarkdownHtml(bio, g) })) : null,
@@ -703,7 +703,7 @@ window.DiscordExtra = (() => {
               c.verified ? h('span', { title: 'Verificado', style: 'color:var(--dc-green)' }, '✓') : null,
               h('small', null, c.type))))) : null,
         h('div.dc-prof-sec', null, h('h4', null, 'Nota pessoal'), noteTa),
-      );
+      ].filter(Boolean));
     } else if (tab === 'guilds') {
       if (!mutGuilds.length) {
         tabBody.append(h('div', { style: 'padding:24px;text-align:center;color:var(--dc-text3);font-size:12.5px' }, 'Nenhum servidor em comum encontrado.'));
@@ -1820,7 +1820,7 @@ window.DiscordExtra = (() => {
             onClick: () => ctx.dcSend('updateMyGuildNick', { guildId: selectedGuildNickId, nick: gNickF.input.value.trim() }),
           }))) : null;
 
-      pane.append(
+      pane.append(...[
         h('div', { style: 'display:grid;grid-template-columns:1fr auto;gap:20px;align-items:start' },
           h('div', null,
             h('div.dc-field-group', null, h('label', null, 'Pronomes'), prField),
@@ -1828,7 +1828,8 @@ window.DiscordExtra = (() => {
             h('div.dc-field-group', null, h('label', null, 'Cor do banner (quando não houver imagem)'), swatches),
             h('div', { style: 'margin-top:12px' }, saveProfBtn)),
           previewCard),
-        guildSection);
+        guildSection,
+      ].filter(Boolean));
     } else if (settingsTab === 'privacy') {
       pane.append(
         h('div.sec', null,

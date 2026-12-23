@@ -24,6 +24,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{kill_process_tree, new_id, now_secs, truncate_str, EventCallback, CREATE_NO_WINDOW};
 
+#[path = "github_push.rs"]
+mod github_push;
+
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 
 // ───────────────────────────── modelos de dados ─────────────────────────────
@@ -341,7 +344,7 @@ fn dpapi_unprotect(stored: &str) -> String {
 
 // ───────────────────────────── ponte nativa AVORA (avora-bridge.exe) ─────────────────────────────
 
-fn find_avora_bridge(base_dir: &Path) -> Option<PathBuf> {
+pub(super) fn find_avora_bridge(base_dir: &Path) -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let cand = dir.join("avora-bridge.exe");
@@ -553,7 +556,9 @@ fn full_catalog(base_dir: &Path) -> (Vec<McpCatalogEntry>, HashMap<String, Vec<M
 fn native_common(base_dir: &Path) -> (HashMap<String, String>, String) {
     let files = base_dir.join("files");
     let _ = std::fs::create_dir_all(&files);
-    (load_avora_env(base_dir), files.to_string_lossy().to_string())
+    let mut env = load_avora_env(base_dir);
+    env.insert("SOLAS_WEBFETCH_FILE".into(), base_dir.join("webfetch.json").to_string_lossy().to_string());
+    (env, files.to_string_lossy().to_string())
 }
 
 fn native_accounts_input(rec: Option<&SavedConnection>) -> Vec<Value> {
@@ -630,6 +635,15 @@ fn native_upsert_account(
     rec.account = format_multi_account_summary(&rec.accounts);
 }
 
+// A janela e o hub são processos distintos. Apenas um pode renovar o mesmo login por vez.
+fn eleven_guard(base: &Path, kind: &str) -> Result<Option<std::fs::File>, String> {
+    if kind != "elevenlabs" { return Ok(None); }
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
+        .open(base.join("elevenlabs-refresh.lock")).map_err(|e| e.to_string())?;
+    file.lock().map_err(|e| e.to_string())?;
+    Ok(Some(file))
+}
+
 /// Executa uma ferramenta nativa (Tinder, Google, Instagram, Apify…) com pooling entre contas.
 fn native_call(
     base_dir: &Path,
@@ -639,6 +653,13 @@ fn native_call(
     args: Value,
 ) -> Result<String, String> {
     let src_kind = if entry.via.is_empty() { entry.kind.clone() } else { entry.via.clone() };
+    let guard = eleven_guard(base_dir, &src_kind)?;
+    if guard.is_some() {
+        *saved = McpManager::load_saved(base_dir);
+        if !saved.get(&src_kind).is_some_and(|r| r.enabled) {
+            return Err("ElevenLabs desconectado ou pausado.".into());
+        }
+    }
     let accounts = native_accounts_input(saved.get(&src_kind));
     if accounts.is_empty() {
         return Err(format!("Nenhuma conta conectada em {}.", entry.name));
@@ -655,6 +676,7 @@ fn native_call(
         }),
     )?;
     // Credenciais renovadas pelo conector (refresh OAuth etc.) voltam criptografadas
+    if guard.is_some() { *saved = McpManager::load_saved(base_dir); }
     let mut changed = false;
     if let Some(upd) = resp["updatedCreds"].as_array() {
         for u in upd {
@@ -662,8 +684,11 @@ fn native_call(
             for k in [src_kind.as_str(), "pluggy"] {
                 if let Some(rec) = saved.get_mut(k) {
                     if let Some(a) = rec.accounts.iter_mut().find(|a| a.id == id) {
-                        a.enc_cred = dpapi_protect(&u["cred"].to_string());
-                        changed = true;
+                        let encrypted = dpapi_protect(&u["cred"].to_string());
+                        if !encrypted.is_empty() {
+                            a.enc_cred = encrypted;
+                            changed = true;
+                        }
                     }
                 }
             }
@@ -693,9 +718,15 @@ fn native_call(
 /// Dica curta por conector, injetada na lista de apps das instruções do agente.
 fn agent_hint(kind: &str) -> Option<&'static str> {
     Some(match kind {
-        "whatsapp" => "The user's own WhatsApp (local cache in Solas; works only while Solas is open). Use whatsapp_chats / whatsapp_read / whatsapp_search / whatsapp_contacts to read; chats accept a name, phone number or jid (if ambiguous, pick the jid from the list it returns). Only send when the user asked: first show the exact text and recipient in chat, then call whatsapp_send once; Solas asks the user to confirm on a card and returns whether it was sent or declined. Never resend after a decline. Summarize, don't dump long histories.",
+        "deepgram" => "Deepgram Nova-3 speech-to-text: deepgram_transcrever (local audio file, optional speaker separation; idioma defaults to pt-BR, use multi for mixed languages) and deepgram_saldo (remaining credit). Several keys may be connected; calls move to the next one when a key runs out of credit.",
+        "elevenlabs" => "Full ElevenLabs connector: TTS (elevenlabs_falar, including eleven_v4 with language_code pt and no voice_settings), multi-voice dialogue (elevenlabs_dialogo), sound effects / SFX (elevenlabs_efeito), music (elevenlabs_musica), voice changer (elevenlabs_mudar_voz), audio isolation (elevenlabs_isolar_voz), transcription Scribe (elevenlabs_transcrever), forced alignment (elevenlabs_alinhar), voice design/cloning/library (elevenlabs_criar_voz, elevenlabs_salvar_voz, elevenlabs_clonar_voz, elevenlabs_biblioteca_vozes, elevenlabs_adicionar_voz), dubbing (elevenlabs_dublar, elevenlabs_dublagem), history/dictionaries, plus direct access to ElevenLabs hosted MCP (elevenlabs_mcp_listar / elevenlabs_mcp_chamar) on OAuth login accounts (use it for Creative/Flows/Images/Video/Agents or if a REST endpoint returns 403 on OAuth). Listing models is optional; never substitute a requested TTS model without approval.",
+        "chrome-devtools" => "Only for explicit Chrome debugging requests. General web browsing uses solas_browser in Solas.",
+        "github" => "For an authorized push of a local Git repository, use push_local_commit with its absolute directory, branch and full local commit SHA. This preserves binary files (.blend, .png) and history. push_files is for text only.",
+        "whatsapp" => "The user's own WhatsApp Web, open in Solas's side drawer (works only while Solas is open). whatsapp_chats, whatsapp_contacts and whatsapp_search never mark anything as read; whatsapp_read OPENS the chat and marks it as read, so use it only for chats the user asked about; chats accept a name, phone number or jid (if ambiguous, pick the jid from the list it returns). Only send when the user asked: first show the exact text and recipient in chat, then call whatsapp_send once; Solas asks the user to confirm on a card and returns whether it was sent or declined. Never resend after a decline. Summarize, don't dump long histories.",
         "ifood" => "Location matters: before any search/home/merchant call, read the user's saved iFood addresses (customer addresses tool) and use the default/most recent one's latitude/longitude (or the address in the user's location / the one they name). Never guess or reuse coordinates from another city. If a merchant isn't found, retry the search with name variants (e.g. burger/burguer, without accents) near that address before concluding it isn't on iFood. Stay on iFood tools; don't fall back to web/Maps unless asked.",
-        "googleflow" => "Google Flow runs inside Solas itself (an invisible page signed in with the user's Google AI Pro account); no other browser opens. Use flow_generate (mode image = Nano Banana, free; mode video = Veo 3.1, spends the user's monthly Flow credits: say model, count and duration before generating video, default count 1). It waits and downloads; if it returns a job id, call flow_collect with it. Always embed returned images inline in your reply with ![description](local_path) and give the user the local file paths it returns (folder: Solas data dir, ai/files/google-flow; flow_files lists them). If a tool says there is no Google session, tell the user to open https://flow.google.com in a Solas tab, sign in, and click \"Já entrei\" on Google Flow in Conexões. Music is not available here.",
+        "googleflow" => "Google Flow runs inside Solas itself (an invisible page signed in with the user's Google AI Pro account); no other browser opens. Use flow_generate (mode image = Nano Banana, free; mode video = Veo/Omni, spends the user's monthly Flow credits: say model, count and duration before generating video, default count 1). Model names change over time: pass them exactly as flow_options lists them (e.g. \"Nano Banana 3\"); if flow_generate reports a settings mismatch it sent nothing, so retry with one of the listed models/aspects. For visual references pass `references` (local image paths or project asset ids). It waits and downloads; if it returns a job id, call flow_collect with it; to fetch media that is already finished in a project (e.g. a past job), use flow_download. Always embed returned images inline in your reply with ![description](local_path) and give the user the local file paths it returns (folder: Solas data dir, ai/files/google-flow; flow_files lists them). If a tool says there is no Google session, tell the user to open https://flow.google.com in a Solas tab, sign in, and click \"Já entrei\" on Google Flow in Conexões. Music is not available here.",
+        "tinder" => "Tinder connector with automatic Solas browser session renewal and full support for individual & Double Date / group matches. Use tinder_perfil (full profile, preferences, plan, likes), tinder_matches (filtro: todos|conversas|novos|dupla, busca, pagination, full match & activity dates), tinder_match (full details & participants of one match), tinder_mensagens (chronological messages with real sender names, full dates, rich media & pagination), tinder_sugestoes, tinder_curtidas_recebidas, tinder_curtir, tinder_passar, tinder_enviar, tinder_desfazer_match. Always ask user approval before liking, messaging or unmatching.",
+        "rastreio" => "Package tracking across Correios, Cainiao/AliExpress, 17TRACK (Shopee, Jadlog, Loggi, J&T…). Use rastreio_rastrear with every code the user gives (up to 20 at once) and show the merged timeline as returned; offer rastreio_salvar with a short nickname so they can follow it, and rastreio_atualizar to check all saved ones for news. If a source reports it's inactive, mention once how to enable it (rastreio_fontes).",
         _ => return None,
     })
 }
@@ -707,7 +738,7 @@ fn agent_hint(kind: &str) -> Option<&'static str> {
 // dirige a página flow.google.com que o Solas mantém numa WebView2 invisível, com o perfil e a
 // sessão Google do próprio Solas, pelo proxy `/__cdp/flow/…` de src/webfetch.rs. Nenhum navegador
 // externo é aberto e nenhum cookie é copiado. A automação da interface é o runtime de página do
-// ByteLand flow-mcp v2.4.0 (MIT), revisado e vendorizado em tools/flow-mcp/flow_runtime.js.
+// ByteLand flow-mcp v2.11.1 (MIT), revisado e vendorizado em tools/flow-mcp/flow_runtime.js.
 
 const FLOW_ENTRY: &str = "{FLOW_MCP}";
 const FLOW_SERVER_JS: &str = include_str!("../../tools/flow-mcp/server.js");
@@ -744,6 +775,39 @@ fn flow_ensure_installed(base_dir: &Path) -> Result<PathBuf, String> {
         }
     }
     Ok(dir.join("server.js"))
+}
+
+// ───────────────────────────── Rastreio de encomendas (Cainiao + 17TRACK + Correios) ─────────────────────────────
+
+const RASTREIO_ENTRY: &str = "{RASTREIO_MCP}";
+const RASTREIO_SERVER_JS: &str = include_str!("../../tools/rastreio-mcp/server.js");
+
+const TRELLO_ENTRY: &str = "{TRELLO_MCP}";
+const TRELLO_SERVER_JS: &str = include_str!("../../tools/trello-mcp/server.js");
+
+fn install_embedded_server(base_dir: &Path, name: &str, source: &str) -> Result<PathBuf, String> {
+    let dir = base_dir.join("servers").join(name);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let p = dir.join("server.js");
+    if std::fs::read_to_string(&p).ok().as_deref() != Some(source) {
+        std::fs::write(&p, source).map_err(|e| format!("Não consegui gravar {}: {}", p.display(), e))?;
+    }
+    Ok(p)
+}
+
+fn resolve_embedded_server(base_dir: &Path, args: &mut [String], env: &mut HashMap<String, String>) -> Result<(), String> {
+    for a in args {
+        let js = match a.as_str() {
+            TRELLO_ENTRY => install_embedded_server(base_dir, "trello-solas", TRELLO_SERVER_JS)?,
+            RASTREIO_ENTRY => {
+                env.insert("SOLAS_AI_DIR".into(), base_dir.to_string_lossy().to_string());
+                install_embedded_server(base_dir, "rastreio-solas", RASTREIO_SERVER_JS)?
+            }
+            _ => continue,
+        };
+        *a = js.to_string_lossy().to_string();
+    }
+    Ok(())
 }
 
 /// Pasta onde as mídias geradas no Flow são salvas.
@@ -979,6 +1043,7 @@ fn stdio_launch(
         env.insert("SOLAS_AI_DIR".into(), base_dir.to_string_lossy().to_string());
         env.insert("FLOW_FILES_DIR".into(), flow_files_dir(base_dir).to_string_lossy().to_string());
     }
+    resolve_embedded_server(base_dir, &mut args, &mut env)?;
     Ok((entry.command.clone(), args, env, changed))
 }
 
@@ -1259,7 +1324,7 @@ fn stdio_local(
 
 pub fn builtin_catalog() -> Vec<McpCatalogEntry> {
     let mut list = vec![
-        // WhatsApp nativo do Solas (src/whatsapp/bridge.rs): ponte local, só com o Solas aberto e pareado
+        // WhatsApp Web da gaveta do Solas (src/wa_web.rs): ponte local, só com o Solas aberto e logado
         {
             let mut e = stdio_local(
                 "whatsapp",
@@ -1270,7 +1335,7 @@ pub fn builtin_catalog() -> Vec<McpCatalogEntry> {
                 "Ler, buscar e responder suas conversas do WhatsApp do Solas. Todo envio pede a sua confirmação num cartão antes de sair.",
                 vec![],
                 None,
-                "Usa o WhatsApp já pareado no Solas (Ctrl+Shift+W). Funciona só com o Solas aberto. Ative “Só leitura” nos detalhes para desligar o envio.",
+                "Usa o WhatsApp Web da gaveta do Solas (Ctrl+Shift+W, leia o QR code uma vez). Funciona só com o Solas aberto. Ative “Só leitura” nos detalhes para desligar o envio.",
                 "",
             );
             e.transport = "whatsapp".into();
@@ -1375,6 +1440,23 @@ pub fn builtin_catalog() -> Vec<McpCatalogEntry> {
             "https://mcp.clickup.com/mcp",
             "Tarefas, listas, docs, comentários, chat e controle de tempo do seu workspace.",
         ),
+        stdio_local(
+            "trello", "Trello", "Tarefas e projetos", "node", &[TRELLO_ENTRY],
+            "Buscar, criar e organizar quadros, listas, cartões, etiquetas, comentários e checklists pela API oficial.",
+            vec![
+                McpEnvField {
+                    key: "TRELLO_API_KEY".into(), label: "Chave da API".into(),
+                    placeholder: "API Key do Power-Up".into(), secret: false, optional: false,
+                },
+                McpEnvField {
+                    key: "TRELLO_TOKEN".into(), label: "Token pessoal".into(),
+                    placeholder: "Token autorizado pelo Trello".into(), secret: true, optional: false,
+                },
+            ],
+            None,
+            "Abra ou crie um Power-Up no Trello. Em API Key, gere e copie a chave. Na mesma página, clique em Token, autorize o Solas e cole o token aqui. Não use o segredo da aplicação. Requer Node.js 18+.",
+            "https://trello.com/power-ups/admin",
+        ),
         http_oauth(
             "notion",
             "Notion",
@@ -1438,7 +1520,7 @@ pub fn builtin_catalog() -> Vec<McpCatalogEntry> {
             "GitHub",
             "Sites e desenvolvimento",
             "https://api.githubcopilot.com/mcp/",
-            "Repositórios, código, issues, pull requests, releases e GitHub Actions.",
+            "Repositórios, push de commits locais com binários, issues, pull requests, releases e GitHub Actions.",
             "Crie um Fine-grained Personal Access Token (github_pat_...) com permissão nos repositórios desejados (Contents, Issues, Pull requests, Actions).",
             "https://github.com/settings/personal-access-tokens/new",
         ),
@@ -1637,7 +1719,7 @@ pub fn builtin_catalog() -> Vec<McpCatalogEntry> {
             "ElevenLabs",
             "Design e conteúdo",
             "https://api.elevenlabs.io/v1/mcp",
-            "Vozes neurais, síntese de fala (TTS), transcrição e agentes de voz.",
+            "TTS (v2/v3/v4), diálogo, efeitos sonoros, música, mudar/isolar voz, transcrição, dublagem, criar/clonar vozes e MCP ElevenLabs.",
             "Autorize com sua conta ElevenLabs ou cole uma API Key (xi-api-key).",
             "https://elevenlabs.io/app/developers/api-keys",
         ),
@@ -1696,6 +1778,33 @@ pub fn builtin_catalog() -> Vec<McpCatalogEntry> {
                 "https://flow.google.com/",
             );
             e.auth = "browser".into();
+            e
+        },
+        {
+            let opt = |key: &str, label: &str, ph: &str, secret: bool| McpEnvField {
+                key: key.into(),
+                label: label.into(),
+                placeholder: ph.into(),
+                secret,
+                optional: true,
+            };
+            let mut e = stdio_local(
+                "rastreio",
+                "Rastreio de Encomendas",
+                "Compras e mapas",
+                "node",
+                &[RASTREIO_ENTRY],
+                "Rastreador unificado: Correios, AliExpress/Cainiao, Shopee, Jadlog, Loggi, J&T e 2.000+ transportadoras numa linha do tempo só, com lista de encomendas acompanhadas.",
+                vec![
+                    opt("TRACK17_API_KEY", "Chave da API 17TRACK", "opcional, grátis em api.17track.net", true),
+                    opt("CORREIOS_USUARIO", "Usuário Meu Correios", "opcional, API oficial", false),
+                    opt("CORREIOS_CODIGO_ACESSO", "Código de acesso à API dos Correios", "opcional", true),
+                ],
+                None,
+                "Funciona sem nada (Cainiao). Com a chave grátis da 17TRACK cobre Correios, Shopee e 2.000+ transportadoras; com a API dos Correios (Meu Correios › Acesso a APIs) os eventos vêm direto da fonte. Precisa do Node.js.",
+                "https://api.17track.net",
+            );
+            e.auth = "none".into();
             e
         },
         stdio_local(
@@ -2202,8 +2311,34 @@ fn http_probe_mcp(url: &str, headers: &[(String, String)]) -> Result<ProbeOk, Pr
 
 // ───────────────────────────── Stdio MCP prober ─────────────────────────────
 
+/// `StudioMCP.exe` mora dentro de `Roblox\Versions\version-<hash>` e muda a cada update do Studio.
+/// Usa a pasta da versão instalada mais recente (a que tem `RobloxStudioBeta.exe`).
+pub fn current_studio_mcp_exe() -> Option<PathBuf> {
+    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Roblox").join("Versions");
+    std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|d| d.join("StudioMCP.exe").is_file())
+        .max_by_key(|d| {
+            (
+                d.join("RobloxStudioBeta.exe").is_file(),
+                std::fs::metadata(d.join("RobloxStudioBeta.exe"))
+                    .or_else(|_| std::fs::metadata(d.join("StudioMCP.exe")))
+                    .and_then(|m| m.modified())
+                    .ok(),
+            )
+        })
+        .map(|d| d.join("StudioMCP.exe"))
+}
+
 fn resolve_stdio_command(command: &str, args: &[String]) -> (String, Vec<String>) {
     let trimmed = command.trim();
+    if trimmed.to_ascii_lowercase().ends_with("studiomcp.exe") {
+        if let Some(cur) = current_studio_mcp_exe() {
+            return (cur.to_string_lossy().into_owned(), args.to_vec());
+        }
+    }
     // Em Windows, comandos como npx/npm/pnpm/yarn normalmente são .cmd — usar cmd.exe /c evita ENOENT
     let resolved = if Path::new(trimmed).is_file() {
         trimmed.to_string()
@@ -2872,6 +3007,11 @@ pub struct McpManager {
     inner: Arc<Mutex<McpInner>>,
 }
 
+pub(super) struct ClaudeConfig(pub PathBuf);
+impl Drop for ClaudeConfig {
+    fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+}
+
 impl McpManager {
     pub fn new(base_dir: PathBuf, emit: EventCallback) -> Self {
         let saved = Self::load_saved(&base_dir);
@@ -2963,11 +3103,19 @@ impl McpManager {
         if let Some(s) = saved {
             let is_conn = s.status == "ok" || s.status == "reconnect" || s.status == "error";
             let is_via = !entry.via.is_empty();
-            let src_tools: &[McpToolInfo] = if is_via || (entry.transport == "avora" && s.tools.is_empty()) {
+            // O catálogo de conectores nativos AVORA acompanha sempre a ponte atualizada.
+            let use_native = entry.transport == "avora"
+                && (s.tools.is_empty() || native_tools.is_some_and(|t| !t.is_empty()));
+            let src_tools: &[McpToolInfo] = if is_via || use_native {
                 native_tools.map(|v| v.as_slice()).unwrap_or(&[])
             } else {
                 s.tools.as_slice()
             };
+            let mut view_tools: Vec<_> = src_tools.iter().map(|t| McpToolInfo {
+                input_schema: Value::Null,
+                ..t.clone()
+            }).collect();
+            github_push::advertise(entry, &mut view_tools);
             let acc_views: Vec<AccountView> = s
                 .accounts
                 .iter()
@@ -3036,15 +3184,8 @@ impl McpManager {
                 last_error: s.last_error.clone(),
                 connected_at: s.connected_at,
                 last_ok: s.last_ok,
-                tool_count: src_tools.len(),
-                // Mantém o payload da UI enxuto removendo inputSchema pesados
-                tools: src_tools
-                    .iter()
-                    .map(|t| McpToolInfo {
-                        input_schema: Value::Null,
-                        ..t.clone()
-                    })
-                    .collect(),
+                tool_count: view_tools.len(),
+                tools: view_tools,
             }
         } else {
             ConnectorView {
@@ -3113,7 +3254,14 @@ impl McpManager {
             }
             lines.push(l);
         }
-        for (k, r) in st.saved.iter().filter(|(_, r)| r.custom_entry.is_some() && r.enabled && r.status == "ok") {
+        // HashMap não tem ordem estável: ordena para o system prompt não mudar entre turnos.
+        let mut customs: Vec<(&String, &SavedConnection)> = st
+            .saved
+            .iter()
+            .filter(|(_, r)| r.custom_entry.is_some() && r.enabled && r.status == "ok")
+            .collect();
+        customs.sort_by(|a, b| a.0.cmp(b.0));
+        for (k, r) in customs {
             lines.push(format!("- `{}` — {}", k, r.custom_entry.as_ref().map(|c| c.name.as_str()).unwrap_or(k)));
         }
         lines.join("\n")
@@ -3435,7 +3583,13 @@ impl McpManager {
                 if !arg_value.is_empty() {
                     final_args.push(arg_value.clone());
                 }
-                match stdio_probe_mcp(&entry.command, &final_args, &env_map) {
+                let mut probe_env = env_map.clone();
+                if entry.kind == "trello" {
+                    probe_env.insert("TRELLO_VERIFY".into(), "1".into());
+                }
+                let probe = resolve_embedded_server(&base_dir, &mut final_args, &mut probe_env)
+                    .and_then(|_| stdio_probe_mcp(&entry.command, &final_args, &probe_env));
+                match probe {
                     Ok(probe) => {
                         let now = now_secs();
                         let account = Self::format_account_summary(
@@ -4117,7 +4271,8 @@ impl McpManager {
         token: String,
         fields: HashMap<String, String>,
     ) {
-        let use_oauth = entry.auth == "oauth" || (entry.supports_token_fallback && mode == "oauth")
+        let batch = entry.kind == "elevenlabs" && matches!(mode.as_str(), "oauth_batch" | "oauth_repair" | "oauth_reauth");
+        let use_oauth = entry.auth == "oauth" || (entry.supports_token_fallback && (mode == "oauth" || batch))
             || (entry.supports_token_fallback && token.is_empty() && fields.is_empty() && mode != "token");
         if use_oauth {
             self.cancel_oauth();
@@ -4153,7 +4308,7 @@ impl McpManager {
                 if let Ok(mut st) = inner.lock() {
                     st.active_oauth_cancel = Some(cancel_flag.clone());
                 }
-                Self::emit_ev(&emit, "connAuthUrl", json!({ "kind": entry.kind, "name": entry.name, "url": start["url"] }));
+                Self::emit_ev(&emit, "connAuthUrl", json!({ "kind": entry.kind, "name": entry.name, "url": start["url"], "batch":batch }));
                 let code = match wait_for_oauth_callback(listener, &state, &cancel_flag) {
                     Ok(c) => c,
                     Err(e) => return fail(e),
@@ -4190,14 +4345,38 @@ impl McpManager {
                 acc.usage_at = now_secs();
             }
             let tools = parse_bridge_tools(&resp["tools"]);
+            let _guard = match eleven_guard(&base_dir, &entry.kind) {
+                Ok(g) => g, Err(e) => return fail(e),
+            };
             if let Ok(mut st) = inner.lock() {
                 st.active_oauth_cancel = None;
+                if _guard.is_some() {
+                    if let Some(latest) = Self::load_saved(&base_dir).remove(&entry.kind) {
+                        st.saved.insert(entry.kind.clone(), latest);
+                    }
+                }
+                if batch {
+                    let existing = st.saved.get(&entry.kind).and_then(|r| r.accounts.iter()
+                        .find(|a| a.account.eq_ignore_ascii_case(&account)));
+                    if mode == "oauth_reauth" {
+                        if let Some(old) = existing {
+                            acc.id.clone_from(&old.id);
+                        }
+                    } else if mode == "oauth_repair" {
+                        let Some(old) = existing.filter(|a| a.status == "reconnect") else {
+                            return fail("Essa conta não está pendente. Nenhuma conexão foi substituída.".into());
+                        };
+                        acc.id.clone_from(&old.id);
+                    } else if existing.is_some() {
+                        return fail("Conta já conectada. Escolha outra conta ou use Reconectar pendentes.".into());
+                    }
+                }
                 native_upsert_account(&mut st.saved, &entry, acc, tools);
                 Self::save_locked(&base_dir, &st.saved);
                 let views = Self::build_views_locked(&catalog, &avora_tools, &st.saved);
                 Self::emit_ev(&emit, "connections", json!({ "connections": views }));
             }
-            Self::emit_ev(&emit, "connDone", json!({ "kind": entry.kind, "name": entry.name }));
+            Self::emit_ev(&emit, "connDone", json!({ "kind": entry.kind, "name": entry.name, "batch":batch, "account":account }));
         });
     }
 
@@ -4226,12 +4405,12 @@ impl McpManager {
         let catalog = self.catalog.clone();
         let avora_tools = self.avora_tools.clone();
         std::thread::spawn(move || {
-            let res = crate::whatsapp::bridge::check(&base_dir);
+            let res = crate::wa_web::check(&base_dir);
             if let Ok(mut st) = inner.lock() {
                 match &res {
                     Ok(account) => {
                         st.saved.remove(&entry.kind);
-                        let tools = parse_bridge_tools(&crate::whatsapp::bridge::tools(false));
+                        let tools = parse_bridge_tools(&crate::wa_web::tools(false));
                         native_upsert_account(&mut st.saved, &entry, native_new_account(account, &json!({})), tools);
                     }
                     Err(e) => {
@@ -4279,11 +4458,25 @@ impl McpManager {
             std::thread::spawn(move || {
                 let (env, files_dir) = native_common(&base_dir);
                 let mut errs = Vec::new();
+                let guard = match eleven_guard(&base_dir, &entry.kind) {
+                    Ok(g) => g,
+                    Err(msg) => return Self::emit_ev(&emit, "connError", json!({"kind":entry.kind,"msg":msg})),
+                };
+                if guard.is_some() {
+                    let Some(fresh) = Self::load_saved(&base_dir).remove(&entry.kind) else { return };
+                    rec = fresh;
+                }
                 for a in rec.accounts.iter_mut() {
                     let cred: Value = serde_json::from_str(&dpapi_unprotect(&a.enc_cred)).unwrap_or_else(|_| json!({}));
                     let r = run_avora_bridge(&base_dir, "check", &json!({
                         "kind": entry.kind, "cred": cred, "env": env, "filesDir": files_dir, "tz": "America/Sao_Paulo"
                     }));
+                    if let Ok(v) = &r {
+                        if v["changed"] == true && v["cred"].is_object() {
+                            let encrypted = dpapi_protect(&v["cred"].to_string());
+                            if !encrypted.is_empty() { a.enc_cred = encrypted; }
+                        }
+                    }
                     match r {
                         Ok(v) if v["ok"].as_bool() == Some(true) => {
                             if !v["usage"].is_null() {
@@ -4293,12 +4486,13 @@ impl McpManager {
                             a.status = "ok".into();
                             a.last_error.clear();
                             a.last_ok = now_secs();
-                            if v["changed"].as_bool() == Some(true) && !v["cred"].is_null() {
-                                a.enc_cred = dpapi_protect(&v["cred"].to_string());
-                            }
                         }
                         Ok(v) => {
-                            a.status = if v["authError"].as_bool() == Some(true) { "reconnect" } else { "error" }.into();
+                            if v["authError"] == true {
+                                a.status = "reconnect".into();
+                            } else if guard.is_none() {
+                                a.status = "error".into();
+                            }
                             a.last_error = v["error"].as_str().unwrap_or("").to_string();
                             errs.push(format!("{}: {}", a.account, a.last_error));
                         }
@@ -4311,7 +4505,18 @@ impl McpManager {
                 rec.status = if rec.accounts.iter().any(|a| a.status == "ok") { "ok" } else { "reconnect" }.into();
                 rec.last_error = errs.join(" · ");
                 if let Ok(mut st) = inner.lock() {
-                    st.saved.insert(entry.kind.clone(), rec);
+                    if guard.is_some() {
+                        let Some(current) = st.saved.get_mut(&entry.kind) else { return };
+                        for checked in rec.accounts {
+                            if let Some(slot) = current.accounts.iter_mut().find(|a| a.id == checked.id) {
+                                *slot = checked;
+                            }
+                        }
+                        current.status = if current.accounts.iter().any(|a| a.status == "ok") { "ok" } else { "reconnect" }.into();
+                        current.last_error = rec.last_error;
+                    } else {
+                        st.saved.insert(entry.kind.clone(), rec);
+                    }
                     Self::save_locked(&base_dir, &st.saved);
                     let views = Self::build_views_locked(&catalog, &avora_tools, &st.saved);
                     Self::emit_ev(&emit, "connections", json!({ "connections": views }));
@@ -4731,6 +4936,7 @@ impl McpManager {
     // ───────────────────────────── injeção On-Demand via Solas MCP Hub ─────────────────────────────
 
     /// Verifica rapidamente se existe pelo menos 1 conector conectado e ativo.
+    #[allow(dead_code)]
     pub fn has_active_connections(&self) -> bool {
         self.inner
             .lock()
@@ -4739,21 +4945,48 @@ impl McpManager {
             .unwrap_or(false)
     }
 
-    /// Gera `<data>/ai/runtime_mcp.json` (ou `runtime_mcp_<agent>.json`) apontando para o **Solas MCP Hub**.
-    /// Para agentes especializados (`agent_id.is_some()`), sempre ativa o Hub para expor as ferramentas
-    /// nativas de memória, SOUL, auto-configuração e gestão de equipe.
-    pub fn build_claude_mcp_config_for(&self, agent_id: Option<&str>) -> Option<PathBuf> {
-        let aid = agent_id.filter(|s| !s.is_empty());
-        if aid.is_none() && !self.has_active_connections() {
+    /// Roblox Studio vira MCP nativo nos agentes (igual fora do Solas) quando o conector está ativo.
+    /// O exe é resolvido na versão atual do Studio a cada sessão.
+    fn roblox_native(&self) -> Option<Value> {
+        let on = self
+            .inner
+            .lock()
+            .ok()
+            .map(|st| st.saved.get("mcp-roblox-studio").map(|r| r.enabled).unwrap_or(false))
+            .unwrap_or(false);
+        if !on {
             return None;
         }
+        let exe = current_studio_mcp_exe()?;
+        Some(json!({ "command": exe.to_string_lossy(), "args": [] }))
+    }
+
+    /// Gera uma configuração temporária do Solas MCP Hub por execução.
+    /// Sempre ativo para expor Solas Universal Skills (`solas_skill_*`), conexões e ferramentas de agentes.
+    pub(super) fn build_claude_mcp_config_for(
+        &self,
+        agent_id: Option<&str>,
+        conv_id: Option<&str>,
+        channel: Option<&str>,
+    ) -> Option<ClaudeConfig> {
+        let aid = agent_id.filter(|s| !s.is_empty());
+        let cid = conv_id.filter(|s| !s.is_empty());
         let exe = std::env::current_exe().ok()?;
-        let mut hub_args: Vec<String> = vec!["--mcp-hub".into(), self.base_dir.to_string_lossy().into_owned()];
+        let mut hub_args: Vec<String> = vec![
+            "--mcp-hub".into(),
+            self.base_dir.to_string_lossy().into_owned(),
+            "--provider".into(),
+            "claude".into(),
+        ];
         if let Some(id) = aid {
             hub_args.push("--agent".into());
             hub_args.push(id.to_string());
         }
-        let root = json!({
+        if let Some(c) = cid {
+            hub_args.push("--conv".into());
+            hub_args.push(c.to_string());
+        }
+        let mut root = json!({
             "mcpServers": {
                 "solas": {
                     "type": "stdio",
@@ -4762,47 +4995,74 @@ impl McpManager {
                 }
             }
         });
-        let fname = match aid {
-            Some(id) => format!("runtime_mcp_{}.json", id),
-            None => "runtime_mcp.json".to_string(),
-        };
-        let path = self.base_dir.join(fname);
-        if std::fs::write(&path, root.to_string()).is_ok() {
-            Some(path)
-        } else {
-            None
+        if let Some(mut rb) = self.roblox_native() {
+            rb["type"] = json!("stdio");
+            root["mcpServers"]["mcp-roblox-studio"] = rb;
         }
+        // Um arquivo por processo. Chats simultâneos não podem compartilhar a chave do turno.
+        if let Some(ch) = channel {
+            root["mcpServers"]["solas"]["env"] = json!({(super::questions::ENV): ch});
+        }
+        let path = self.base_dir.join(format!("{}.json", super::new_id("runtime_mcp")));
+        let cfg = ClaudeConfig(path);
+        std::fs::write(&cfg.0, root.to_string()).ok()?;
+        Some(cfg)
     }
 
     /// Antigravity (`agy`) só lê MCPs de `<home>/.gemini/antigravity/mcp_config.json`.
-    pub fn sync_antigravity_mcp_for(&self, agy_home: &Path, agent_id: Option<&str>) {
+    pub fn sync_antigravity_mcp_for(
+        &self,
+        agy_home: &Path,
+        agent_id: Option<&str>,
+        conv_id: Option<&str>,
+    ) {
         if let Some(user_home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
             if user_home != agy_home {
-                Self::write_agy_mcp_entry(&user_home, None);
+                Self::write_agy_mcp_entry(&user_home, "solas", None);
             }
         }
         let aid = agent_id.filter(|s| !s.is_empty());
-        let want = if aid.is_some() || self.has_active_connections() {
-            std::env::current_exe().ok().map(|exe| {
-                let mut hub_args: Vec<String> = vec!["--mcp-hub".into(), self.base_dir.to_string_lossy().into_owned()];
-                if let Some(id) = aid {
-                    hub_args.push("--agent".into());
-                    hub_args.push(id.to_string());
-                }
-                json!({
-                    "command": exe.to_string_lossy(),
-                    "args": hub_args,
-                    "env": {}
-                })
+        let cid = conv_id.filter(|s| !s.is_empty());
+        let want = std::env::current_exe().ok().map(|exe| {
+            let mut hub_args: Vec<String> = vec![
+                "--mcp-hub".into(),
+                self.base_dir.to_string_lossy().into_owned(),
+                "--provider".into(),
+                "antigravity".into(),
+            ];
+            if let Some(id) = aid {
+                hub_args.push("--agent".into());
+                hub_args.push(id.to_string());
+            }
+            if let Some(c) = cid {
+                hub_args.push("--conv".into());
+                hub_args.push(c.to_string());
+            }
+            json!({
+                "command": exe.to_string_lossy(),
+                "args": hub_args,
+                "env": {},
+                "disabled": false
             })
-        } else {
-            None
-        };
-        Self::write_agy_mcp_entry(agy_home, want);
+        });
+        Self::write_agy_mcp_entry(agy_home, "solas", want);
+        let rb = self.roblox_native().map(|mut v| {
+            v["env"] = json!({});
+            v["disabled"] = json!(false);
+            v
+        });
+        Self::write_agy_mcp_entry(agy_home, "mcp-roblox-studio", rb);
     }
 
-    fn write_agy_mcp_entry(home: &Path, want: Option<Value>) {
-        let dir = home.join(".gemini").join("antigravity");
+    /// O agy mudou de lugar o arquivo de MCPs: até ~1.4 lia `.gemini/antigravity/mcp_config.json`;
+    /// a partir de 1.5 (`agy mcp add`) lê `.gemini/config/mcp_config.json`. Escreve nos dois.
+    fn write_agy_mcp_entry(home: &Path, name: &str, want: Option<Value>) {
+        for sub in ["config", "antigravity"] {
+            Self::write_agy_mcp_file(&home.join(".gemini").join(sub), name, want.clone());
+        }
+    }
+
+    fn write_agy_mcp_file(dir: &Path, name: &str, want: Option<Value>) {
         let path = dir.join("mcp_config.json");
         let mut root: Value = match std::fs::read_to_string(&path) {
             Ok(raw) if raw.trim().is_empty() => json!({}),
@@ -4823,14 +5083,14 @@ impl McpManager {
         let Some(servers) = root["mcpServers"].as_object_mut() else { return };
         let changed = match want {
             Some(w) => {
-                if servers.get("solas") != Some(&w) {
-                    servers.insert("solas".into(), w);
+                if servers.get(name) != Some(&w) {
+                    servers.insert(name.into(), w);
                     true
                 } else {
                     false
                 }
             }
-            None => servers.remove("solas").is_some(),
+            None => servers.remove(name).is_some(),
         };
         if changed {
             let _ = std::fs::create_dir_all(&dir);
@@ -4840,27 +5100,38 @@ impl McpManager {
         }
     }
 
-    /// Injeta o único **Solas MCP Hub** sob demanda no Codex via `-c mcp_servers.solas.*`.
+    /// Injeta o **Solas MCP Hub** sob demanda no Codex via `-c mcp_servers.solas.*`.
     /// Para agentes especializados (`agent_id.is_some()`), sempre ativa o Hub para expor as ferramentas `agent_*`.
-    pub fn apply_codex_mcp_args_for(&self, cmd: &mut Command, agent_id: Option<&str>) {
+    pub fn apply_codex_mcp_args_for(
+        &self,
+        cmd: &mut Command,
+        agent_id: Option<&str>,
+        conv_id: Option<&str>,
+        channel: Option<&str>,
+    ) {
         let aid = agent_id.filter(|s| !s.is_empty());
-        if aid.is_none() && !self.has_active_connections() {
-            return;
-        }
+        let cid = conv_id.filter(|s| !s.is_empty());
         let Ok(exe) = std::env::current_exe() else {
             return;
         };
         let toml_str = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into());
         let exe_s = exe.to_string_lossy();
         let dir_s = self.base_dir.to_string_lossy();
-        let args_toml = match aid {
-            Some(id) => format!(
-                "mcp_servers.solas.args=[\"--mcp-hub\",{},\"--agent\",{}]",
-                toml_str(&dir_s),
-                toml_str(id)
-            ),
-            None => format!("mcp_servers.solas.args=[\"--mcp-hub\",{}]", toml_str(&dir_s)),
-        };
+        let mut parts: Vec<String> = vec![
+            "\"--mcp-hub\"".into(),
+            toml_str(&dir_s),
+            "\"--provider\"".into(),
+            "\"codex\"".into(),
+        ];
+        if let Some(id) = aid {
+            parts.push("\"--agent\"".into());
+            parts.push(toml_str(id));
+        }
+        if let Some(c) = cid {
+            parts.push("\"--conv\"".into());
+            parts.push(toml_str(c));
+        }
+        let args_toml = format!("mcp_servers.solas.args=[{}]", parts.join(","));
         cmd.args([
             "-c",
             &format!("mcp_servers.solas.command={}", toml_str(&exe_s)),
@@ -4871,6 +5142,26 @@ impl McpManager {
             "-c",
             "mcp_servers.solas.tool_timeout_sec=120",
         ]);
+        // Só a ferramenta interativa admite espera longa. Os conectores mantêm o limite normal.
+        if let Some(ch) = channel {
+            cmd.args([
+                "-c", &format!("mcp_servers.questions.command={}", toml_str(&exe_s)),
+                "-c", &format!("mcp_servers.questions.args=[\"--mcp-hub\",{},\"--questions-only\"]", toml_str(&dir_s)),
+                "-c", &format!("mcp_servers.questions.env.{}={}", super::questions::ENV, toml_str(ch)),
+                "-c", "mcp_servers.questions.tool_timeout_sec=86400",
+            ]);
+        }
+        if let Some(rb) = self.roblox_native() {
+            let c = rb["command"].as_str().unwrap_or("");
+            cmd.args([
+                "-c",
+                &format!("mcp_servers.roblox_studio.command={}", toml_str(c)),
+                "-c",
+                "mcp_servers.roblox_studio.startup_timeout_sec=20",
+                "-c",
+                "mcp_servers.roblox_studio.tool_timeout_sec=300",
+            ]);
+        }
     }
 }
 
@@ -4993,7 +5284,19 @@ impl Drop for HubStdioSession {
     }
 }
 
-struct McpHubRuntime {
+/// Leitura declarada pelo conector ou, quando ele não informa, nome que só pode ser de leitura.
+fn reads_only(t: &McpToolInfo) -> bool {
+    let n = t.name.to_ascii_lowercase();
+    // Abrem a conversa ou mexem na tela do dono: só a pedido, nunca em vigia automática.
+    if matches!(n.as_str(), "whatsapp_read" | "whatsapp_search") { return false; }
+    let word = |list: &[&str]| n.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| list.contains(&w));
+    !t.destructive
+        && (t.read_only
+            || (word(&["get", "list", "search", "filter", "find", "read", "fetch", "query", "buscar", "listar", "ler"])
+                && !word(&["create", "update", "delete", "send", "add", "set", "remove", "move", "execute", "run", "write", "post", "start", "stop", "resolve", "attach"])))
+}
+
+pub(super) struct McpHubRuntime {
     base_dir: PathBuf,
     catalog: Vec<McpCatalogEntry>,
     saved: HashMap<String, SavedConnection>,
@@ -5005,7 +5308,7 @@ struct McpHubRuntime {
 }
 
 impl McpHubRuntime {
-    fn new(base_dir: PathBuf) -> Self {
+    pub(super) fn new(base_dir: PathBuf) -> Self {
         let saved = McpManager::load_saved(&base_dir);
         let (catalog, avora_tools) = full_catalog(&base_dir);
         Self {
@@ -5051,16 +5354,51 @@ impl McpHubRuntime {
             }
         }
         for (e, rec) in out.iter_mut() {
-            if e.transport == "avora" && rec.tools.is_empty() {
-                rec.tools = self.avora_tools.get(&e.kind).cloned().unwrap_or_default();
+            if e.transport == "avora" {
+                if let Some(tools) = self.avora_tools.get(&e.kind).filter(|t| !t.is_empty()) {
+                    rec.tools.clone_from(tools);
+                }
             }
             if e.transport == "whatsapp" {
                 // "Só leitura" esconde o envio
-                rec.tools = parse_bridge_tools(&crate::whatsapp::bridge::tools(crate::whatsapp::bridge::read_only_for_ai_dir(&self.base_dir)));
+                rec.tools = parse_bridge_tools(&crate::wa_web::tools(crate::wa_web::read_only_for_ai_dir(&self.base_dir)));
             }
         }
         out.sort_by(|a, b| a.0.kind.cmp(&b.0.kind));
         out
+    }
+
+    /// Apps conectados e suas ferramentas de leitura (fontes possíveis para o radar).
+    pub(super) fn sources(&self) -> Vec<Value> {
+        self.active_pairs().into_iter().filter_map(|(e, rec)| {
+            let tools: Vec<Value> = rec.tools.iter().filter(|t| reads_only(t))
+                .map(|t| json!({ "name": t.name, "title": t.title, "description": super::truncate_str(&t.description, 180), "schema": t.input_schema }))
+                .collect();
+            (!tools.is_empty()).then(|| json!({ "app": e.kind, "name": e.name, "tools": tools }))
+        }).collect()
+    }
+
+    /// Contas de um app Google/Instagram com mais de um login.
+    pub(super) fn pooled_accounts(&self, app: &str) -> Vec<String> {
+        if !matches!(app, "google" | "instagram") { return Vec::new(); }
+        self.saved.get(app).map(|r| r.accounts.iter().filter(|a| a.status == "ok" && !a.account.is_empty())
+            .map(|a| a.account.clone()).collect()).unwrap_or_default()
+    }
+
+    /// Leitura direta pelo código, sem IA e sem cortar a resposta. Recusa o que não for leitura.
+    pub(super) fn read(&mut self, app: &str, tool: &str, args: Value) -> Result<String, String> {
+        self.reload_saved();
+        let (entry, mut rec) = self.find_active(app).ok_or_else(|| format!("'{}' não está conectado ou está pausado.", app))?;
+        if !rec.tools.iter().any(|t| t.name == tool && reads_only(t)) {
+            return Err(format!("'{}' não é uma ferramenta de leitura de {}.", tool, entry.name));
+        }
+        let (text, is_err) = match entry.transport.as_str() {
+            "avora" => (native_call(&self.base_dir, &mut self.saved, &entry, tool, args)?, false),
+            "whatsapp" => (crate::wa_web::call(&self.base_dir, tool, &args)?, false),
+            "stdio" => self.call_stdio_lazy(&entry, &rec, tool, args)?,
+            _ => self.call_http_lazy(&entry, &mut rec, tool, args)?,
+        };
+        if is_err { Err(super::truncate_str(&text, 240)) } else { Ok(text) }
     }
 
     fn find_active(&self, query_app: &str) -> Option<(McpCatalogEntry, SavedConnection)> {
@@ -5079,13 +5417,19 @@ impl McpHubRuntime {
             .cloned()
     }
 
-    fn build_hub_tools(&mut self) -> Value {
+    pub(super) fn build_hub_tools(&mut self) -> Value {
         self.reload_saved();
         let pairs = self.active_pairs();
         let summary_list: Vec<String> = pairs
             .iter()
-            .map(|(e, s)| format!("{} ({} tools)", e.kind, s.tools.len()))
+            // Sem contagem de tools: a descrição das ferramentas precisa ficar idêntica entre
+            // turnos (a contagem mudava ao conectar sob demanda e invalidava o cache de prompt).
+            .map(|(e, _)| e.kind.clone())
             .collect();
+        // `active_pairs` vem de um HashMap (ordem aleatória a cada processo do hub) → ordena.
+        let mut summary_list = summary_list;
+        summary_list.sort();
+        summary_list.dedup();
         let apps_hint = if summary_list.is_empty() {
             "No apps currently enabled.".to_string()
         } else {
@@ -5152,7 +5496,10 @@ impl McpHubRuntime {
     fn ensure_schemas_cached(&mut self, entry: &McpCatalogEntry, rec: &mut SavedConnection) {
         let missing_schemas = rec.tools.is_empty()
             || rec.tools.iter().all(|t| t.input_schema.is_null());
-        if !missing_schemas {
+        // Conexões antigas do Flow ainda podem anunciar o catálogo do servidor anterior.
+        let legacy_flow = entry.kind == "googleflow"
+            && !rec.tools.iter().any(|t| t.name == "flow_options");
+        if !missing_schemas && !legacy_flow {
             return;
         }
         if entry.transport == "avora" {
@@ -5199,7 +5546,7 @@ impl McpHubRuntime {
         }
     }
 
-    fn handle_solas_tools(&mut self, args: &Value) -> (String, bool) {
+    pub(super) fn handle_solas_tools(&mut self, args: &Value) -> (String, bool) {
         self.reload_saved();
         let app_q = args["app"].as_str().unwrap_or("").trim();
         let kw = args["query"].as_str().unwrap_or("").trim().to_ascii_lowercase();
@@ -5246,6 +5593,7 @@ impl McpHubRuntime {
         };
 
         self.ensure_schemas_cached(&entry, &mut rec);
+        github_push::advertise(&entry, &mut rec.tools);
 
         // Filtra por nomes exatos ou palavra-chave
         let matched: Vec<&McpToolInfo> = if !exact_names.is_empty() {
@@ -5609,7 +5957,7 @@ impl McpHubRuntime {
         }
     }
 
-    fn handle_solas_call(&mut self, args: &Value) -> (String, bool) {
+    pub(super) fn handle_solas_call(&mut self, args: &Value) -> (String, bool) {
         self.reload_saved();
         let app_q = args["app"].as_str().unwrap_or("").trim();
         let tool = args["tool"].as_str().unwrap_or("").trim();
@@ -5630,10 +5978,12 @@ impl McpHubRuntime {
             );
         };
 
-        let result = if entry.transport == "avora" {
+        let result = if github_push::available(&entry) && tool == github_push::NAME {
+            github_push::push(&tool_args, &dpapi_unprotect(&rec.enc_token)).map(|t| (t, false))
+        } else if entry.transport == "avora" {
             native_call(&self.base_dir, &mut self.saved, &entry, tool, tool_args).map(|t| (t, false))
         } else if entry.transport == "whatsapp" {
-            crate::whatsapp::bridge::call(&self.base_dir, tool, &tool_args).map(|t| (t, false))
+            crate::wa_web::call(&self.base_dir, tool, &tool_args).map(|t| (t, false))
         } else if entry.transport == "stdio" {
             self.call_stdio_lazy(&entry, &rec, tool, tool_args)
         } else {
@@ -5641,7 +5991,7 @@ impl McpHubRuntime {
         };
 
         match result {
-            Ok((text, is_err)) => (slim_output(&entry.kind, tool, text), is_err),
+            Ok((text, is_err)) => (cap_output(&self.base_dir, &entry.kind, tool, slim_output(&entry.kind, tool, text)), is_err),
             Err(e) => (format!("[{}] {}", entry.name, e), true),
         }
     }
@@ -5651,7 +6001,7 @@ impl McpHubRuntime {
 /// vazios, e minifica. Sem isso, respostas de layout (ex.: busca do iFood, dezenas de KB com
 /// filtros e banners) estouram o limite de saída do agente e os dados úteis são cortados.
 fn slim_output(kind: &str, tool: &str, text: String) -> String {
-    if text.len() < 6_000 {
+    if text.len() < 2_000 {
         return text;
     }
     let kind_l = kind.to_ascii_lowercase();
@@ -5700,8 +6050,101 @@ fn slim_output(kind: &str, tool: &str, text: String) -> String {
         }
     }
     prune(kind, keep_images, &mut v);
+    tabulate(&mut v);
     let out = v.to_string();
     if out.len() < text.len() { out } else { text }
+}
+
+/// Contadores zerados e `archived:false` só ocupam espaço (ClickUp manda em todo item).
+fn idle_field(k: &str, x: &Value) -> bool {
+    let k = k.to_ascii_lowercase();
+    (k.ends_with("_count") || k.ends_with("count")) && x.as_f64() == Some(0.0)
+        || matches!(k.as_str(), "archived" | "deleted") && x == &Value::Bool(false)
+}
+
+/// Listas de objetos viram tabela `{cols, rows}`: as chaves aparecem uma vez em vez de
+/// repetidas em cada item (busca de 50 tarefas do ClickUp cai pela metade).
+fn tabulate(v: &mut Value) {
+    fn flat(prefix: &str, v: &Value, out: &mut Vec<(String, Value)>) {
+        match v {
+            Value::Object(o) if !o.is_empty() => {
+                for (k, x) in o {
+                    let key = if prefix.is_empty() { k.clone() } else { format!("{}.{}", prefix, k) };
+                    flat(&key, x, out);
+                }
+            }
+            _ => out.push((prefix.to_string(), v.clone())),
+        }
+    }
+    match v {
+        Value::Object(o) => {
+            o.retain(|k, x| !idle_field(k, x));
+            o.values_mut().for_each(tabulate);
+        }
+        Value::Array(a) => {
+            a.iter_mut().for_each(tabulate);
+            if a.len() < 3 || !a.iter().all(|x| x.is_object()) {
+                return;
+            }
+            let rows: Vec<Vec<(String, Value)>> = a
+                .iter()
+                .map(|x| {
+                    let mut r = Vec::new();
+                    flat("", x, &mut r);
+                    r
+                })
+                .collect();
+            let mut cols: Vec<String> = Vec::new();
+            for r in &rows {
+                for (k, _) in r {
+                    if !cols.contains(k) {
+                        cols.push(k.clone());
+                    }
+                }
+            }
+            if cols.len() > 30 {
+                return;
+            }
+            let table: Vec<Value> = rows
+                .into_iter()
+                .map(|r| {
+                    Value::Array(
+                        cols.iter()
+                            .map(|c| r.iter().find(|(k, _)| k == c).map(|(_, x)| x.clone()).unwrap_or(Value::Null))
+                            .collect(),
+                    )
+                })
+                .collect();
+            *v = json!({ "cols": cols, "rows": table });
+        }
+        _ => {}
+    }
+}
+
+/// Resposta gigante: entrega o começo e salva a íntegra num arquivo para o agente ler por partes.
+fn cap_output(base_dir: &Path, kind: &str, tool: &str, text: String) -> String {
+    const MAX: usize = 40_000;
+    if text.len() <= MAX {
+        return text;
+    }
+    let dir = base_dir.join("files").join("tool-output");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(format!("{}_{}_{}.txt", kind, tool.replace(|c: char| !c.is_ascii_alphanumeric(), "_"), super::scheduler::now_secs()));
+    let saved = std::fs::write(&path, &text).is_ok();
+    let mut cut = MAX;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let mut out = text[..cut].to_string();
+    if saved {
+        out.push_str(&format!(
+            "\n\n[… cortado: {} de {} caracteres mostrados. Íntegra em {} — use Grep/Read com offset nesse arquivo em vez de repetir a chamada.]",
+            cut, text.len(), path.display()
+        ));
+    } else {
+        out.push_str(&format!("\n\n[… cortado: {} de {} caracteres mostrados. Refine a busca/filtros.]", cut, text.len()));
+    }
+    out
 }
 
 /// `solas.exe --import-avora <dump.json> [<data>/ai]`: importa as conexões do AVORA e apaga o dump.
@@ -5722,10 +6165,22 @@ pub fn run_import_avora_cli(dump_path: &Path, base_dir: &Path) {
     let _ = std::fs::write(base_dir.join("avora_import_result.json"), out.to_string());
 }
 
-/// Ponto de entrada do servidor MCP Stdio On-Demand (`solas.exe --mcp-hub <data>/ai [--agent <id>]`).
-pub fn run_mcp_hub_stdio(base_dir: &Path, agent_id: Option<&str>) {
-    let mut hub = McpHubRuntime::new(base_dir.to_path_buf());
+/// Ponto de entrada do servidor MCP Stdio On-Demand (`solas.exe --mcp-hub <data>/ai [--provider <p>] [--agent <id>] [--conv <id>]`).
+pub fn run_mcp_hub_stdio(
+    base_dir: &Path,
+    agent_id: Option<&str>,
+    provider: Option<&str>,
+    conv_id: Option<&str>,
+    questions_only: bool,
+) {
+    let mut hub = (!questions_only).then(|| McpHubRuntime::new(base_dir.to_path_buf()));
+    let channel = std::env::var(super::questions::ENV).ok().filter(|s| !s.is_empty());
     let agent_id_owned = agent_id.map(|s| s.to_string());
+    let skill_actor = super::skills::SkillActor {
+        agent_id: agent_id_owned.clone(),
+        provider: provider.map(|s| s.to_string()),
+        conv_id: conv_id.map(|s| s.to_string()),
+    };
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -5761,19 +6216,29 @@ pub fn run_mcp_hub_stdio(base_dir: &Path, agent_id: Option<&str>) {
                         "capabilities": { "tools": {} },
                         "serverInfo": {
                             "name": "solas-mcp-hub",
-                            "title": "Solas Connections & Agents Hub",
-                            "version": "1.1.0"
+                            "title": "Solas Connections, Skills & Agents Hub",
+                            "version": "1.2.0"
                         }
                     }
                 })
             }
             "ping" => json!({ "jsonrpc": "2.0", "id": id_val, "result": {} }),
             "tools/list" => {
-                let mut tools = hub.build_hub_tools();
-                if let Some(ref aid) = agent_id_owned {
-                    let extra = super::agents::mcp_agent_tools_for(base_dir, aid);
+                let mut tools = hub.as_mut().map_or_else(|| json!([]), McpHubRuntime::build_hub_tools);
+                if let Some(arr) = tools.as_array_mut().filter(|_| !questions_only) {
+                    arr.extend(super::skills::mcp_skill_tools());
+                    arr.extend(super::server::mcp_tools());
+                    if let Some(ref aid) = agent_id_owned {
+                        arr.extend(super::agents::mcp_agent_tools_for(base_dir, aid));
+                    }
+                }
+                if channel.is_some() {
                     if let Some(arr) = tools.as_array_mut() {
-                        arr.extend(extra);
+                        arr.push(super::questions::tool());
+                        arr.push(crate::browser::tool());
+                        arr.push(super::questions::title_tool());
+                        arr.push(super::questions::thread_tool());
+                        if provider == Some("antigravity") { arr.push(super::questions::inbox_tool()); }
                     }
                 }
                 json!({
@@ -5782,35 +6247,55 @@ pub fn run_mcp_hub_stdio(base_dir: &Path, agent_id: Option<&str>) {
                     "result": { "tools": tools }
                 })
             }
+            "tools/call" if req["params"]["name"] == "solas_browser" && channel.is_some() => {
+                let result = super::questions::browser_call(channel.as_deref().unwrap(), &req["params"]["arguments"]);
+                json!({"jsonrpc":"2.0","id":id_val,"result":result})
+            }
             "tools/call" => {
                 let tname = req["params"]["name"].as_str().unwrap_or("");
                 let targs = req["params"]
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                let (text, is_err) = match tname {
-                    "solas_tools" => hub.handle_solas_tools(&targs),
-                    "solas_call" => hub.handle_solas_call(&targs),
-                    "agent_connector_manage" => {
-                        if let Some(ref aid) = agent_id_owned {
-                            let res = agent_manage_connector_tool(base_dir, aid, &targs);
-                            hub.reload_saved();
-                            res
-                        } else {
-                            ("Ferramenta exclusiva de agentes especializados.".into(), true)
-                        }
-                    }
-                    _ => {
-                        if let Some(ref aid) = agent_id_owned {
-                            if let Some(res) = super::agents::handle_mcp_agent_tool(base_dir, aid, tname, &targs) {
+                let (text, is_err) = if tname == "solas_title" {
+                    super::questions::title_call(channel.as_deref().unwrap_or_default(), &targs)
+                } else if tname == "solas_thread" {
+                    super::questions::thread_call(channel.as_deref().unwrap_or_default(), &targs)
+                } else if tname == "solas_inbox" {
+                    super::questions::inbox_call(channel.as_deref().unwrap_or_default())
+                } else if tname == "solas_ask" {
+                    super::questions::call(channel.as_deref().unwrap_or_default(), &targs)
+                } else if let Some(hub) = &mut hub {
+                    match tname {
+                        "solas_tools" => hub.handle_solas_tools(&targs),
+                        "solas_call" => hub.handle_solas_call(&targs),
+                        "agent_connector_manage" => {
+                            if let Some(ref aid) = agent_id_owned {
+                                let res = agent_manage_connector_tool(base_dir, aid, &targs);
+                                hub.reload_saved();
                                 res
                             } else {
-                                (format!("Unknown tool '{}'.", tname), true)
+                                ("Ferramenta exclusiva de agentes especializados.".into(), true)
                             }
-                        } else {
-                            (format!("Unknown tool '{}'. Use solas_tools or solas_call.", tname), true)
+                        }
+                        _ => {
+                            if let Some(res) = super::server::handle_mcp_tool(base_dir, tname, &targs) {
+                                res
+                            } else if let Some(res) = super::skills::handle_mcp_skill_tool(base_dir, &skill_actor, tname, &targs) {
+                                res
+                            } else if let Some(ref aid) = agent_id_owned {
+                                if let Some(res) = super::agents::handle_mcp_agent_tool(base_dir, aid, tname, &targs) {
+                                    res
+                                } else {
+                                    (format!("Unknown tool '{}'.", tname), true)
+                                }
+                            } else {
+                                (format!("Unknown tool '{}'. Use solas_tools, solas_call, solas_skill_read, or solas_skill_manage.", tname), true)
+                            }
                         }
                     }
+                } else {
+                    ("Unknown question tool".into(), true)
                 };
                 json!({
                     "jsonrpc": "2.0",
@@ -6200,4 +6685,177 @@ fn urlencoding_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Transcreve um arquivo com as contas de `kind` ("deepgram" | "elevenlabs") conectadas por API Key.
+/// `None` = nenhuma conta utilizável (só login ou nenhuma) → caller usa outro motor.
+pub fn native_transcribe(base_dir: &Path, kind: &str, audio_path: &str, mime: &str) -> Option<Result<String, String>> {
+    let saved = McpManager::load_saved(base_dir);
+    let rec = saved.get(kind)?;
+    if !rec.enabled {
+        return None;
+    }
+    let creds: Vec<Value> = native_accounts_input(Some(rec))
+        .into_iter()
+        .map(|a| a["cred"].clone())
+        .filter(|c| c["extra"]["login"].as_str() != Some("oauth") && !c["token"].as_str().unwrap_or("").is_empty())
+        .collect();
+    if creds.is_empty() {
+        return None;
+    }
+    let (env, files_dir) = native_common(base_dir);
+    let mut last_err = String::new();
+    for cred in creds {
+        match run_avora_bridge(base_dir, "transcribe", &json!({
+            "kind": kind, "cred": cred, "env": env, "filesDir": files_dir,
+            "audioPath": audio_path, "mime": mime,
+        })) {
+            Ok(v) if v["ok"].as_bool() == Some(true) => {
+                return Some(Ok(v["text"].as_str().unwrap_or("").trim().to_string()));
+            }
+            Ok(v) => last_err = v["error"].as_str().unwrap_or("erro desconhecido").to_string(),
+            Err(e) => last_err = e,
+        }
+    }
+    Some(Err(last_err))
+}
+
+/// Token temporário do ditado ao vivo: as chaves nunca chegam à interface.
+pub struct DictationToken {
+    pub provider: &'static str,
+    pub token: String,
+    pub account: String,
+}
+
+/// Deepgram primeiro (crédito grátis), ElevenLabs de reserva.
+/// `skip` = contas que já falharam nesta sessão (ex.: sem crédito).
+pub fn dictation_token(base_dir: &Path, skip: &[String]) -> Result<DictationToken, String> {
+    static LAST_OK: Mutex<[String; 2]> = Mutex::new([String::new(), String::new()]);
+    let saved = McpManager::load_saved(base_dir);
+    let mut errs: Vec<String> = Vec::new();
+    for (slot, provider) in ["deepgram", "elevenlabs"].into_iter().enumerate() {
+        let Some(rec) = saved.get(provider).filter(|r| r.enabled) else { continue };
+        let preferred = LAST_OK.lock().map(|g| g[slot].clone()).unwrap_or_default();
+        let mut accs: Vec<(String, String)> = native_accounts_input(Some(rec))
+            .into_iter()
+            .filter(|a| a["cred"]["extra"]["login"].as_str() != Some("oauth"))
+            .filter_map(|a| Some((a["id"].as_str()?.to_string(), a["cred"]["token"].as_str()?.trim().to_string())))
+            .filter(|(id, key)| !key.is_empty() && !skip.contains(id))
+            .collect();
+        accs.sort_by_key(|(id, _)| *id != preferred);
+        for (account, key) in accs {
+            match request_dictation_token(provider, &key) {
+                Ok(token) => {
+                    if let Ok(mut g) = LAST_OK.lock() { g[slot] = account.clone(); }
+                    return Ok(DictationToken { provider, token, account });
+                }
+                Err(e) => errs.push(format!("{provider}: {e}")),
+            }
+        }
+    }
+    Err(errs.pop().unwrap_or_else(|| "nenhuma chave do Deepgram ou da ElevenLabs disponível".into()))
+}
+
+fn request_dictation_token(provider: &str, key: &str) -> Result<String, String> {
+    let post = |url: &str| ureq::post(url).timeout(std::time::Duration::from_secs(6));
+    let (res, field) = if provider == "deepgram" {
+        // Vale 10 min para poder ser pedido antes do clique no microfone.
+        (post("https://api.deepgram.com/v1/auth/grant")
+            .set("Authorization", &format!("Token {key}"))
+            .set("Content-Type", "application/json")
+            .send_string(r#"{"ttl_seconds":600}"#), "access_token")
+    } else {
+        (post("https://api.elevenlabs.io/v1/single-use-token/realtime_scribe")
+            .set("xi-api-key", key)
+            .send_bytes(&[]), "token")
+    };
+    match res {
+        Ok(r) => r.into_string().ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v[field].as_str().map(String::from))
+            .ok_or_else(|| "resposta sem token".into()),
+        Err(ureq::Error::Status(code, _)) => Err(format!("HTTP {code}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod dictation_tests {
+    /// Manual: SOLAS_AI_DIR=<data/ai> DICT_OUT=<arquivo> cargo test dictation_token -- --ignored
+    #[test]
+    #[ignore]
+    fn dictation_token() {
+        let base = std::path::PathBuf::from(std::env::var("SOLAS_AI_DIR").unwrap());
+        let (mut skip, mut toks) = (Vec::new(), Vec::new());
+        loop {
+            match super::dictation_token(&base, &skip) {
+                Ok(t) => { skip.push(t.account); toks.push(format!("{} {}", t.provider, t.token)); }
+                Err(e) => { println!("contas ok: {} · fim: {e}", toks.len()); break; }
+            }
+        }
+        std::fs::write(std::env::var("DICT_OUT").unwrap(), toks.join("\n")).unwrap();
+        assert!(!toks.is_empty());
+    }
+}
+
+/// Exporta conexões com credenciais DESCRIPTOGRAFADAS (DPAPI só abre neste PC) para envio ao Solas Hub remoto.
+/// Retorna (connections.json em texto puro, avora_env.json).
+pub fn export_plain_connections(base_dir: &Path) -> (Value, Value) {
+    let saved = McpManager::load_saved(base_dir);
+    let (catalog, _) = full_catalog(base_dir);
+    let mut out = serde_json::Map::new();
+    for (kind, rec) in saved.iter() {
+        let mut v = serde_json::to_value(rec).unwrap_or(Value::Null);
+        if let Some(o) = v.as_object_mut() {
+            for (enc, plain) in [("encToken", "token"), ("encRefresh", "refresh"), ("encClientSecret", "clientSecret")] {
+                let s = o.remove(enc).and_then(|x| x.as_str().map(String::from)).unwrap_or_default();
+                if !s.is_empty() {
+                    o.insert(plain.into(), Value::String(dpapi_unprotect(&s)));
+                }
+            }
+            o.remove("tools");
+            // O servidor não tem o catálogo do Solas: leva pronto como falar com cada app.
+            if let Some(e) = McpManager::find_entry_in(&catalog, &saved, kind) {
+                let url = if rec.custom_url.is_empty() { e.url.clone() } else { rec.custom_url.clone() };
+                let mut headers = McpManager::headers_for_entry(&e, &dpapi_unprotect(&rec.enc_token));
+                headers.extend(rec.enc_headers.iter().map(|(k, v)| (k.clone(), dpapi_unprotect(v))));
+                let headers: HashMap<String, String> = headers.into_iter().collect();
+                let transport = if matches!(e.transport.as_str(), "avora" | "whatsapp" | "stdio") { e.transport.as_str() } else { "http" };
+                o.insert("hub".into(), json!({ "transport": transport, "name": e.name, "url": url, "headers": headers }));
+            }
+        }
+        let accs: Vec<Value> = rec.accounts.iter().map(|a| {
+            let mut cred: Value = serde_json::from_str(&dpapi_unprotect(&a.enc_cred)).unwrap_or_else(|_| json!({}));
+            // OAuth de MCP (ElevenLabs etc.) gira o refresh token: se o servidor renovar
+            // com a cópia dele, a do PC morre. O servidor recebe só o access token.
+            if cred.pointer("/extra/token_endpoint").and_then(|x| x.as_str()).map_or(false, |s| !s.is_empty()) {
+                if let Some(o) = cred.as_object_mut() { o.remove("refresh"); }
+            }
+            json!({ "id": a.id, "account": a.account, "status": a.status, "cred": cred })
+        }).collect();
+        v["accounts"] = Value::Array(accs);
+        out.insert(kind.clone(), v);
+    }
+    let env = serde_json::to_value(load_avora_env(base_dir)).unwrap_or(Value::Null);
+    (Value::Object(out), env)
+}
+
+#[cfg(test)]
+mod slim_tests {
+    use super::*;
+
+    #[test]
+    fn tabula_lista_do_clickup() {
+        let item = |i: u32| json!({"id": format!("t{i}"), "type": "task", "name": format!("Tarefa {i}"),
+            "hierarchy": {"project": {"id": "9013", "name": "Shared"}, "category": {"id": "9014", "name": "Easy"}},
+            "status": "to do", "assignees": [{"id": 1, "username": "Caio"}], "archived": false, "checklists_count": 0});
+        let raw = json!({"overview": "x", "results": (0..50).map(item).collect::<Vec<_>>()}).to_string();
+        let out = slim_output("clickup", "clickup_search", raw.clone());
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["results"]["rows"].as_array().unwrap().len(), 50);
+        assert!(v["results"]["cols"].as_array().unwrap().iter().any(|c| c == "hierarchy.category.name"));
+        assert!(!out.contains("archived") && !out.contains("checklists_count"));
+        println!("{} -> {} ({}%)", raw.len(), out.len(), out.len() * 100 / raw.len());
+        assert!(out.len() * 10 < raw.len() * 6);
+    }
 }

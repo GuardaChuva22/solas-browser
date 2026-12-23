@@ -12,7 +12,24 @@ html, body { background: transparent; width: max-content; height: max-content; o
 }
 #panel:empty { display: none; }
 
-.job { position: relative; padding: 12px 10px 12px 12px; animation: md-in .34s var(--spring) both; }
+.job {
+  --nt-c: var(--accent);
+  position: relative; padding: 13px 12px 14px 13px; overflow: hidden; isolation: isolate;
+  animation: md-in .34s var(--spring) both;
+}
+.job::before {
+  content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(125% 130% at 0% 0%, color-mix(in srgb, var(--nt-c) 26%, transparent) 0%, color-mix(in srgb, var(--nt-c) 9%, transparent) 42%, transparent 72%),
+    radial-gradient(85% 95% at 100% 100%, color-mix(in srgb, var(--nt-c) 10%, transparent) 0%, transparent 66%);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--nt-c) 26%, transparent);
+}
+.light .job::before {
+  background:
+    radial-gradient(125% 130% at 0% 0%, color-mix(in srgb, var(--nt-c) 19%, transparent) 0%, color-mix(in srgb, var(--nt-c) 7%, transparent) 44%, transparent 74%),
+    radial-gradient(85% 95% at 100% 100%, color-mix(in srgb, var(--nt-c) 8%, transparent) 0%, transparent 66%);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--nt-c) 20%, transparent);
+}
 .job + .job { box-shadow: inset 0 1px 0 var(--line); }
 .job.out { animation: md-out .2s var(--ease) forwards; }
 .job.poke { animation: md-poke .5s var(--spring); }
@@ -22,7 +39,7 @@ html, body { background: transparent; width: max-content; height: max-content; o
 body.reduce .job { animation: none !important; }
 
 /* ── topo: miniatura + texto ── */
-.j-top { display: grid; grid-template-columns: 112px minmax(0, 1fr) auto; gap: 12px; align-items: start; }
+.j-top { display: grid; grid-template-columns: 112px minmax(0, 1fr) 28px; gap: 12px; align-items: start; }
 .j-thumb {
   position: relative; width: 112px; height: 63px; border-radius: 7px; overflow: hidden; background: var(--field);
   box-shadow: inset 0 0 0 1px var(--line), 0 6px 18px -8px rgba(0, 0, 0, .6), 0 0 18px -8px var(--glow-soft);
@@ -33,20 +50,22 @@ body.reduce .job { animation: none !important; }
 .j-thumb > svg { width: 22px; height: 22px; }
 .j-thumb.wait { background: linear-gradient(100deg, var(--field) 30%, var(--hover) 50%, var(--field) 70%) var(--field); background-size: 220% 100%; animation: slide 1.3s linear infinite; }
 .j-badge {
+  /* sem-blur: selo de duração */
   position: absolute; right: 4px; bottom: 4px; padding: 2px 5px; border-radius: 5px;
   background: rgba(0, 0, 0, .62); color: #fff; font: 600 10.5px/1 var(--font); font-variant-numeric: tabular-nums;
 }
 .j-badge.l { right: auto; left: 4px; }
 
 .j-body { min-width: 0; padding-top: 1px; }
-.j-site { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; letter-spacing: .03em; color: var(--text3); text-transform: uppercase; }
+.j-site { display: flex; align-items: center; gap: 6px; font-size: 10.5px; font-weight: 600; letter-spacing: .04em; color: color-mix(in srgb, var(--nt-c) 72%, var(--text2)); text-transform: uppercase; }
+.light .j-site { color: color-mix(in srgb, var(--nt-c) 80%, var(--text)); }
 .j-site svg { width: 12px; height: 12px; }
 .j-title {
-  margin-top: 4px; font: 600 13px/1.3 var(--font); color: var(--text);
+  margin-top: 4px; font: 600 13.5px/1.28 var(--font); color: var(--text);
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word;
 }
 .j-sub { margin-top: 2px; font-size: 12px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.j-top .ib { margin: -4px -2px 0 0; }
+.j-top .ib { width: 28px; height: 28px; margin: -3px 0 0 0; flex: none; justify-self: end; }
 
 /* ── parte de baixo: escolha, progresso, resultado ── */
 .j-act { margin-top: 10px; display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -60,7 +79,7 @@ body.reduce .job { animation: none !important; }
 .j-bar { position: relative; height: 4px; margin-top: 12px; border-radius: 3px; background: var(--hover); overflow: hidden; }
 .j-bar i {
   position: absolute; inset: 0; transform-origin: left; transform: scaleX(var(--p, 0));
-  background: var(--accent); border-radius: 3px; box-shadow: 0 0 10px var(--glow); transition: transform .25s var(--ease);
+  background: var(--nt-c); border-radius: 3px; box-shadow: 0 0 10px color-mix(in srgb, var(--nt-c) 65%, transparent); transition: transform .25s var(--ease);
 }
 .j-bar.busy i { transform: none; width: 34%; animation: md-busy 1.1s var(--ease) infinite; }
 @keyframes md-busy { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
@@ -74,6 +93,6 @@ body.reduce .job { animation: none !important; }
 .j-err svg { color: var(--danger); filter: none; }
 
 /* contagem para sumir sozinho (pausa com o mouse em cima) */
-.j-time { position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; transform-origin: left; background: var(--accent); opacity: .4; box-shadow: 0 0 8px var(--glow); animation: md-time linear forwards; }
+.j-time { position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; transform-origin: left; background: var(--nt-c); opacity: .55; box-shadow: 0 0 10px color-mix(in srgb, var(--nt-c) 70%, transparent); animation: md-time linear forwards; }
 #panel:hover .j-time { animation-play-state: paused; }
 @keyframes md-time { to { transform: scaleX(0); } }

@@ -31,6 +31,7 @@ func (e *APIError) Error() string {
 // request is one API call. Body may be nil, []byte (sent as is, with
 // ContentType) or anything else (sent as JSON).
 type request struct {
+	ElevenLabs  bool
 	Method      string
 	URL         string
 	Header      map[string]string
@@ -97,6 +98,8 @@ func do(ctx context.Context, req request) ([]byte, http.Header, error) {
 		switch {
 		case resp.StatusCode >= 200 && resp.StatusCode < 300:
 			return data, resp.Header, nil
+		case (resp.StatusCode == 401 || resp.StatusCode == 402 || resp.StatusCode == 403) && req.ElevenLabs && elevenQuota(data):
+			return nil, nil, &CreditError{Msg: "Créditos insuficientes nesta conta da ElevenLabs."}
 		case resp.StatusCode == http.StatusUnauthorized:
 			return nil, nil, errReconnect
 		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:

@@ -170,6 +170,7 @@ pub fn tools(read_only: bool) -> Value {
                 "query": { "type": "string", "description": "Filter by chat name (accent/case-insensitive)" },
                 "unread": { "type": "boolean", "description": "Only chats with unread messages" },
                 "groups": { "type": "boolean", "description": "true = only groups, false = only 1:1 chats" },
+                "muted": { "type": "boolean", "description": "false = skip muted chats" },
                 "limit": { "type": "integer", "description": "Max chats (default 25, max 100)" } } } }),
         json!({ "name": "whatsapp_read", "title": "Ler conversa", "readOnly": true,
             "description": "Messages of one chat, oldest→newest: date, sender, text; media shown as [image]/[audio]… Chat by name, phone number or jid. Use ids=true to get message ids for replying.",
@@ -217,7 +218,7 @@ fn run(ctx: &Ctx, tool: &str, a: &Value) -> Result<String, String> {
     match tool {
         "whatsapp_chats" => {
             let st = ctx.store.lock().map_err(|_| "cache ocupado")?;
-            Ok(chats(&st, &s("query"), a["unread"].as_bool() == Some(true), a["groups"].as_bool(), n("limit", 25, 100)))
+            Ok(chats(&st, &s("query"), a["unread"].as_bool() == Some(true), a["groups"].as_bool(), a["muted"].as_bool(), n("limit", 25, 100)))
         }
         "whatsapp_read" => {
             let st = ctx.store.lock().map_err(|_| "cache ocupado")?;
@@ -424,7 +425,7 @@ fn resolve_chat(st: &WaStore, q: &str) -> Result<String, String> {
     }
 }
 
-fn chats(st: &WaStore, q: &str, unread: bool, groups: Option<bool>, limit: usize) -> String {
+fn chats(st: &WaStore, q: &str, unread: bool, groups: Option<bool>, muted: Option<bool>, limit: usize) -> String {
     let fq = fold(q);
     let mut list: Vec<_> = st
         .chats
@@ -432,6 +433,7 @@ fn chats(st: &WaStore, q: &str, unread: bool, groups: Option<bool>, limit: usize
         .filter(|c| !should_ignore_jid(&c.jid) && (!c.archived || unread || !fq.is_empty()))
         .filter(|c| !unread || c.unread > 0)
         .filter(|c| groups.map_or(true, |g| c.is_group == g))
+        .filter(|c| muted.map_or(true, |m| c.muted == m))
         .map(|c| (c, chat_name(st, &c.jid)))
         .filter(|(_, n)| fq.is_empty() || fold(n).contains(&fq))
         .collect();

@@ -15,7 +15,7 @@
 //! - Mouse, roda, cursor, foco e arrastar-e-soltar (IDropTarget) roteados com precisão entre UI e aba.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -176,6 +176,10 @@ fn create_blur_brush(compositor: &Compositor, sigma: f32) -> WinResult<Compositi
 
 /// Cria o ambiente WebView2 compartilhado entre a janela principal (composição)
 /// e as janelas auxiliares (wry).
+/// Perfil do WebView2 só da interface. Extensões valem por perfil: assim nenhuma delas (nem um
+/// Dark Reader, nem uma mal-intencionada) alcança as telas do Solas, com conversas e senhas.
+pub const UI_PROFILE: &str = "SolasUI";
+
 pub fn create_environment(data_dir: &Path, browser_args: &str) -> WinResult<ICoreWebView2Environment> {
     let (tx, rx) = mpsc::channel();
     let options = CoreWebView2EnvironmentOptions::default();
@@ -188,6 +192,7 @@ pub fn create_environment(data_dir: &Path, browser_args: &str) -> WinResult<ICor
             options.set_language(String::from_utf16_lossy(&lang[..(len as usize - 1)]));
         }
         options.set_scroll_bar_style(COREWEBVIEW2_SCROLLBAR_STYLE_DEFAULT);
+        options.set_are_browser_extensions_enabled(true);
 
         let dir_h = HSTRING::from(data_dir);
         CreateCoreWebView2EnvironmentWithOptions(
@@ -230,6 +235,8 @@ pub struct CompWebView {
     pub wv: ICoreWebView2,
     pub visual: ContainerVisual,
     cursor: Rc<Cell<isize>>,
+    /// papel atual no roteador (a gaveta lateral troca `Tab` por `Side`)
+    which: Rc<Cell<Target>>,
 }
 
 impl Drop for CompWebView {
@@ -270,15 +277,6 @@ impl CompWebView {
     pub fn focus(&self) {
         unsafe {
             let _ = self.ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
-        }
-    }
-
-    pub fn evaluate_script(&self, js: &str) {
-        unsafe {
-            let _ = self.wv.ExecuteScript(
-                &HSTRING::from(js),
-                &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))),
-            );
         }
     }
 
@@ -407,6 +405,43 @@ impl CompWebView {
         webview2_com::wait_with_pump(rx).unwrap_or_default()
     }
 
+    /// Injeta cookies trazidos de outro navegador na sessão do Solas (migração de contas logadas).
+    /// Devolve quantos entraram. Roda na thread da interface (dona da webview).
+    pub fn add_cookies(&self, list: &[crate::cookies::Cookie]) -> usize {
+        let Ok(w2) = self.wv.cast::<ICoreWebView2_2>() else { return 0 };
+        let Ok(mgr) = (unsafe { w2.CookieManager() }) else { return 0 };
+        let mut n = 0;
+        for c in list {
+            let path = if c.path.is_empty() { "/" } else { &c.path };
+            unsafe {
+                let cookie = match mgr.CreateCookie(
+                    &HSTRING::from(&c.name),
+                    &HSTRING::from(&c.value),
+                    &HSTRING::from(&c.domain),
+                    &HSTRING::from(path),
+                ) {
+                    Ok(c) => c,
+                    Err(_) => continue,
+                };
+                let _ = cookie.SetIsSecure(c.secure.into());
+                let _ = cookie.SetIsHttpOnly(c.http_only.into());
+                let same = match c.same_site {
+                    0 => COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE,
+                    2 => COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT,
+                    _ => COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX,
+                };
+                let _ = cookie.SetSameSite(same);
+                if c.expires > 0.0 {
+                    let _ = cookie.SetExpires(c.expires);
+                }
+                if mgr.AddOrUpdateCookie(&cookie).is_ok() {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
     fn target_ref(&self) -> TargetRef {
         TargetRef {
             comp: self.comp.clone(),
@@ -422,6 +457,8 @@ impl CompWebView {
 enum Target {
     Ui,
     Tab,
+    /// webview da gaveta lateral (WhatsApp Web)
+    Side,
 }
 
 #[derive(Clone)]
@@ -431,10 +468,22 @@ struct TargetRef {
     cursor: Rc<Cell<isize>>,
 }
 
+/// Arrasto de arquivos locais sobre a Área de IA (coordenadas em px CSS).
+pub enum AiDrag {
+    Enter,
+    Leave,
+    Drop(f64, f64, Vec<String>),
+}
+
 struct RouterState {
     hwnd: HWND,
     ui: Option<TargetRef>,
     tab: Option<TargetRef>,
+    side: Option<TargetRef>,
+    side_rect: RECT,
+    /// um painel da moldura está por cima da gaveta: o mouse vai para a UI
+    side_below: bool,
+    side_input: Option<std::time::Instant>,
     stage_rect: RECT,
     overlay: bool,
     resizable: bool,
@@ -446,8 +495,15 @@ struct RouterState {
     dispatch_queue: VecDeque<Box<dyn FnOnce()>>,
     /// Retângulo (px físicos) da Área de IA quando aberta — habilita drop nativo `CF_HDROP` sem latência IPC do Chromium.
     ai_drop_rect: Option<RECT>,
-    /// Callback disparado instantaneamente (<1ms) quando arquivos locais são soltos sobre `ai_drop_rect`.
-    on_ai_file_drop: Option<Rc<dyn Fn(f64, f64, Vec<String>)>>,
+    /// Retângulo (px físicos) de painel acoplado à UI flutuando sobre a aba (ex.: Leitor de Arquivos da IA).
+    /// Recebe mouse/roda/foco sem bloquear o restante da página do navegador.
+    ui_overlay_rect: Option<RECT>,
+    /// cartão flutuante da UI (ex.: "Salvar a senha?"), clicável sem travar a página
+    ui_card_rect: Option<RECT>,
+    /// Arquivos locais entrando, saindo ou sendo soltos sobre `ai_drop_rect`.
+    on_ai_drag: Option<Rc<dyn Fn(AiDrag)>>,
+    /// Janela ativada/desativada (`WM_ACTIVATE`).
+    on_activate: Option<Rc<dyn Fn(bool)>>,
 }
 
 impl RouterState {
@@ -455,10 +511,15 @@ impl RouterState {
         match t {
             Target::Ui => self.ui.clone(),
             Target::Tab => self.tab.clone(),
+            Target::Side => self.side.clone(),
         }
     }
 
     fn hit_test(&self, pt: POINT) -> Target {
+        let s = &self.side_rect;
+        if self.side.is_some() && !self.side_below && pt.x >= s.left && pt.x < s.right && pt.y >= s.top && pt.y < s.bottom {
+            return Target::Side;
+        }
         if self.overlay || self.tab.is_none() {
             return Target::Ui;
         }
@@ -475,6 +536,11 @@ impl RouterState {
                 }
             }
         }
+        for rc in [self.ui_overlay_rect, self.ui_card_rect].into_iter().flatten() {
+            if pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom {
+                return Target::Ui;
+            }
+        }
         if pt.x >= self.stage_rect.left
             && pt.x < self.stage_rect.right
             && pt.y >= self.stage_rect.top
@@ -489,6 +555,7 @@ impl RouterState {
     fn to_local(&self, t: Target, pt: POINT) -> POINT {
         match t {
             Target::Ui => pt,
+            Target::Side => POINT { x: pt.x - self.side_rect.left, y: pt.y - self.side_rect.top },
             Target::Tab => POINT {
                 x: pt.x - self.stage_rect.left,
                 y: pt.y - self.stage_rect.top,
@@ -552,10 +619,13 @@ unsafe extern "system" fn subclass_proc(
         }
 
         WM_MOVE | WM_MOVING => {
-            let (ui, tab) = {
+            let (ui, tab, side) = {
                 let r = (*rc_ptr).borrow();
-                (r.ui.clone(), r.tab.clone())
+                (r.ui.clone(), r.tab.clone(), r.side.clone())
             };
+            if let Some(s) = side {
+                let _ = s.ctrl.NotifyParentWindowPositionChanged();
+            }
             if let Some(u) = ui {
                 let _ = u.ctrl.NotifyParentWindowPositionChanged();
             }
@@ -565,11 +635,23 @@ unsafe extern "system" fn subclass_proc(
             return DefSubclassProc(hwnd, msg, wp, lp);
         }
 
+        // O foco de teclado vive num HWND filho do WebView2: `WM_KILLFOCUS` chega aqui com a
+        // janela ainda ativa. Só `WM_ACTIVATE` diz se o Solas está mesmo em primeiro plano.
+        WM_ACTIVATE => {
+            let cb = (*rc_ptr).borrow().on_activate.clone();
+            if let Some(cb) = cb {
+                cb((wp.0 & 0xFFFF) != 0);
+            }
+            return DefSubclassProc(hwnd, msg, wp, lp);
+        }
+
         WM_SETFOCUS => {
             let res = DefSubclassProc(hwnd, msg, wp, lp);
             let target = {
                 let r = (*rc_ptr).borrow();
-                let want = if r.overlay || r.tab.is_none() {
+                let want = if r.focused == Target::Side && r.side.is_some() {
+                    Target::Side
+                } else if r.overlay || r.tab.is_none() {
                     Target::Ui
                 } else {
                     r.focused
@@ -697,6 +779,10 @@ unsafe extern "system" fn subclass_proc(
                     r.apply_cursor(t);
                 }
 
+                if t == Target::Side {
+                    r.side_input = Some(std::time::Instant::now());
+                }
+
                 let mut need_focus = false;
                 let mut need_capture = false;
                 let mut need_release = false;
@@ -805,7 +891,10 @@ struct CompDropTarget {
     router: Rc<RefCell<RouterState>>,
     active: RefCell<Option<(Target, ICoreWebView2CompositionController3)>>,
     data_obj: RefCell<Option<IDataObject>>,
-    has_hdrop: Cell<bool>,
+    /// Arquivos do arrasto atual, lidos uma única vez no DragEnter.
+    paths: RefCell<Vec<String>>,
+    /// O arrasto está sobre a Área de IA e é tratado aqui, sem passar pelo Chromium.
+    over_ai: Cell<bool>,
     helper: Option<IDropTargetHelper>,
 }
 
@@ -833,6 +922,31 @@ impl CompDropTarget {
             return false;
         };
         local.x >= rect.left && local.x < rect.right && local.y >= rect.top && local.y < rect.bottom
+    }
+
+    fn ai_event(&self, ev: AiDrag) {
+        let cb = self.router.borrow().on_ai_drag.clone();
+        if let Some(cb) = cb {
+            cb(ev);
+        }
+    }
+
+    /// Entra/sai da Área de IA; `true` = o arrasto é nosso e o Chromium não participa
+    /// (cada DragEnter/DragOver nele é COM entre processos e segura o cursor do Explorer).
+    fn track_ai(&self, t: Target, local: POINT) -> bool {
+        let over = !self.paths.borrow().is_empty() && self.is_in_ai_drop(t, local);
+        if over != self.over_ai.replace(over) {
+            self.ai_event(if over { AiDrag::Enter } else { AiDrag::Leave });
+        }
+        if over {
+            let old = self.active.borrow_mut().take();
+            if let Some((_, old)) = old {
+                unsafe {
+                    let _ = old.DragLeave();
+                }
+            }
+        }
+        over
     }
 
     fn read_allowed(pdweffect: *mut DROPEFFECT) -> u32 {
@@ -865,8 +979,8 @@ impl IDropTarget_Impl for CompDropTarget_Impl {
         pdweffect: *mut DROPEFFECT,
     ) -> WinResult<()> {
         let obj = pdataobj.ok()?.clone();
-        let is_hdrop = has_hdrop(&obj);
-        self.has_hdrop.set(is_hdrop);
+        *self.paths.borrow_mut() = if has_hdrop(&obj) { extract_hdrop_paths(&obj) } else { Vec::new() };
+        self.over_ai.set(false);
         *self.data_obj.borrow_mut() = Some(obj.clone());
         self.router.borrow_mut().captured = None;
 
@@ -875,7 +989,9 @@ impl IDropTarget_Impl for CompDropTarget_Impl {
         // `effect` é [in, out] em OLE e em ICoreWebView2CompositionController3:
         // passar 0 fazia o Chromium intersectar com DROPEFFECT_NONE e recusar todo drop.
         let mut eff = allowed;
-        if let Some(c3) = c3 {
+        if self.track_ai(t, local) {
+            eff = CompDropTarget::copy_effect(allowed);
+        } else if let Some(c3) = c3 {
             unsafe {
                 if c3.DragEnter(&obj, grfkeystate.0, local, &mut eff).is_err() {
                     eff = DROPEFFECT_NONE.0;
@@ -885,11 +1001,6 @@ impl IDropTarget_Impl for CompDropTarget_Impl {
         } else {
             eff = DROPEFFECT_NONE.0;
             *self.active.borrow_mut() = None;
-        }
-        // Zero hesitação de cursor: na Área de IA com arquivo CF_HDROP, aceita COPY no 1º frame
-        // mesmo antes do IPC assíncrono do Blink responder ao dragenter.
-        if is_hdrop && eff == DROPEFFECT_NONE.0 && self.is_in_ai_drop(t, local) {
-            eff = CompDropTarget::copy_effect(allowed);
         }
         if let Some(ref helper) = self.helper {
             let scr = POINT { x: pt.x, y: pt.y };
@@ -915,7 +1026,9 @@ impl IDropTarget_Impl for CompDropTarget_Impl {
         let allowed = CompDropTarget::read_allowed(pdweffect);
         let mut eff = allowed;
         let switched = self.active.borrow().as_ref().map(|(cur, _)| *cur) != Some(t);
-        if switched {
+        if self.track_ai(t, local) {
+            eff = CompDropTarget::copy_effect(allowed);
+        } else if switched {
             if let Some((_, old)) = self.active.borrow_mut().take() {
                 unsafe {
                     let _ = old.DragLeave();
@@ -940,9 +1053,6 @@ impl IDropTarget_Impl for CompDropTarget_Impl {
         } else {
             eff = DROPEFFECT_NONE.0;
         }
-        if self.has_hdrop.get() && eff == DROPEFFECT_NONE.0 && self.is_in_ai_drop(t, local) {
-            eff = CompDropTarget::copy_effect(allowed);
-        }
         if let Some(ref helper) = self.helper {
             let scr = POINT { x: pt.x, y: pt.y };
             unsafe {
@@ -963,7 +1073,10 @@ impl IDropTarget_Impl for CompDropTarget_Impl {
                 let _ = old.DragLeave();
             }
         }
-        self.has_hdrop.set(false);
+        self.paths.borrow_mut().clear();
+        if self.over_ai.replace(false) {
+            self.ai_event(AiDrag::Leave);
+        }
         *self.data_obj.borrow_mut() = None;
         self.router.borrow_mut().captured = None;
         if let Some(ref helper) = self.helper {
@@ -984,43 +1097,30 @@ impl IDropTarget_Impl for CompDropTarget_Impl {
         let allowed = CompDropTarget::read_allowed(pdweffect);
         let obj = pdataobj.ok().ok().cloned().or_else(|| self.data_obj.borrow().clone());
         let (_, t, local, c3) = self.resolve(pt);
+        let over_ai = self.track_ai(t, local);
+        self.over_ai.set(false);
+        let paths = self.paths.take();
         let prev = self.active.borrow_mut().take();
-        self.has_hdrop.set(false);
         *self.data_obj.borrow_mut() = None;
         self.router.borrow_mut().captured = None;
 
-        // Caminho ultrarrápido (<1ms) para arquivos locais soltos na Área de IA:
-        // lê CF_HDROP direto do Win32 sem marshaling lento + FileReader/Base64 no WebView2,
-        // liberando o cursor do Explorer e disparando o ripple WebGL instantaneamente.
-        if self.is_in_ai_drop(t, local) {
-            let paths = obj.as_ref().map(extract_hdrop_paths).unwrap_or_default();
-            if !paths.is_empty() {
-                let eff = CompDropTarget::copy_effect(allowed);
-                if let (Some(ref helper), Some(obj)) = (&self.helper, obj.as_ref()) {
-                    let scr = POINT { x: pt.x, y: pt.y };
-                    unsafe {
-                        let _ = helper.Drop(obj, &scr, DROPEFFECT(eff));
-                    }
-                }
-                if let Some((_, old_c)) = prev {
-                    unsafe {
-                        let _ = old_c.DragLeave();
-                    }
-                }
-                let (cb, scale) = {
-                    let r = self.router.borrow();
-                    (r.on_ai_file_drop.clone(), r.scale.max(0.5))
-                };
-                if let Some(cb) = cb {
-                    cb(local.x as f64 / scale, local.y as f64 / scale, paths);
-                }
+        // Área de IA: avisa a interface antes de qualquer outra coisa. Os caminhos já foram lidos no DragEnter.
+        if over_ai {
+            let scale = self.router.borrow().scale.max(0.5);
+            self.ai_event(AiDrag::Drop(local.x as f64 / scale, local.y as f64 / scale, paths));
+            let eff = CompDropTarget::copy_effect(allowed);
+            if let (Some(ref helper), Some(obj)) = (&self.helper, obj.as_ref()) {
+                let scr = POINT { x: pt.x, y: pt.y };
                 unsafe {
-                    if !pdweffect.is_null() {
-                        *pdweffect = DROPEFFECT(eff);
-                    }
+                    let _ = helper.Drop(obj, &scr, DROPEFFECT(eff));
                 }
-                return Ok(());
             }
+            unsafe {
+                if !pdweffect.is_null() {
+                    *pdweffect = DROPEFFECT(eff);
+                }
+            }
+            return Ok(());
         }
 
         let mut eff = allowed;
@@ -1091,12 +1191,15 @@ pub struct BlurRect {
     pub h: f32,
     pub r: f32,
     pub a: f32,
+    /// intensidade do desfoque (px físicos), igual à do `backdrop-filter` do elemento
+    pub b: f32,
 }
 
 struct BlurSlotItem {
     vis: SpriteVisual,
     geom: CompositionRoundedRectangleGeometry,
     in_tree: bool,
+    sigma: u32,
 }
 
 /// Gerenciador de composição visual da janela principal.
@@ -1112,11 +1215,13 @@ pub struct CompHost {
     tab_slot: ContainerVisual,
     tab_clip_geom: CompositionRoundedRectangleGeometry,
     blur_slot: ContainerVisual,
-    blur_clip_geom: CompositionRoundedRectangleGeometry,
-    blur_brush: RefCell<Option<CompositionEffectBrush>>,
+    /// um pincel por intensidade (px inteiros)
+    blur_brushes: RefCell<HashMap<u32, CompositionBrush>>,
     blur_pool: RefCell<Vec<BlurSlotItem>>,
-    blur_sigma: Cell<f32>,
     ui_slot: ContainerVisual,
+    /// gaveta lateral ao vivo, acima da moldura (ou abaixo, quando um painel passa por cima)
+    side_slot: ContainerVisual,
+    side_clip: CompositionRoundedRectangleGeometry,
     router: Rc<RefCell<RouterState>>,
     #[allow(dead_code)]
     drop_target: IDropTarget,
@@ -1145,29 +1250,33 @@ impl CompHost {
             compositor.CreateGeometricClipWithGeometry(&tab_clip_geom)?;
         tab_slot.SetClip(&tab_clip)?;
 
-        // Camada 2 (meio): desfoque gaussiano GPU atrás dos painéis .glass sobre #stage
+        // Camada 2 (meio): desfoque gaussiano GPU atrás dos painéis de vidro, sobre a página e a gaveta ao vivo.
+        // Sem recorte: cada sprite já tem o formato do painel, e um painel pode atravessar as duas.
         let blur_slot = compositor.CreateContainerVisual()?;
         let _ = blur_slot.SetIsVisible(false);
-        let blur_clip_geom = compositor.CreateRoundedRectangleGeometry()?;
-        let blur_clip: CompositionGeometricClip =
-            compositor.CreateGeometricClipWithGeometry(&blur_clip_geom)?;
-        blur_slot.SetClip(&blur_clip)?;
-
-        let sigma = (20.0 * scale as f32).clamp(12.0, 44.0);
-        let blur_brush = create_blur_brush(&compositor, sigma).ok();
 
         // Camada 3 (topo): moldura HTML transparente — SEMPRE por cima
         let ui_slot = compositor.CreateContainerVisual()?;
+
+        let side_slot = compositor.CreateContainerVisual()?;
+        let side_clip = compositor.CreateRoundedRectangleGeometry()?;
+        let sc: CompositionGeometricClip = compositor.CreateGeometricClipWithGeometry(&side_clip)?;
+        side_slot.SetClip(&sc)?;
 
         let children = root.Children()?;
         children.InsertAtTop(&tab_slot)?;
         children.InsertAtTop(&blur_slot)?;
         children.InsertAtTop(&ui_slot)?;
+        children.InsertAtTop(&side_slot)?;
 
         let router = Rc::new(RefCell::new(RouterState {
             hwnd,
             ui: None,
             tab: None,
+            side: None,
+            side_rect: RECT::default(),
+            side_below: false,
+            side_input: None,
             stage_rect: RECT::default(),
             overlay: false,
             resizable: true,
@@ -1178,7 +1287,10 @@ impl CompHost {
             tracking_leave: false,
             dispatch_queue: VecDeque::new(),
             ai_drop_rect: None,
-            on_ai_file_drop: None,
+            ui_overlay_rect: None,
+            ui_card_rect: None,
+            on_ai_drag: None,
+            on_activate: None,
         }));
 
         // Garante CS_DBLCLKS na janela para que duplo clique selecione palavras em páginas.
@@ -1201,7 +1313,8 @@ impl CompHost {
             router: router.clone(),
             active: RefCell::new(None),
             data_obj: RefCell::new(None),
-            has_hdrop: Cell::new(false),
+            paths: RefCell::new(Vec::new()),
+            over_ai: Cell::new(false),
             helper,
         }
         .into();
@@ -1219,11 +1332,11 @@ impl CompHost {
             tab_slot,
             tab_clip_geom,
             blur_slot,
-            blur_clip_geom,
-            blur_brush: RefCell::new(blur_brush),
+            blur_brushes: RefCell::new(HashMap::new()),
             blur_pool: RefCell::new(Vec::new()),
-            blur_sigma: Cell::new(sigma),
             ui_slot,
+            side_slot,
+            side_clip,
             router,
             drop_target,
         })
@@ -1256,9 +1369,58 @@ impl CompHost {
             },
         ));
 
+        self.start_webview(env, bg, &handler, is_ui.then_some((UI_PROFILE, false)))?;
+        let comp = webview2_com::wait_with_pump(rx).map_err(|e| match e {
+            webview2_com::Error::WindowsError(we) => we,
+            _ => windows::core::Error::from(E_UNEXPECTED),
+        })??;
+        self.finish_webview(comp, bg, is_ui, visible)
+    }
+
+    pub fn create_popup_webview(
+        self: &Rc<Self>,
+        env: &ICoreWebView2Environment,
+        bg: (u8, u8, u8, u8),
+        done: impl FnOnce(WinResult<CompWebView>) + 'static,
+    ) -> WinResult<()> {
+        self.create_background_webview(env, bg, None, done)
+    }
+
+    pub fn create_background_webview(
+        self: &Rc<Self>,
+        env: &ICoreWebView2Environment,
+        bg: (u8, u8, u8, u8),
+        private_profile: Option<&str>,
+        done: impl FnOnce(WinResult<CompWebView>) + 'static,
+    ) -> WinResult<()> {
+        let host = self.clone();
+        let handler = CreateCoreWebView2CompositionControllerCompletedHandler::create(Box::new(
+            move |err, comp| {
+                let result = err.and_then(|()| comp.ok_or_else(|| windows::core::Error::from(E_POINTER)));
+                let finish = host.clone();
+                host.dispatch(move || {
+                    done(result.and_then(|comp| finish.finish_webview(comp, bg, false, false)));
+                });
+                Ok(())
+            },
+        ));
+        self.start_webview(env, bg, &handler, private_profile.map(|n| (n, true)))
+    }
+
+    fn start_webview(
+        &self,
+        env: &ICoreWebView2Environment,
+        bg: (u8, u8, u8, u8),
+        handler: &ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler,
+        profile: Option<(&str, bool)>,
+    ) -> WinResult<()> {
         unsafe {
             if let Ok(env10) = env.cast::<ICoreWebView2Environment10>() {
                 let opts = env10.CreateCoreWebView2ControllerOptions()?;
+                if let Some((name, private)) = profile {
+                    opts.SetProfileName(&HSTRING::from(name))?;
+                    opts.SetIsInPrivateModeEnabled(private)?;
+                }
                 if let Ok(opts3) = opts.cast::<ICoreWebView2ControllerOptions3>() {
                     let a = if bg.3 == 0 { 0 } else { 255 };
                     let _ = opts3.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
@@ -1269,19 +1431,25 @@ impl CompHost {
                     });
                 }
                 env10.CreateCoreWebView2CompositionControllerWithOptions(
-                    self.hwnd, &opts, &handler,
-                )?;
+                    self.hwnd, &opts, handler,
+                )
             } else {
+                if profile.is_some() {
+                    return Err(windows::core::Error::from(E_UNEXPECTED));
+                }
                 let env3: ICoreWebView2Environment3 = env.cast()?;
-                env3.CreateCoreWebView2CompositionController(self.hwnd, &handler)?;
+                env3.CreateCoreWebView2CompositionController(self.hwnd, handler)
             }
         }
+    }
 
-        let comp = webview2_com::wait_with_pump(rx).map_err(|e| match e {
-            webview2_com::Error::WindowsError(we) => we,
-            _ => windows::core::Error::from(E_UNEXPECTED),
-        })??;
-
+    fn finish_webview(
+        &self,
+        comp: ICoreWebView2CompositionController,
+        bg: (u8, u8, u8, u8),
+        is_ui: bool,
+        visible: bool,
+    ) -> WinResult<CompWebView> {
         let ctrl: ICoreWebView2Controller = comp.cast()?;
         let wv = unsafe { ctrl.CoreWebView2()? };
 
@@ -1310,12 +1478,13 @@ impl CompHost {
         }
 
         let cursor = Rc::new(Cell::new(default_arrow_cursor()));
-        let which = if is_ui { Target::Ui } else { Target::Tab };
+        let which = Rc::new(Cell::new(if is_ui { Target::Ui } else { Target::Tab }));
 
         // Atualiza o cursor assim que o Chromium mudar (link, texto, redimensionamento…).
         {
             let cur = cursor.clone();
             let router = self.router.clone();
+            let which = which.clone();
             let mut tok = 0i64;
             unsafe {
                 let _ = comp.add_CursorChanged(
@@ -1324,7 +1493,7 @@ impl CompHost {
                             let mut h = HCURSOR::default();
                             if c.Cursor(&mut h).is_ok() && !h.0.is_null() {
                                 cur.set(h.0 as isize);
-                                if router.borrow().hovered == Some(which) {
+                                if router.borrow().hovered == Some(which.get()) {
                                     SetCursor(Some(h));
                                 }
                             }
@@ -1339,11 +1508,12 @@ impl CompHost {
         // Mantém `focused` sincronizado com mudanças programáticas de foco.
         {
             let router = self.router.clone();
+            let which = which.clone();
             let mut tok = 0i64;
             unsafe {
                 let _ = ctrl.add_GotFocus(
                     &FocusChangedEventHandler::create(Box::new(move |_, _| {
-                        router.borrow_mut().focused = which;
+                        router.borrow_mut().focused = which.get();
                         Ok(())
                     })),
                     &mut tok,
@@ -1351,7 +1521,7 @@ impl CompHost {
             }
         }
 
-        let cw = CompWebView { comp, ctrl, wv, visual, cursor };
+        let cw = CompWebView { comp, ctrl, wv, visual, cursor, which };
 
         if is_ui {
             let _ = self.ui_slot.Children().and_then(|c| {
@@ -1381,10 +1551,70 @@ impl CompHost {
             if r.captured == Some(Target::Tab) {
                 r.captured = None;
             }
-            r.focused = Target::Ui;
+            if r.focused == Target::Tab {
+                r.focused = Target::Ui;
+            }
         }
-        // Sem aba ao vivo, o blur sobre #stage fica oculto (CSS backdrop-filter cuida da home).
-        let _ = self.blur_slot.SetIsVisible(tab.is_some());
+        drop(r);
+        self.sync_blur_layer();
+    }
+
+    /// Só há o que desfocar aqui com uma página ao vivo por baixo da moldura; o resto é HTML (backdrop-filter).
+    fn sync_blur_layer(&self) {
+        let r = self.router.borrow();
+        let _ = self.blur_slot.SetIsVisible(r.tab.is_some() || (r.side.is_some() && r.side_below));
+    }
+
+    /// Mostra (ou tira) a webview da gaveta lateral. `rect` em px físicos; `below` = sob a moldura.
+    pub fn set_side(&self, side: Option<(&CompWebView, (i32, i32, i32, i32), f32, bool)>) {
+        let Some((wv, (l, t, w, h), radius, below)) = side else {
+            if let Ok(c) = self.side_slot.Children() {
+                let _ = c.RemoveAll();
+            }
+            let mut r = self.router.borrow_mut();
+            r.side = None;
+            if r.hovered == Some(Target::Side) {
+                r.hovered = None;
+            }
+            if r.captured == Some(Target::Side) {
+                r.captured = None;
+            }
+            if r.focused == Target::Side {
+                r.focused = Target::Ui;
+            }
+            drop(r);
+            self.sync_blur_layer();
+            return;
+        };
+        wv.which.set(Target::Side);
+        let size = Vector2 { X: w.max(1) as f32, Y: h.max(1) as f32 };
+        let _ = self.side_slot.SetOffset(Vector3 { X: l as f32, Y: t as f32, Z: 0.0 });
+        let _ = self.side_slot.SetSize(size);
+        let _ = self.side_clip.SetSize(size);
+        let _ = self.side_clip.SetCornerRadius(Vector2 { X: radius, Y: radius });
+        let mut r = self.router.borrow_mut();
+        if r.side.is_none() {
+            if let Ok(c) = self.side_slot.Children() {
+                let _ = c.RemoveAll();
+                let _ = c.InsertAtTop(&wv.visual);
+            }
+        }
+        if r.side_below != below {
+            if let Ok(c) = self.root.Children() {
+                let _ = c.Remove(&self.side_slot);
+                let _ = if below { c.InsertBelow(&self.side_slot, &self.blur_slot) } else { c.InsertAtTop(&self.side_slot) };
+            }
+        }
+        r.side = Some(wv.target_ref());
+        r.side_below = below;
+        r.side_rect = RECT { left: l, top: t, right: l + w.max(1), bottom: t + h.max(1) };
+        drop(r);
+        self.sync_blur_layer();
+    }
+
+    /// Tempo desde o último mouse na gaveta lateral.
+    pub fn side_idle(&self) -> Option<std::time::Duration> {
+        self.router.borrow().side_input.map(|t| t.elapsed())
     }
 
     /// Atualiza geometria da janela, retângulo de #stage e recorte arredondado.
@@ -1411,25 +1641,7 @@ impl CompHost {
         let _ = self.tab_clip_geom.SetSize(Vector2 { X: sw, Y: sh });
         let _ = self.tab_clip_geom.SetCornerRadius(Vector2 { X: radius, Y: radius });
 
-        // O blur_slot ocupa a janela inteira, mas é recortado exatamente ao retângulo arredondado de #stage.
         let _ = self.blur_slot.SetSize(Vector2 { X: ww, Y: wh });
-        let _ = self.blur_clip_geom.SetOffset(Vector2 { X: stage_l as f32, Y: stage_t as f32 });
-        let _ = self.blur_clip_geom.SetSize(Vector2 { X: sw, Y: sh });
-        let _ = self.blur_clip_geom.SetCornerRadius(Vector2 { X: radius, Y: radius });
-
-        let want_sigma = (20.0 * scale as f32).clamp(12.0, 44.0);
-        if (want_sigma - self.blur_sigma.get()).abs() > 1.5 {
-            self.blur_sigma.set(want_sigma);
-            if let Ok(b) = create_blur_brush(&self.compositor, want_sigma) {
-                let b_brush: Option<CompositionBrush> = b.cast().ok();
-                if let Some(bb) = b_brush.as_ref() {
-                    for item in self.blur_pool.borrow().iter() {
-                        let _ = item.vis.SetBrush(bb);
-                    }
-                }
-                *self.blur_brush.borrow_mut() = Some(b);
-            }
-        }
 
         let mut r = self.router.borrow_mut();
         r.stage_rect = RECT {
@@ -1452,9 +1664,29 @@ impl CompHost {
         });
     }
 
-    /// Registra callback nativo (<1ms) para arquivos locais soltos diretamente na Área de IA.
-    pub fn set_ai_file_drop_handler(&self, cb: impl Fn(f64, f64, Vec<String>) + 'static) {
-        self.router.borrow_mut().on_ai_file_drop = Some(Rc::new(cb));
+    /// Atualiza a região de painel acoplado à UI sobre a aba (ex.: Leitor de Arquivos da IA).
+    pub fn set_ui_overlay_rect(&self, rect: Option<(i32, i32, i32, i32)>) {
+        self.router.borrow_mut().ui_overlay_rect = rect.map(|(x, y, w, h)| RECT {
+            left: x,
+            top: y,
+            right: x + w.max(0),
+            bottom: y + h.max(0),
+        });
+    }
+
+    pub fn set_ui_card_rect(&self, rect: Option<(i32, i32, i32, i32)>) {
+        self.router.borrow_mut().ui_card_rect =
+            rect.map(|(x, y, w, h)| RECT { left: x, top: y, right: x + w.max(0), bottom: y + h.max(0) });
+    }
+
+    /// Registra o tratamento nativo de arquivos arrastados sobre a Área de IA.
+    pub fn set_ai_drag_handler(&self, cb: impl Fn(AiDrag) + 'static) {
+        self.router.borrow_mut().on_ai_drag = Some(Rc::new(cb));
+    }
+
+    /// Avisa quando a janela ganha ou perde o primeiro plano.
+    pub fn set_activate_handler(&self, cb: impl Fn(bool) + 'static) {
+        self.router.borrow_mut().on_activate = Some(Rc::new(cb));
     }
 
     /// Pop-up aberto na moldura: desvia toda a entrada de mouse para a UI.
@@ -1490,12 +1722,6 @@ impl CompHost {
 
     /// Atualiza os retângulos de vidro desfocado (Gaussian blur GPU sobre a aba ao vivo).
     pub fn set_blur_rects(&self, rects: &[BlurRect]) {
-        let brush: Option<CompositionBrush> = self
-            .blur_brush
-            .borrow()
-            .as_ref()
-            .and_then(|b| b.cast().ok());
-        let Some(brush) = brush else { return };
         let Ok(children) = self.blur_slot.Children() else { return };
 
         let mut pool = self.blur_pool.borrow_mut();
@@ -1503,14 +1729,26 @@ impl CompHost {
             let Ok(vis) = self.compositor.CreateSpriteVisual() else { break };
             let Ok(geom) = self.compositor.CreateRoundedRectangleGeometry() else { break };
             let Ok(clip) = self.compositor.CreateGeometricClipWithGeometry(&geom) else { break };
-            let _ = vis.SetBrush(&brush);
             let _ = vis.SetClip(&clip);
-            pool.push(BlurSlotItem { vis, geom, in_tree: false });
+            pool.push(BlurSlotItem { vis, geom, in_tree: false, sigma: 0 });
         }
 
         for (i, item) in pool.iter_mut().enumerate() {
             if let Some(rc) = rects.get(i) {
                 if rc.w > 1.0 && rc.h > 1.0 && rc.a > 0.005 {
+                    let sigma = rc.b.clamp(1.0, 60.0).round() as u32;
+                    if item.sigma != sigma {
+                        let mut brushes = self.blur_brushes.borrow_mut();
+                        if let std::collections::hash_map::Entry::Vacant(e) = brushes.entry(sigma) {
+                            if let Some(b) = create_blur_brush(&self.compositor, sigma as f32).ok().and_then(|b| b.cast().ok()) {
+                                e.insert(b);
+                            }
+                        }
+                        if let Some(b) = brushes.get(&sigma) {
+                            let _ = item.vis.SetBrush(b);
+                            item.sigma = sigma;
+                        }
+                    }
                     let _ = item.vis.SetOffset(Vector3 { X: rc.x, Y: rc.y, Z: 0.0 });
                     let _ = item.vis.SetSize(Vector2 { X: rc.w, Y: rc.h });
                     let _ = item.vis.SetOpacity(rc.a.clamp(0.0, 1.0));

@@ -52,12 +52,13 @@ const (
 
 // Metadata is what discovery found about a server's login.
 type Metadata struct {
-	Resource              string `json:"resource"`
-	Scope                 string `json:"scope,omitempty"`
-	Issuer                string `json:"issuer"`
-	AuthorizationEndpoint string `json:"authorization_endpoint"`
-	TokenEndpoint         string `json:"token_endpoint"`
-	RegistrationEndpoint  string `json:"registration_endpoint,omitempty"`
+	SupportedScopes       []string `json:"-"`
+	Resource              string   `json:"resource"`
+	Scope                 string   `json:"scope,omitempty"`
+	Issuer                string   `json:"issuer"`
+	AuthorizationEndpoint string   `json:"authorization_endpoint"`
+	TokenEndpoint         string   `json:"token_endpoint"`
+	RegistrationEndpoint  string   `json:"registration_endpoint,omitempty"`
 	// ClientDocument: the server takes a client metadata document's URL
 	// as the client id, instead of signing clients up.
 	ClientDocument bool `json:"client_document,omitempty"`
@@ -157,11 +158,12 @@ func Discover(ctx context.Context, hc *http.Client, serverURL string) (Auth, Met
 	}
 	ipath := strings.TrimRight(iu.Path, "/")
 	var as struct {
-		Issuer                string `json:"issuer"`
-		AuthorizationEndpoint string `json:"authorization_endpoint"`
-		TokenEndpoint         string `json:"token_endpoint"`
-		RegistrationEndpoint  string `json:"registration_endpoint"`
-		ClientDocument        bool   `json:"client_id_metadata_document_supported"`
+		ScopesSupported       []string `json:"scopes_supported"`
+		Issuer                string   `json:"issuer"`
+		AuthorizationEndpoint string   `json:"authorization_endpoint"`
+		TokenEndpoint         string   `json:"token_endpoint"`
+		RegistrationEndpoint  string   `json:"registration_endpoint"`
+		ClientDocument        bool     `json:"client_id_metadata_document_supported"`
 	}
 	ok := false
 	for _, u := range []string{
@@ -180,6 +182,10 @@ func Discover(ctx context.Context, hc *http.Client, serverURL string) (Auth, Met
 		as.AuthorizationEndpoint, as.TokenEndpoint, as.RegistrationEndpoint = base+"/authorize", base+"/token", base+"/register"
 	}
 	md.Issuer = orStr(as.Issuer, issuer)
+	md.SupportedScopes = prm.ScopesSupported
+	if len(md.SupportedScopes) == 0 {
+		md.SupportedScopes = as.ScopesSupported
+	}
 	md.AuthorizationEndpoint, md.TokenEndpoint, md.RegistrationEndpoint = as.AuthorizationEndpoint, as.TokenEndpoint, as.RegistrationEndpoint
 	md.ClientDocument = as.ClientDocument
 	for _, e := range []string{md.AuthorizationEndpoint, md.TokenEndpoint} {

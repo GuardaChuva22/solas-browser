@@ -2,7 +2,7 @@
 
 # ✦ Solas
 
-**Seu navegador e espaço de trabalho tudo-em-um para Windows: moldura de vidro na GPU, espaços de trabalho, Área de IA Agêntica, Discord e WhatsApp nativos, senhas, captura de tela e bloqueio de anúncios.**
+**Seu navegador e espaço de trabalho tudo-em-um para Windows: moldura de vidro na GPU, espaços de trabalho, Área de IA Agêntica, Discord e WhatsApp nativos, senhas, extensões do Chrome, captura de tela e bloqueio de anúncios.**
 
 Rust · WebView2 · Windows.UI.Composition · ~24 MB
 
@@ -31,7 +31,7 @@ O Solas nasceu como uma moldura fina de vidro em volta da web e evoluiu para um 
 - **Proteção embutida.** Bloqueador [adblock-rust](https://github.com/brave/adblock-rust) (o motor do Brave) com EasyList, EasyPrivacy e lista PT-BR bloqueando anúncios e rastreadores antes mesmo de tocar a rede, com pausa por aba e exceções por site.
 - **Página inicial viva.** Relógio, busca, sites frequentes e um fundo ASCII animado na GPU que reage ao mouse (pausa automaticamente fora da tela inicial).
 - **Modo foco (`Ctrl+Shift+S`).** Esconde toda a moldura e deixa apenas a página.
-- **Tema claro, escuro e sons.** Acompanha o sistema automaticamente, com sons de interface gerados com [earshot](https://github.com/Leonxlnx/earshot) e volume ajustável.
+- **Tema claro, escuro e sons.** Acompanha o sistema automaticamente, com sons de interface próprios e volume ajustável.
 - **Sempre à mão na bandeja.** Fechar a janela pode manter o Solas discreto na bandeja do Windows: o que está tocando segue tocando, os atalhos globais continuam ativos e ele pode iniciar junto com o Windows.
 
 ---
@@ -73,10 +73,23 @@ Cliente WhatsApp Multi-Device em Rust (sem WhatsApp Web), conectado direto ao se
 
 ---
 
+### Extensões do Chrome
+
+O Solas carrega **extensões do Chrome/Chromium** direto no WebView2, com a interface do navegador protegida (nenhuma extensão alcança suas conversas, senhas ou a moldura do Solas):
+
+- **Instale de vários jeitos:** pelo botão **Adicionar ao Solas** na Chrome Web Store, por link/ID, por uma pasta descompactada ou trazendo as já instaladas de outro navegador na importação. As **permissões aparecem antes de instalar**.
+- **Gerencie em um lugar:** ative/desative, **fixe na barra**, abra o popup, atualize e remova. A busca por atualizações roda diariamente.
+- **Limites do motor:** extensões que dependem de um programa externo no PC (host nativo) ou de APIs não expostas pelo WebView2 podem não funcionar — o Solas avisa antes de instalar.
+
+### Onboarding de boas-vindas
+
+Na primeira execução, uma tela guiada ajuda a deixar tudo pronto: **importar** de outro navegador, escolher **tema ao vivo**, ligar **extensões e proteção**, conectar **IA e WhatsApp** e definir o Solas como **navegador padrão**.
+
 ### Gerenciador de senhas, importação e downloads
 
 - **Cofre de senhas local:** ao entrar em um site, o Solas oferece salvar sua senha criptografada com **Windows DPAPI** e exibe as contas salvas ao clicar no campo de login (só preenche quando você clica). Gerencie, revele, copie ou apague em **Configurações → Senhas salvas**.
-- **Importação em 1 clique:** traga favoritos, histórico e senhas do **Chrome, Edge, Brave, Vivaldi, Opera** e favoritos/histórico do **Firefox**, além de importação de senhas via **CSV** (ideal para Firefox ou senhas protegidas por *App-Bound Encryption*).
+- **Importação completa em 1 clique:** traga **favoritos (com pastas), histórico, abas abertas, buscador padrão, endereços e senhas** do **Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, Arc** e **Firefox**, além de senhas via **CSV**. As extensões também podem vir junto.
+- **Migrar contas logadas:** o Solas traz as **sessões abertas (cookies)** do Chrome, Edge, Brave e Vivaldi **sem precisar da senha** — útil para contas que você só tem logadas em outro navegador. Sem burlar nenhuma chave: o próprio navegador de origem é aberto por alguns segundos, sem janela, sobre uma cópia do perfil, e entrega as sessões já decriptadas (inclusive os cookies novos com *App-Bound Encryption*). Tudo no **mesmo PC e usuário do Windows**.
 - **Gerenciador de Downloads (`Ctrl+J` ou `solas://downloads`):** botão na barra superior com anel de progresso ao vivo, popover rápido dos downloads recentes e página completa com busca, filtros por tipo (imagens, vídeos, áudios, documentos, arquivos compactados), pausar/retomar/cancelar e atalho para abrir o arquivo ou a pasta.
 
 ---
@@ -115,6 +128,42 @@ Copiou um link de vídeo (**YouTube, X, Instagram, TikTok, Facebook, Pinterest, 
 - **Painel de cores:** roda HSV, trilhos de matiz, saturação e brilho, comparação antes/agora, 11 variações do claro ao escuro, contraste WCAG com texto branco e preto, cores recentes e cópia em **HEX, RGB, HSL, HSV, CMYK e OKLCH**.
 
 ---
+
+## Navegação da IA
+
+Na Área de IA, os agentes locais usam `solas_browser` para navegar na web geral. O primeiro `open` cria ou reutiliza o espaço **IA**. Você pode entrar nele para acompanhar o trabalho e usar o menu da aba para interromper o acesso. As abas da IA começam silenciadas, usam um perfil privado por conversa e ficam disponíveis durante a sessão do navegador. Ao reiniciar, o espaço permanece e as páginas privadas são descartadas.
+
+Para usar uma página já aberta em outro espaço, peça ao agente para usar a sua aba. Em `request_tab`, escolha uma aba carregada e permita apenas leitura ou também interações. A leitura inclui capturas de tela. O acesso termina ao mudar a URL, ao revogar pelo menu, em `release` ou ao encerrar o turno. O agente não pode fechar a aba pessoal. Serviços com conectores obrigatórios continuam usando seus conectores.
+
+Use `list` para recuperar os IDs autorizados, `observe` para obter texto e referências, `accessibility` para a árvore do Chromium e `screenshot` para a imagem. Interaja com `click`, `fill`, `select`, `press` e `scroll`. Verifique o resultado com `wait` e uma nova leitura. Referências expiram ao observar novamente ou trocar o documento. Abas próprias aceitam `navigate`, `back`, `forward`, `reload` e `close`.
+
+### DevTools IA
+
+Abra o menu de uma aba do espaço **IA** ou de uma aba compartilhada e escolha **DevTools IA**. O painel indica a permissão e a última ação enquanto está aberto. **Revogar** interrompe o acesso. A ferramenta usa o WebView2 dessa aba. A execução em segundo plano não seleciona a aba nem abre outro navegador.
+
+| Painel | Como usar | Ações de `solas_browser` |
+| --- | --- | --- |
+| Inspecionar | Deixe o seletor vazio para o documento ou informe um seletor único. Confira a caixa, os filhos, o HTML sanitizado, os estilos computados e as regras CSS acessíveis. | `inspect`, `html`, `styles`, `rules` |
+| Editar | Capture o antes. Aplique texto, HTML simples, atributo visual ou CSS. Compare as duas capturas e o mapa de pixels diferentes. Confira o histórico antes de restaurar. | `baseline`, `edit`, `compare`, `history`, `undo`, `redo`, `reset` |
+| Diagnóstico | Inicie a captura antes de reproduzir o problema. Consulte Rede e Console. Pare para paginar um conjunto estável de eventos. | `trace_start`, `network`, `console`, `trace_stop` |
+| Diagnóstico | Consulte contagens e uso de armazenamento, cache estimado, tempos e recursos. Teste larguras de 390, 768 e 1440 px, com restauração automática. | `storage`, `performance`, `responsive` |
+| Overrides | Salve o histórico para reaplicar ao carregar o endereço exato. Liste e remova itens ou limpe a lista. Copie o CSS exportável e o HTML sanitizado por partes. | `save_overrides`, `overrides`, `remove_override`, `clear_overrides`, `export_css`, `export_html` |
+| Projeto | Escolha um arquivo local, confira o diff e confirme a gravação ou a reversão. | Exclusivo da interface do Solas |
+
+Com permissão de interação, obtenha o identificador com `list` e substitua `b1` no exemplo.
+
+```json
+{"action":"edit","tab":"b1","selector":"#titulo","kind":"css","name":"color","value":"#2867cc"}
+```
+
+- Use `kind` igual a `text`, `html`, `css` ou `attribute`. Omita `value` para remover uma propriedade inline ou um atributo permitido. HTML aceita elementos visuais simples com `class`, `title` ou `aria-label`. Scripts, URLs ativas e manipuladores de eventos não são aceitos. A página pode reagir a alterações do DOM. O histórico interrompe a reversão se o trecho mudou.
+- Passe o `next` recebido como `offset`. O HTML do documento principal é limitado a 4 milhões de caracteres, 100 mil nós e 16 mil caracteres por parte. Omite scripts, URLs, formulários protegidos, conteúdo de frames e árvores Shadow DOM. Regras de folhas inacessíveis por origem são contabilizadas. A busca examina até 15 mil regras.
+- Cada captura de eventos substitui a anterior. A coleta dura até 5 minutos, com 300 eventos por lista e 60 por consulta, limitada ao endereço e à autorização. O identificador local relaciona solicitação, status, tempos, cache e falhas. Console mostra nível, quantidade de argumentos, classe de erro e localização quando disponíveis. Cabeçalhos, corpos, cookies, valores de armazenamento e argumentos de console ficam fora dos resultados. Filtros de texto e imagem são heurísticos. Evite compartilhar páginas com segredos visíveis.
+- `responsive` aceita `sizes` com até 6 pares de 240 a 2560 px. Mede o layout no motor de desktop. Imagens exigem o mesmo tamanho de captura. Rolagem, vídeos e animações podem impedir ou alterar a comparação.
+- São até 40 edições e 12 endereços por aba, com 100 KB de overrides por endereço. `remove_override` usa índice a partir de zero em `offset`. Remover afeta a próxima carga. Para mudar também o conteúdo atual, restaure o histórico. O encerramento da aba ou a revogação elimina os overrides. Na aba pessoal isso ocorre também ao encerrar o turno ou mudar a URL. Edições já aplicadas podem permanecer visíveis até recarregar.
+- **Projeto** aceita CSS e HTML estático editáveis em UTF-8 de até 2 MB. O CSS é anexado ao final com seletores simples. No HTML, o trecho anterior da última edição compatível precisa ocorrer uma única vez e coincidir literalmente com o arquivo. A prévia dura 5 minutos. A última gravação pode ser revertida por uma hora na mesma aba e URL enquanto o acesso continuar autorizado. O Solas verifica alterações externas antes de gravar e não executa deploy. Monitores externos de arquivos podem reagir à gravação.
+
+Para validar no Windows, rode `cargo check`, `cargo test -- --include-ignored` e `cargo build`. O teste de WebView2 usa perfil temporário, documento local e o painel com respostas de interface simuladas. Rode `node tools/test_native_browser.js caminho\para\solas.exe` para verificar o espaço IA e o hub MCP via stdio com um canal local de teste.
 
 ## Pouca memória
 
@@ -187,6 +236,11 @@ cargo build --release
 # Opcional: compilar a ponte de conectores nativos da Área de IA
 cd tools\avora-bridge
 go build -ldflags="-s -w" -o ..\..\target\release\avora-bridge.exe .
+
+# Opcional: a mesma ponte para o Solas Hub no servidor (arm64 ou amd64), ao lado do avora-bridge.exe
+$env:GOOS="linux"; $env:GOARCH="arm64"; $env:CGO_ENABLED="0"
+go build -trimpath -ldflags="-s -w" -o ..\..\target\release\avora-bridge-linux-arm64 .
+Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED
 ```
 
 O executável principal sai em `target\release\solas.exe` com toda a interface embutida. Em modo debug (`cargo run`), a interface é lida direto de `ui/`, então mudanças em HTML, CSS e JS exigem apenas reabrir o app.
@@ -205,7 +259,11 @@ src/
   capture.rs    congela a tela (GDI), copia e salva o PNG
   eyedrop.rs    conta-gotas ao vivo: lê pixels em volta do cursor com ganchos globais
   media.rs      vídeos copiados: detecção, yt-dlp/FFmpeg/Deno, cookies da sessão
-  passwords.rs  cofre de senhas com Windows DPAPI e importador de outros navegadores
+  passwords.rs  cofre de senhas com Windows DPAPI (salvar/preencher ao clicar)
+  importer.rs   importa favoritos, histórico, abas, buscador, endereços e senhas de outros navegadores
+  cookies.rs    migra contas logadas (cookies) rodando o próprio navegador de origem via CDP, sem burlar chave
+  extensions.rs extensões do Chrome/Chromium no WebView2 (loja, link, pasta, importação; permissões e atualização)
+  default_browser.rs  registrar e definir o Solas como navegador padrão do Windows
   webfetch.rs   proxy local via WebView2 oculta para conectores atrás de desafio anti-robô e Google Flow
   ai/           Área de IA: contas/quotas, equipes/memória, agendamentos, mídia/anexos, MCP Hub (--mcp-hub)
   discord/      cliente Discord nativo: Gateway zlib-stream, REST, cofre DPAPI e voz DAVE E2EE (Opus + WASAPI)
@@ -220,7 +278,10 @@ ui/
   ai.*          interface da Área de IA, equipes de agentes, automações e conexões
   discord*      interface do cliente Discord nativo e controles de voz
   whatsapp.*    interface do cliente WhatsApp nativo e player de áudio PTT
-  passwords.js  gerenciador de senhas, importador e aviso de login
+  passwords.js  gerenciador de senhas e aviso de login
+  import.js     tela de importação de outro navegador (dados, contas logadas, extensões) e painel de favoritos
+  onboarding.*  tela de boas-vindas da primeira execução
+  extensions.js gerenciador de extensões do Chrome
   downloads.js  popover de downloads e página solas://downloads
   capture.*     editor de captura de tela (recorte e anotações)
   float.*       cards de vidro por cima do Windows (notificações, confirmações e menu da bandeja)
@@ -230,7 +291,7 @@ ui/
   kit.js/css    Design Kit do Solas (botões, toggles, dropdowns, sliders, campos…)
   glow.css      camada de brilhos
   ascii.js      fundo animado da página inicial (WebGL)
-  sounds/       efeitos sonoros da interface (earshot) e alertas de voz/chat
+  sounds/       efeitos sonoros da interface (tools/render_sounds.py) e alertas de voz/chat
 ```
 
 - **A interface é dona do estado de navegação.** Espaços, abas, ordem e sessão vivem em `ui/app.js`; o Rust controla as WebViews e conversa por mensagens JSON.
@@ -242,7 +303,7 @@ ui/
 - [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) · [wry e tao](https://github.com/tauri-apps) · [window-vibrancy](https://github.com/tauri-apps/window-vibrancy)
 - [adblock-rust](https://github.com/brave/adblock-rust) · [EasyList e EasyPrivacy](https://easylist.to) · [EasyList Portuguese](https://easylist.to)
 - [whatsapp-rust](https://crates.io/crates/whatsapp-rust) · [davey](https://crates.io/crates/davey) · [rusty-opus](https://crates.io/crates/rusty-opus) · [cpal](https://crates.io/crates/cpal)
-- [flow-mcp](tools/flow-mcp/LICENSE-flow-mcp) · Sons gerados com [earshot](https://github.com/Leonxlnx/earshot)
+- [flow-mcp](tools/flow-mcp/LICENSE-flow-mcp)
 
 ## Licença
 

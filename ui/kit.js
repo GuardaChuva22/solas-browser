@@ -148,7 +148,7 @@ const UI = {
       }
       return false;
     };
-    const inModal = !!trig.closest('.ai-modal-bg');
+    const inModal = !!trig.closest('.ai-modal-bg, .wa-modal-wrap, #vault-drawer');
     (inModal ? document.body : $('#layers')).append(list);
     if (inModal) list.classList.add('over-modal');
     // posiciona: abaixo do gatilho, ou acima se não couber
@@ -258,7 +258,7 @@ addEventListener('mousedown', (e) => {
   if (d.list.contains(e.target) || d.trig.contains(e.target)) return;
   UI.closeDropdown(true);
   // clicar fora fecha só a lista, não o painel/modal por trás
-  if (e.target.id === 'scrim' || e.target.classList?.contains('ai-modal-bg')) { e.preventDefault(); e.stopImmediatePropagation(); }
+  if (e.target.id === 'scrim' || e.target.classList?.contains('ai-modal-bg') || e.target.classList?.contains('wa-modal-wrap')) { e.preventDefault(); e.stopImmediatePropagation(); }
 }, true);
 addEventListener('wheel', (e) => { if (UI._dd && !UI._dd.list.contains(e.target)) UI.closeDropdown(true); }, { capture: true, passive: true });
 addEventListener('resize', () => UI.closeDropdown(true));

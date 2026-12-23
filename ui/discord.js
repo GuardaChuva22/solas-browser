@@ -757,9 +757,16 @@ const DiscordUI = (() => {
       DC.booted = true;
       dcSend('init', { autoConnect: settings.dcAutoConnect !== false });
     }
-    if (DC.phase === 'ready' && DC.channelId) {
-      markCurrentChannelRead();
-      setTimeout(() => refs.textarea?.focus(), 80);
+    if (DC.phase === 'ready') {
+      if (!refs.main) renderAll();
+      if (!DC.channelId && DC.relationships.size === 0) {
+        if (DC.dms.length) selectChannel(DC.dms[0].id, { silent: true });
+        else if (DC.guilds.length) selectGuild(DC.guilds[0].id);
+      }
+      if (DC.channelId) {
+        markCurrentChannelRead();
+        setTimeout(() => refs.textarea?.focus(), 80);
+      }
     }
   }
 
@@ -828,6 +835,11 @@ const DiscordUI = (() => {
   }
 
   function buildLoginView() {
+    // A gaveta também é montada oculta durante a partida do navegador.
+    const focusLogin = (input) => {
+      if (!DC.open) return;
+      setTimeout(() => { if (DC.open && input.isConnected) input.focus(); }, 40);
+    };
     let tokenVal = '', emailVal = '', passVal = '', mfaCode = '';
     let showSecret = false;
 
@@ -859,7 +871,7 @@ const DiscordUI = (() => {
           h('button.dc-btn-blurple', { disabled: DC.loginBusy, onclick: submitMfa }, DC.loginBusy ? 'Verificando…' : 'Confirmar código'),
           h('button.btn.ghost.sm', { style: 'width:100%;margin-top:8px', onclick: () => { DC.mfaTicket = ''; DC.loginError = ''; paint(); } }, 'Voltar'),
         );
-        setTimeout(() => codeIn.focus(), 40);
+        focusLogin(codeIn);
       } else {
         kids.push(
           h('div.dc-login-tabs', null,
@@ -908,7 +920,7 @@ const DiscordUI = (() => {
                   h('li', null, 'Pressione ', h('kbd', null, 'F12'), ' → aba ', h('b', null, 'Network / Rede'), ' e filtre por ', h('code', null, '/api/v9/'), '.'),
                   h('li', null, 'Clique em qualquer requisição → ', h('b', null, 'Headers'), ' → copie o valor de ', h('code', null, 'Authorization'), ' e cole acima.')))),
           );
-          setTimeout(() => inp.focus(), 40);
+          focusLogin(inp);
         } else {
           const emIn = h('input', { type: 'email', placeholder: 'voce@exemplo.com', value: emailVal, autocomplete: 'username' });
           const pwIn = h('input', { type: showSecret ? 'text' : 'password', placeholder: 'Sua senha', value: passVal, autocomplete: 'current-password' });
@@ -929,7 +941,7 @@ const DiscordUI = (() => {
                 h('button.dc-hbtn', { title: showSecret ? 'Ocultar' : 'Mostrar', onclick: () => { showSecret = !showSecret; paint(); } }, svg(showSecret ? DI.eyeOff : DI.eye)))),
             h('button.dc-btn-blurple', { disabled: DC.loginBusy, onclick: submitEmail }, DC.loginBusy ? 'Entrando…' : 'Entrar'),
           );
-          setTimeout(() => emIn.focus(), 40);
+          focusLogin(emIn);
         }
       }
 
@@ -1646,7 +1658,7 @@ const DiscordUI = (() => {
       }, title)
       : h('span.dc-head-title', null, title);
 
-    refs.head.replaceChildren(
+    refs.head.replaceChildren(...[
       h('button.dc-hbtn.dc-sidebar-toggle', { title: 'Canais e servidores', onclick: () => { DC.sideOpenTiny = !DC.sideOpenTiny; drawerEl.classList.toggle('side-open', DC.sideOpenTiny); Sound.play('tick'); } }, svg(DI.menu)),
       h('span.dc-head-ico', null, svg(ico)),
       titleEl,
@@ -1678,7 +1690,7 @@ const DiscordUI = (() => {
         h('button.dc-hbtn', { dataset: { dcInboxBtn: '1' }, title: 'Caixa de entrada (Menções e Não lidas)', onclick: () => DiscordExtra.toggleInbox() }, svg(DiscordExtra.XI.inbox)),
         h('button.dc-hbtn' + (isDocked() ? '.on' : ''), { title: isDocked() ? 'Soltar (modo gaveta flutuante)' : 'Encaixar ao lado das páginas', onclick: () => setDocked(!isDocked()) }, svg(DI.dock)),
         h('button.dc-hbtn', { title: 'Fechar Discord (Ctrl+Shift+D)', onclick: () => close() }, svg(DI.x))),
-    );
+    ].filter(Boolean));
   }
 
   function renderCallStage(ch, guild) {
@@ -2655,11 +2667,11 @@ const DiscordUI = (() => {
     const label = names.length === 1 ? `${names[0]} está digitando…`
       : names.length === 2 ? `${names[0]} e ${names[1]} estão digitando…`
       : `${names[0]}, ${names[1]} e mais ${names.length - 2} estão digitando…`;
-    refs.typing.replaceChildren(
+    refs.typing.replaceChildren(...[
       names.length ? h('span.dc-dots', null, h('i'), h('i'), h('i')) : null,
       names.length ? h('span', null, label) : null,
       slow,
-    );
+    ].filter(Boolean));
   }
 
   /* ── Composer, Reply, Anexos, Autocomplete ── */
@@ -3541,10 +3553,14 @@ const DiscordUI = (() => {
         for (const [cid, rs] of Object.entries(d.read_states || {})) DC.readStates.set(cid, rs);
         DC.voiceStates.clear();
         for (const [gid, arr] of Object.entries(d.voice_states || {})) DC.voiceStates.set(gid, arr);
-        renderAll();
-        if (!DC.channelId && DC.relationships.size === 0) {
-          if (DC.dms.length) selectChannel(DC.dms[0].id, { silent: true });
-          else if (DC.guilds.length) selectGuild(DC.guilds[0].id);
+        if (DC.open) {
+          renderAll();
+          if (!DC.channelId && DC.relationships.size === 0) {
+            if (DC.dms.length) selectChannel(DC.dms[0].id, { silent: true });
+            else if (DC.guilds.length) selectGuild(DC.guilds[0].id);
+          }
+        } else {
+          renderRailButton();
         }
         break;
 
@@ -3660,9 +3676,20 @@ const DiscordUI = (() => {
             if (!mutedNow) {
               if (settings.dcSounds !== false) DiscordSound.play('message');
               if (settings.dcToasts !== false && (!DC.open || document.hidden)) {
-                const title = dm ? `Discord · ${displayName(d.author)}` : `Discord · ${displayName(d.author)} mencionou você`;
-                const sub = (d.content || 'Enviou um anexo').slice(0, 120);
-                send({ t: 'discordNotify', title, sub });
+                const title = displayName(d.author, d.member);
+                let meta = '';
+                if (dm) {
+                  meta = dm.name || 'Mensagem direta';
+                } else if (d.guild_id) {
+                  const g = DC.guildMap.get(d.guild_id);
+                  const ch = g?.channels?.find((c) => c.id === cid) || g?.threads?.find((t) => t.id === cid);
+                  meta = [ch?.name ? `#${ch.name}` : '', g?.name || ''].filter(Boolean).join(' · ') || 'Menção';
+                }
+                const attCount = Array.isArray(d.attachments) ? d.attachments.length : 0;
+                const fallback = d.sticker_items?.length ? 'Enviou uma figurinha' : attCount > 1 ? `Enviou ${attCount} anexos` : attCount === 1 ? 'Enviou um anexo' : 'Nova mensagem';
+                const sub = (d.content || fallback).slice(0, 140);
+                const avatar = avatarUrl(d.author, 128);
+                send({ t: 'discordNotify', title, meta, sub, avatar, channelId: cid });
               }
             }
           }
@@ -4311,6 +4338,7 @@ const DiscordUI = (() => {
     syncLayoutVars,
     handleEscape,
     openSearch,
+    openChannel: (cid) => { open(); if (cid) selectChannel(cid); },
     isOpen: () => DC.open,
     isFloatingOpen: () => DC.open && !isDocked(),
     isDockedOpen: () => DC.open && isDocked(),

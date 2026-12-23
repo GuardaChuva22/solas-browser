@@ -12,7 +12,7 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::UI::Shell::{
-    SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+    SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowRect, GA_ROOT};
 
@@ -28,7 +28,7 @@ pub fn heavy_reason(own: isize) -> Option<&'static str> {
                 if state == QUNS_RUNNING_D3D_FULL_SCREEN {
                     return Some("game");
                 }
-                if state == QUNS_BUSY || state == QUNS_PRESENTATION_MODE {
+                if state == QUNS_PRESENTATION_MODE {
                     return Some("fullscreen");
                 }
             }
@@ -37,9 +37,11 @@ pub fn heavy_reason(own: isize) -> Option<&'static str> {
             }
         }
 
-        let mut ms = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-        if GlobalMemoryStatusEx(&mut ms).is_ok() && ms.dwMemoryLoad >= 90 {
-            return Some("memory");
+        if !ours {
+            let mut ms = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+            if GlobalMemoryStatusEx(&mut ms).is_ok() && ms.dwMemoryLoad >= 92 {
+                return Some("memory");
+            }
         }
         None
     }

@@ -43,6 +43,12 @@ pub const SITES: &[Site] = &[
         hosts: &["flow.google.com", "labs.google", "aisandbox-pa.googleapis.com", "accounts.google.com"],
         live: true,
     },
+    Site {
+        id: "tinder",
+        home: "https://tinder.com/app/recs",
+        hosts: &["tinder.com", "api.gotinder.com"],
+        live: true,
+    },
 ];
 
 /// Métodos do DevTools Protocol aceitos em `/__cdp/` (automação da página do site).

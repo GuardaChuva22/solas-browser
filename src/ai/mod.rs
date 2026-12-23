@@ -11,7 +11,7 @@
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -21,10 +21,23 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod agents;
+mod autonomy;
+mod oneshot;
+mod radar;
+mod context;
 pub mod instructions;
 pub mod mcp;
 pub mod media;
+mod questions;
+mod turns;
+mod titles;
+mod rotation;
+mod codex_live;
 pub mod scheduler;
+pub mod server;
+pub mod skills;
+mod lmstudio;
+pub mod stt;
 
 use media::{AiAttachment, AiMediaItem};
 
@@ -53,6 +66,8 @@ fn default_section() -> String {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiModelInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<lmstudio::Capabilities>,
     pub id: String,
     pub name: String,
     pub description: String,
@@ -124,7 +139,136 @@ pub struct AiAccount {
     pub quota: Option<QuotaSnapshot>,
     #[serde(default)]
     pub models: Vec<AiModelInfo>,
+    /// Teto de contexto (tokens) definido pelo usuário para esta assinatura; 0 = janela do modelo.
+    #[serde(default)]
+    pub ctx_limit: u64,
+    /// ID do grupo/pool compartilhado (vazio = conta separada na barra e sem rotação).
+    #[serde(default)]
+    pub pool_id: String,
+    /// Último uso (unix secs) para desempate round-robin na rotação por conversa.
+    #[serde(default)]
+    pub last_used_at: u64,
     pub created_at: u64,
+}
+
+/// Faz parse de `resets_at` (unix timestamp em string ou RFC3339 simplificado) para unix secs.
+fn parse_reset_ts(raw: Option<&str>) -> Option<u64> {
+    let s = raw?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(n) = s.parse::<u64>() {
+        return Some(if n > 10_000_000_000 { n / 1000 } else { n });
+    }
+    // RFC3339 básico: YYYY-MM-DDTHH:MM:SS...
+    if s.len() >= 19 && s.as_bytes()[4] == b'-' && s.as_bytes()[10] == b'T' {
+        let y: i64 = s[0..4].parse().ok()?;
+        let m: i64 = s[5..7].parse().ok()?;
+        let d: i64 = s[8..10].parse().ok()?;
+        let hh: i64 = s[11..13].parse().ok()?;
+        let mm: i64 = s[14..16].parse().ok()?;
+        let ss: i64 = s[17..19].parse().ok()?;
+        // Civil-to-days (Howard Hinnant)
+        let y_adj = y - if m <= 2 { 1 } else { 0 };
+        let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+        let yoe = y_adj - era * 400;
+        let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        let days = era * 146097 + doe - 719468;
+        let secs = days * 86400 + hh * 3600 + mm * 60 + ss;
+        if secs > 0 {
+            return Some(secs as u64);
+        }
+    }
+    None
+}
+
+fn account_has_quota(acc: &AiAccount) -> bool {
+    if acc.status != "connected" {
+        return false;
+    }
+    let Some(q) = acc.quota.as_ref() else {
+        return true;
+    };
+    let weekly_rem = q.secondary_remaining.unwrap_or(q.remaining_pct);
+    let session_rem = q.primary_remaining;
+    session_rem > 3.0 && weekly_rem > 1.0
+}
+
+/// Remove `pool_id` de grupos que ficaram com menos de 2 contas (sem pools órfãos).
+fn cleanup_orphan_pools(accounts: &mut [AiAccount], rotation_disabled: &mut HashSet<String>) -> bool {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for a in accounts.iter() {
+        if !a.pool_id.is_empty() {
+            *counts.entry(a.pool_id.clone()).or_insert(0) += 1;
+        }
+    }
+    let mut rot_changed = false;
+    for a in accounts.iter_mut() {
+        if !a.pool_id.is_empty() && counts.get(&a.pool_id).copied().unwrap_or(0) < 2 {
+            if rotation_disabled.remove(&a.pool_id) {
+                rot_changed = true;
+            }
+            a.pool_id.clear();
+        }
+    }
+    rot_changed
+}
+
+/// Escolhe a melhor conta conectada do pool para iniciar uma nova conversa,
+/// otimizando o orçamento semanal (`weekly_rem / days_left`) com proteção da janela de 5h
+/// e desempate LRU (`last_used_at`) para rotação uniforme entre contas equivalentes.
+fn pick_best_account_for_pool(
+    accounts: &[AiAccount],
+    provider: &str,
+    pool_id: &str,
+    now: u64,
+) -> Option<AiAccount> {
+    let mut best: Option<(&AiAccount, f64)> = None;
+    for acc in accounts {
+        if acc.provider != provider || acc.pool_id != pool_id || acc.status != "connected" {
+            continue;
+        }
+        let (weekly_rem, session_rem, days_left) = if let Some(q) = acc.quota.as_ref() {
+            let w = q.secondary_remaining.unwrap_or(q.remaining_pct).clamp(0.0, 100.0);
+            let s = q.primary_remaining.clamp(0.0, 100.0);
+            let d = parse_reset_ts(q.secondary_resets_at.as_deref())
+                .and_then(|ts| ts.checked_sub(now))
+                .map(|rem_s| (rem_s as f64 / 86400.0).clamp(0.25, 7.0))
+                .unwrap_or(7.0);
+            (w, s, d)
+        } else {
+            (100.0, 100.0, 7.0)
+        };
+
+        let available = session_rem > 3.0 && weekly_rem > 1.0;
+        let score = if available {
+            let weekly_pace = weekly_rem / days_left;
+            let session_factor = if session_rem >= 30.0 {
+                1.0
+            } else {
+                0.4 + 0.6 * (session_rem / 30.0).clamp(0.0, 1.0)
+            };
+            weekly_pace * session_factor
+        } else {
+            -1000.0 + weekly_rem.min(session_rem)
+        };
+
+        let replace = match best {
+            None => true,
+            Some((cur_acc, cur_score)) => {
+                if (score - cur_score).abs() < 1.5 {
+                    acc.last_used_at < cur_acc.last_used_at
+                } else {
+                    score > cur_score
+                }
+            }
+        };
+        if replace {
+            best = Some((acc, score));
+        }
+    }
+    best.map(|(a, _)| a.clone())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -134,10 +278,13 @@ pub struct AiToolEvent {
     pub name: String,
     #[serde(default)]
     pub summary: String,
-    /// "running" | "done" | "error"
+    /// "running" | "done" | "error" | "interrupted"
     pub status: String,
     #[serde(default)]
     pub output: String,
+    /// Posição (unidades UTF-16 do `thinking`) em que a ação começou — intercala raciocínio e ações na UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -151,6 +298,15 @@ pub struct AiMessage {
     pub thinking: String,
     #[serde(default)]
     pub tools: Vec<AiToolEvent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<questions::Answer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interjections: Vec<Value>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_thread_id: String,
+    /// Mensagem que o agente mandou por conta própria (rotina, radar, conversa paralela).
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub origin: Value,
     #[serde(default)]
     pub account_id: String,
     #[serde(default)]
@@ -203,6 +359,8 @@ pub struct AiConversation {
     pub id: String,
     pub title: String,
     #[serde(default)]
+    pub title_pending: Option<bool>,
+    #[serde(default)]
     pub project_id: String,
     #[serde(default)]
     pub agent_id: String,
@@ -225,11 +383,24 @@ pub struct AiConversation {
     #[serde(default)]
     pub cli_session_account_id: String,
     #[serde(default)]
+    pub cli_tab_contract: u8,
+    /// Ocupação real da janela de contexto na última chamada ao modelo (não o total faturado do turno).
+    #[serde(default)]
+    pub ctx_used: u64,
+    /// Janela de contexto do modelo informada pela CLI (0 = desconhecida).
+    #[serde(default)]
+    pub ctx_window: u64,
+    #[serde(default)]
     pub pinned: bool,
+    /// Thread: id da conversa-mãe (vazio = conversa de primeiro nível).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parent_id: String,
     pub created_at: u64,
     pub updated_at: u64,
     #[serde(default)]
     pub messages: Vec<AiMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queue: Vec<Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -246,10 +417,68 @@ pub struct AiConvSummary {
     pub cwd: String,
     pub perm_mode: String,
     pub pinned: bool,
+    #[serde(default)]
+    pub parent_id: String,
     pub created_at: u64,
     pub updated_at: u64,
     pub message_count: usize,
     pub preview: String,
+}
+
+/// Mantém a mesma linha do tempo em chats visíveis e em segundo plano.
+/// A confirmação de uma intervenção lê esse estado sob o mesmo mutex.
+fn wrap_tool_order(state: &Arc<Mutex<InnerState>>, emit: &EventCallback, msg_id: &str) -> (EventCallback, Arc<Mutex<HashMap<String, u32>>>) {
+    let order: Arc<Mutex<HashMap<String, u32>>> = Arc::new(Mutex::new(HashMap::new()));
+    let state = state.clone();
+    let inner = emit.clone();
+    let ord = order.clone();
+    let mid = msg_id.to_string();
+    let cb: EventCallback = Arc::new(move |mut v: Value| {
+        // Eventos de fila podem ser emitidos com o estado já bloqueado.
+        let ev = v["ev"].as_str().unwrap_or_default();
+        if matches!(ev, "turnThinking" | "turnDelta" | "turnPromoteThinking" | "turnTool")
+            && v["d"]["msgId"] == mid {
+            if let Ok(mut st) = state.lock() {
+                let cid = v["d"]["convId"].as_str().unwrap_or_default();
+                let Some(msg) = st.conversations.get_mut(cid).and_then(|c| c.messages.last_mut())
+                    .filter(|m| m.id == mid) else { return };
+                match ev {
+                    "turnThinking" => msg.thinking.push_str(v["d"]["text"].as_str().unwrap_or_default()),
+                    "turnDelta" => msg.content.push_str(v["d"]["text"].as_str().unwrap_or_default()),
+                    "turnPromoteThinking" => {
+                        let piece = msg.content.trim();
+                        if !piece.is_empty() {
+                            if !msg.thinking.is_empty() { msg.thinking.push_str("\n\n"); }
+                            msg.thinking.push_str(piece);
+                        }
+                        msg.content.clear();
+                    }
+                    "turnTool" => {
+                        if let Ok(mut tool) = serde_json::from_value::<AiToolEvent>(v["d"]["tool"].clone()) {
+                            let at = *ord.lock().unwrap().entry(tool.id.clone())
+                                .or_insert_with(|| msg.thinking.encode_utf16().count() as u32);
+                            tool.at = Some(at);
+                            v["d"]["tool"]["at"] = json!(at);
+                            upsert_tool(&mut msg.tools, tool);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (inner)(v)
+    });
+    (cb, order)
+}
+
+fn apply_tool_order(tools: &mut [AiToolEvent], order: &Arc<Mutex<HashMap<String, u32>>>) {
+    if let Ok(o) = order.lock() {
+        for t in tools.iter_mut() {
+            if let Some(at) = o.get(&t.id) {
+                t.at = Some(*at);
+            }
+        }
+    }
 }
 
 fn default_perm_mode() -> String {
@@ -365,6 +594,7 @@ fn extract_device_code(line: &str) -> Option<String> {
 }
 
 fn kill_process_tree(pid: u32) {
+    if pid == 0 { return; }
     let _ = Command::new("taskkill")
         .args(["/PID", &pid.to_string(), "/T", "/F"])
         .creation_flags(CREATE_NO_WINDOW)
@@ -404,6 +634,12 @@ fn find_cli(provider: &str) -> Option<PathBuf> {
         _ => vec![],
     };
 
+    if provider == "codex" {
+        if let Some(p) = newest_codex(&candidates) {
+            return Some(p);
+        }
+    }
+
     for p in candidates {
         if p.is_file() {
             return Some(p);
@@ -430,6 +666,80 @@ fn find_cli(provider: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Vários Codex podem coexistir (app desktop, npm, nvm). O backend só lista
+/// modelos novos para clientes recentes, então usa o de maior versão.
+/// Resultado em cache por 10 min para não rodar `--version` a cada chamada.
+fn newest_codex(candidates: &[PathBuf]) -> Option<PathBuf> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static CACHE: Mutex<Option<(Instant, Option<PathBuf>)>> = Mutex::new(None);
+    if let Ok(g) = CACHE.lock() {
+        if let Some((t, p)) = g.as_ref() {
+            if t.elapsed() < Duration::from_secs(600) {
+                return p.clone();
+            }
+        }
+    }
+    let mut all: Vec<PathBuf> = candidates.iter().filter(|p| p.is_file()).cloned().collect();
+    if let Ok(out) = Command::new("where.exe")
+        .arg("codex")
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let p = PathBuf::from(line.trim());
+            let ok_ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| ["exe", "cmd", "bat"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+                .unwrap_or(false);
+            if ok_ext && p.is_file() && !all.contains(&p) {
+                all.push(p);
+            }
+        }
+    }
+    // Shims .cmd do npm passam por cmd.exe (limite de 8191 chars na linha):
+    // troca pelo codex.exe nativo que vem dentro do pacote.
+    let all: Vec<PathBuf> = all
+        .into_iter()
+        .map(|p| {
+            let is_cmd = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+                .unwrap_or(false);
+            if !is_cmd {
+                return p;
+            }
+            let dir = p.parent().map(|d| d.join("node_modules\\@openai")).unwrap_or_default();
+            let tail = "codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe";
+            [dir.join("codex\\node_modules\\@openai").join(tail), dir.join(tail)]
+                .into_iter()
+                .find(|x| x.is_file())
+                .unwrap_or(p)
+        })
+        .collect();
+    let best = all
+        .into_iter()
+        .filter_map(|p| {
+            let out = build_cli_cmd(&p).arg("--version").output().ok()?;
+            let s = String::from_utf8_lossy(&out.stdout).to_string();
+            let ver: Vec<u64> = s
+                .split_whitespace()
+                .last()?
+                .split('.')
+                .map(|n| n.trim().parse().unwrap_or(0))
+                .collect();
+            Some((ver, p))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, p)| p);
+    if let Ok(mut g) = CACHE.lock() {
+        *g = Some((Instant::now(), best.clone()));
+    }
+    best
 }
 
 fn build_cli_cmd(bin: &Path) -> Command {
@@ -505,8 +815,9 @@ fn default_claude_models() -> Vec<AiModelInfo> {
     let eff = default_claude_effort_levels();
     vec![
         AiModelInfo {
-            id: "claude-opus-5-5".into(),
-            name: "Claude Opus 5.5".into(),
+            local: None,
+            id: "claude-opus-5-6".into(),
+            name: "Claude Opus 5.6".into(),
             description: "Máxima capacidade para engenharia, arquitetura e raciocínio complexo.".into(),
             badge: "Padrão".into(),
             section: "main".into(),
@@ -514,8 +825,19 @@ fn default_claude_models() -> Vec<AiModelInfo> {
             default_effort: "medium".into(),
         },
         AiModelInfo {
-            id: "claude-sonnet-5-5".into(),
-            name: "Claude Sonnet 5.5".into(),
+            local: None,
+            id: "claude-opus-5-5".into(),
+            name: "Claude Opus 5.5".into(),
+            description: "Alta capacidade para engenharia, arquitetura e raciocínio complexo.".into(),
+            badge: String::new(),
+            section: "main".into(),
+            effort_levels: eff.clone(),
+            default_effort: "medium".into(),
+        },
+        AiModelInfo {
+            local: None,
+            id: "claude-sonnet-5-6".into(),
+            name: "Claude Sonnet 5.6".into(),
             description: "Equilíbrio ideal entre velocidade, código e raciocínio diário.".into(),
             badge: String::new(),
             section: "main".into(),
@@ -523,6 +845,17 @@ fn default_claude_models() -> Vec<AiModelInfo> {
             default_effort: "medium".into(),
         },
         AiModelInfo {
+            local: None,
+            id: "claude-sonnet-5-5".into(),
+            name: "Claude Sonnet 5.5".into(),
+            description: "Equilíbrio entre velocidade, código e uso diário.".into(),
+            badge: String::new(),
+            section: "main".into(),
+            effort_levels: eff.clone(),
+            default_effort: "medium".into(),
+        },
+        AiModelInfo {
+            local: None,
             id: "claude-fable-5-2".into(),
             name: "Claude Fable 5.2".into(),
             description: "Modelo especializado executado sob créditos de uso.".into(),
@@ -532,6 +865,7 @@ fn default_claude_models() -> Vec<AiModelInfo> {
             default_effort: "medium".into(),
         },
         AiModelInfo {
+            local: None,
             id: "claude-haiku-5-5".into(),
             name: "Claude Haiku 5.5".into(),
             description: "Ultra-rápido e econômico para tarefas diretas.".into(),
@@ -546,6 +880,7 @@ fn default_claude_models() -> Vec<AiModelInfo> {
 fn default_codex_models() -> Vec<AiModelInfo> {
     vec![
         AiModelInfo {
+            local: None,
             id: "gpt-6.2-sol".into(),
             name: "GPT-6.2-Sol".into(),
             description: "Fast, go-to model for coding and everyday work.".into(),
@@ -555,6 +890,17 @@ fn default_codex_models() -> Vec<AiModelInfo> {
             default_effort: "low".into(),
         },
         AiModelInfo {
+            local: None,
+            id: "gpt-6.3-astra".into(),
+            name: "GPT-6.3-Astra".into(),
+            description: "Most capable model for complex coding and professional work.".into(),
+            badge: "Pro".into(),
+            section: "main".into(),
+            effort_levels: default_codex_effort_levels(true),
+            default_effort: "low".into(),
+        },
+        AiModelInfo {
+            local: None,
             id: "gpt-6.2-astra".into(),
             name: "GPT-6.2-Astra".into(),
             description: "Most capable model for complex coding and professional work.".into(),
@@ -564,6 +910,7 @@ fn default_codex_models() -> Vec<AiModelInfo> {
             default_effort: "low".into(),
         },
         AiModelInfo {
+            local: None,
             id: "gpt-6.1-terra".into(),
             name: "GPT-6.1 Terra".into(),
             description: "Efficient model for visual understanding and agentic work.".into(),
@@ -573,6 +920,7 @@ fn default_codex_models() -> Vec<AiModelInfo> {
             default_effort: "low".into(),
         },
         AiModelInfo {
+            local: None,
             id: "gpt-reserve".into(),
             name: "GPT-Reserve".into(),
             description: "Fast and affordable agentic coding model.".into(),
@@ -605,21 +953,51 @@ fn newest_claude_catalog_file(dir: &Path) -> Option<PathBuf> {
 
 fn load_claude_models(profile_dir: &Path) -> Vec<AiModelInfo> {
     let mut dirs = vec![profile_dir.join("cache\\model-catalog")];
+    if let Some(parent) = profile_dir.parent() {
+        if parent.file_name().and_then(|n| n.to_str()) == Some("profiles") {
+            if let Ok(rd) = std::fs::read_dir(parent) {
+                for ent in rd.flatten() {
+                    let name = ent.file_name().to_string_lossy().to_string();
+                    if name.starts_with("claude_") {
+                        let d = ent.path().join("cache\\model-catalog");
+                        if !dirs.contains(&d) {
+                            dirs.push(d);
+                        }
+                    }
+                }
+            }
+        }
+    }
     let sys_dir = home_dir().join(".claude\\cache\\model-catalog");
-    if sys_dir != dirs[0] {
+    if !dirs.contains(&sys_dir) {
         dirs.push(sys_dir);
     }
 
+    // Escolhe o catálogo mais recente (por `fetchedAt` e depois `mtime`) entre o perfil,
+    // demais perfis Claude do Solas e o `~/.claude` do sistema.
+    let mut candidates: Vec<(u64, SystemTime, Value)> = Vec::new();
     for dir in dirs {
         let Some(file) = newest_claude_catalog_file(&dir) else {
             continue;
         };
+        let mtime = std::fs::metadata(&file)
+            .and_then(|m| m.modified())
+            .unwrap_or(UNIX_EPOCH);
         let Ok(raw) = std::fs::read_to_string(&file) else {
             continue;
         };
         let Ok(val) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
+        if val["catalog"]["config"]["models"].as_array().is_none_or(|a| a.is_empty()) {
+            continue;
+        }
+        let fetched_at = val["fetchedAt"].as_u64().unwrap_or(0);
+        candidates.push((fetched_at, mtime, val));
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+    for (_, _, val) in candidates {
         let Some(arr) = val["catalog"]["config"]["models"].as_array() else {
             continue;
         };
@@ -724,6 +1102,7 @@ fn load_claude_models(profile_dir: &Path) -> Vec<AiModelInfo> {
                 .unwrap_or_default();
 
             out.push(AiModelInfo {
+                local: None,
                 id: id.to_string(),
                 name,
                 description: desc,
@@ -803,6 +1182,7 @@ fn load_codex_models(profile_dir: &Path) -> Vec<AiModelInfo> {
                             .unwrap_or_default();
 
                         out.push(AiModelInfo {
+                            local: None,
                             id: slug.to_string(),
                             name: name.to_string(),
                             description: desc.to_string(),
@@ -912,6 +1292,7 @@ fn parse_agy_models(raw: &str) -> Vec<AiModelInfo> {
                     ""
                 };
                 out.push(AiModelInfo {
+                    local: None,
                     id: base.clone(),
                     name: base_name,
                     description: if base.contains("orchestrator") {
@@ -1085,14 +1466,9 @@ fn agy_post(agent: &ureq::Agent, token: &str, method: &str, body: Value) -> Resu
     Err(last)
 }
 
-/// `loadCodeAssist` (projeto + plano) → `fetchAvailableModels` (`quotaInfo` por modelo).
-/// Modelos do mesmo provedor compartilham o pool: uma barra por grupo (Gemini, Claude…).
-fn fetch_antigravity_quota(token: &str) -> Result<(QuotaSnapshot, Option<String>), String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(15))
-        .build();
+fn load_agy_account(agent: &ureq::Agent, token: &str) -> Result<(String, Option<String>), String> {
     let lca = agy_post(
-        &agent,
+        agent,
         token,
         "loadCodeAssist",
         json!({ "metadata": { "ideType": "ANTIGRAVITY", "platform": "PLATFORM_UNSPECIFIED", "pluginType": "GEMINI" } }),
@@ -1107,7 +1483,72 @@ fn fetch_antigravity_quota(token: &str) -> Result<(QuotaSnapshot, Option<String>
         .or_else(|| lca["currentTier"]["name"].as_str())
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
+    Ok((project, plan))
+}
 
+fn read_agy_cli_quota() -> Option<QuotaSnapshot> {
+    let bin = find_cli("antigravity")?;
+    // Perfil vazio: o agy não sobe os MCPs do usuário (cmd/npx piscando) só pra ler a cota.
+    // O login fica no cofre do Windows, então continua autenticado.
+    let qhome = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Solas\\data\\ai\\agy-quota-home");
+    let _ = std::fs::create_dir_all(&qhome);
+    let out = build_cli_cmd(&bin)
+        .args(["usage", "--output-format", "json"])
+        .env("USERPROFILE", &qhome)
+        .env("HOME", &qhome)
+        .current_dir(&qhome)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_agy_cli_quota(&serde_json::from_slice(&out.stdout).ok()?)
+}
+
+fn parse_agy_cli_quota(result: &Value) -> Option<QuotaSnapshot> {
+    if result["status"].as_str() != Some("SUCCESS") || result["command"]["name"].as_str() != Some("usage") {
+        return None;
+    }
+    let mut buckets = Vec::new();
+    for group in result["command"]["data"]["groups"].as_array()? {
+        let Some(name) = group["name"].as_str().filter(|name| !name.is_empty()) else { continue };
+        let name = match name {
+            "Gemini Models" => "Gemini",
+            "Claude and GPT models" => "Claude",
+            other => other,
+        };
+        let Some(windows) = group["buckets"].as_array() else { continue };
+        let mut windows: Vec<_> = windows.iter().collect();
+        windows.sort_by_key(|b| match b["window"].as_str() {
+            Some("5h") => 0,
+            Some("weekly") => 1,
+            _ => 2,
+        });
+        for b in windows {
+            if b["disabled"].as_bool() == Some(true) {
+                continue;
+            }
+            let (Some(window), Some(frac)) = (b["window"].as_str(), b["remaining_fraction"].as_f64()) else {
+                continue;
+            };
+            let reset = b["reset_time"].as_str()
+                .filter(|s| !s.is_empty() && *s != "1970-01-01T00:00:00Z");
+            buckets.push(agy_quota_bucket(name, window, frac, reset));
+        }
+    }
+    agy_quota_snapshot(buckets)
+}
+
+/// Consulta alternativa para versões da CLI que não expõem `/usage` em JSON.
+fn fetch_antigravity_quota(token: &str) -> Result<(QuotaSnapshot, Option<String>), String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(15))
+        .build();
+    let (project, plan) = load_agy_account(&agent, token)?;
     let body = if project.is_empty() { json!({}) } else { json!({ "project": project }) };
     let fam = agy_post(&agent, token, "fetchAvailableModels", body)?;
     let models = fam["models"].as_object().ok_or("Resposta sem modelos")?;
@@ -1176,13 +1617,6 @@ fn fetch_antigravity_quota(token: &str) -> Result<(QuotaSnapshot, Option<String>
         }
     }
 
-    let pct = |f: f64| (f * 1000.0).round() / 10.0;
-    let win_label = |w: &str| match w {
-        "5h" => "5 horas".to_string(),
-        "weekly" => "Semanal".to_string(),
-        "daily" => "Diário".to_string(),
-        other => other.to_string(),
-    };
     let mut buckets: Vec<QuotaBucket> = Vec::new();
     for (name, frac, reset) in &groups {
         if let Some((_, wins)) = sum_groups.iter().find(|(l, _)| l == name) {
@@ -1190,11 +1624,11 @@ fn fetch_antigravity_quota(token: &str) -> Result<(QuotaSnapshot, Option<String>
             wins.sort_by_key(|w| match w.0.as_str() { "5h" => 0, "weekly" => 1, _ => 2 });
             for (w, f, r) in wins {
                 let r = if r.is_none() && w == "5h" { reset.clone() } else { r };
-                buckets.push(QuotaBucket { label: format!("{} · {}", name, win_label(&w)), remaining: pct(f), resets_at: r });
+                buckets.push(agy_quota_bucket(name, &w, f, r.as_deref()));
             }
         } else {
             // Sem resumo para o grupo: só a janela por modelo (a de 5h)
-            buckets.push(QuotaBucket { label: format!("{} · 5 horas", name), remaining: pct(*frac), resets_at: reset.clone() });
+            buckets.push(agy_quota_bucket(name, "5h", *frac, reset.as_deref()));
         }
     }
     // Grupos que só aparecem no resumo
@@ -1203,30 +1637,74 @@ fn fetch_antigravity_quota(token: &str) -> Result<(QuotaSnapshot, Option<String>
             continue;
         }
         for (w, f, r) in wins {
-            buckets.push(QuotaBucket { label: format!("{} · {}", name, win_label(w)), remaining: pct(*f), resets_at: r.clone() });
+            buckets.push(agy_quota_bucket(name, w, *f, r.as_deref()));
         }
     }
 
+    agy_quota_snapshot(buckets)
+        .map(|snapshot| (snapshot, plan))
+        .ok_or_else(|| "O Antigravity não informou quota para esta conta".into())
+}
+
+fn agy_quota_bucket(group: &str, window: &str, fraction: f64, reset: Option<&str>) -> QuotaBucket {
+    let window = match window {
+        "5h" => "5 horas",
+        "weekly" => "Semanal",
+        "daily" => "Diário",
+        other => other,
+    };
+    QuotaBucket {
+        label: format!("{} · {}", group, window),
+        remaining: (fraction.clamp(0.0, 1.0) * 1000.0).round() / 10.0,
+        resets_at: reset.map(str::to_string),
+    }
+}
+
+fn agy_quota_snapshot(buckets: Vec<QuotaBucket>) -> Option<QuotaSnapshot> {
+    let first = buckets.first()?.clone();
     let effective = buckets.iter().map(|b| b.remaining).fold(100.0_f64, f64::min);
-    let first = buckets[0].clone();
     let second = buckets.get(1).cloned();
-    Ok((
-        QuotaSnapshot {
-            remaining_pct: effective,
-            used_pct: ((100.0 - effective) * 10.0).round() / 10.0,
-            primary_label: first.label,
-            primary_remaining: first.remaining,
-            primary_resets_at: first.resets_at,
-            secondary_label: second.as_ref().map(|b| b.label.clone()),
-            secondary_remaining: second.as_ref().map(|b| b.remaining),
-            secondary_resets_at: second.and_then(|b| b.resets_at),
-            extra_note: None,
-            updated_at: now_secs(),
-            source: "live".into(),
-            buckets,
-        },
-        plan,
-    ))
+    Some(QuotaSnapshot {
+        remaining_pct: effective,
+        used_pct: ((100.0 - effective) * 10.0).round() / 10.0,
+        primary_label: first.label,
+        primary_remaining: first.remaining,
+        primary_resets_at: first.resets_at,
+        secondary_label: second.as_ref().map(|b| b.label.clone()),
+        secondary_remaining: second.as_ref().map(|b| b.remaining),
+        secondary_resets_at: second.and_then(|b| b.resets_at),
+        extra_note: None,
+        updated_at: now_secs(),
+        source: "live".into(),
+        buckets,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn agy_cli_quota_includes_gemini_weekly() {
+    let result = json!({
+        "status": "SUCCESS",
+        "command": { "name": "usage", "data": { "groups": [
+            { "name": "Gemini Models", "buckets": [
+                { "window": "weekly", "remaining_fraction": 0.062,
+                  "reset_time": "2026-12-08T15:00:45Z" },
+                { "window": "5h", "remaining_fraction": 1.0 }
+            ] },
+            { "name": "Claude and GPT models", "buckets": [
+                { "window": "weekly", "remaining_fraction": 1.0,
+                  "reset_time": "1970-01-01T00:00:00Z" }
+            ] }
+        ] } }
+    });
+    let snapshot = parse_agy_cli_quota(&result).unwrap();
+    assert_eq!(snapshot.buckets.len(), 3);
+    assert_eq!(snapshot.primary_label, "Gemini · 5 horas");
+    assert_eq!(snapshot.secondary_label.as_deref(), Some("Gemini · Semanal"));
+    assert_eq!(snapshot.remaining_pct, 6.2);
+    assert_eq!(snapshot.buckets[1].resets_at.as_deref(), Some("2026-12-08T15:00:45Z"));
+    assert_eq!(snapshot.buckets[2].label, "Claude · Semanal");
+    assert_eq!(snapshot.buckets[2].resets_at, None);
 }
 
 fn agy_group_rank(name: &str) -> u8 {
@@ -1417,9 +1895,110 @@ fn read_claude_auth(claude_dir: &Path, cli_bin: Option<&Path>) -> ClaudeAuthInfo
 
 // ───────────────────────────── consulta real de quota ─────────────────────────────
 
-fn fetch_claude_quota(access_token: &str) -> Result<QuotaSnapshot, String> {
+const CLAUDE_OAUTH_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+const CLAUDE_TOKEN_URLS: &[&str] = &[
+    "https://platform.claude.com/v1/oauth/token",
+    "https://console.anthropic.com/v1/oauth/token",
+];
+
+/// Token de acesso do Claude válido para consultar a quota.
+/// O access token do `.credentials.json` vence em poucas horas e a CLI só o renova quando
+/// roda — por isso o Solas lia um token vencido, recebia 401 e pedia "Reconectar" numa conta
+/// que funcionava. Aqui renovamos com o refresh token (como a CLI faz) e gravamos de volta,
+/// para a CLI e o Solas continuarem usando o mesmo par de tokens.
+/// Err(true) = sessão realmente perdida (refresh recusado); Err(false) = falha temporária.
+fn claude_fresh_access_token(claude_dir: &Path, force_refresh: bool, allow_refresh: bool) -> Result<String, bool> {
+    let cred_path = claude_dir.join(".credentials.json");
+    let raw = std::fs::read_to_string(&cred_path).map_err(|_| true)?;
+    let mut root: Value = serde_json::from_str(&raw).map_err(|_| false)?;
+    let oauth = &root["claudeAiOauth"];
+    let access = oauth["accessToken"].as_str().unwrap_or("").to_string();
+    let refresh = oauth["refreshToken"].as_str().unwrap_or("").to_string();
+    let expires_ms = oauth["expiresAt"].as_u64().unwrap_or(0);
+    let now_ms = now_millis();
+    // Margem de 5 min para não usar um token que vence durante a consulta
+    let still_valid = !access.is_empty() && (expires_ms == 0 || expires_ms > now_ms + 5 * 60 * 1000);
+    if still_valid && !force_refresh {
+        return Ok(access);
+    }
+    // Sem permissão para renovar (CLI usando esta conta agora, ou login compartilhado do PC):
+    // a própria CLI renova no próximo uso e a consulta seguinte já pega o token novo.
+    if !allow_refresh {
+        return if still_valid { Ok(access) } else { Err(false) };
+    }
+    if refresh.is_empty() {
+        return if access.is_empty() { Err(true) } else { Ok(access) };
+    }
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).build();
+    let body = json!({
+        "grant_type": "refresh_token",
+        "refresh_token": refresh,
+        "client_id": CLAUDE_OAUTH_CLIENT_ID,
+    })
+    .to_string();
+    let mut rejected = false;
+    for url in CLAUDE_TOKEN_URLS {
+        let resp = agent
+            .post(url)
+            .set("Content-Type", "application/json")
+            .set("Accept", "application/json")
+            .set("User-Agent", "claude-code/2.1.322")
+            .send_string(&body);
+        let val: Value = match resp {
+            Ok(r) => match r.into_string().ok().and_then(|b| serde_json::from_str(&b).ok()) {
+                Some(v) => v,
+                None => continue,
+            },
+            // invalid_grant: o refresh token foi revogado/rotacionado → login de novo
+            Err(ureq::Error::Status(400, _)) | Err(ureq::Error::Status(401, _)) => {
+                rejected = true;
+                continue;
+            }
+            Err(_) => continue,
+        };
+        let Some(new_access) = val["access_token"].as_str().filter(|t| !t.is_empty()) else { continue };
+        let oauth_mut = &mut root["claudeAiOauth"];
+        oauth_mut["accessToken"] = json!(new_access);
+        if let Some(rt) = val["refresh_token"].as_str().filter(|t| !t.is_empty()) {
+            oauth_mut["refreshToken"] = json!(rt);
+        }
+        if let Some(exp) = val["expires_in"].as_u64() {
+            oauth_mut["expiresAt"] = json!(now_ms + exp * 1000);
+        }
+        // Escrita atômica: a CLI pode ler o arquivo a qualquer momento
+        if let Ok(txt) = serde_json::to_string(&root) {
+            let tmp = cred_path.with_extension("json.solas-tmp");
+            if std::fs::write(&tmp, txt).is_ok() && std::fs::rename(&tmp, &cred_path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+        return Ok(new_access.to_string());
+    }
+    // Token atual ainda vale (só pedimos refresh forçado) → usa ele
+    if still_valid {
+        return Ok(access);
+    }
+    Err(rejected)
+}
+
+/// Controle de frequência das consultas de quota por conta (a API do Claude limita forte).
+fn quota_gate() -> &'static Mutex<HashMap<String, (u64, u32)>> {
+    static GATE: std::sync::OnceLock<Mutex<HashMap<String, (u64, u32)>>> = std::sync::OnceLock::new();
+    GATE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Erros da consulta de quota do Claude, separados para o chamador reagir certo.
+enum ClaudeQuotaErr {
+    /// Token recusado (401) — renovar e tentar de novo.
+    Unauthorized,
+    /// 429 — segundos sugeridos pela API (Retry-After) até a próxima tentativa.
+    RateLimited(u64),
+    Other(String),
+}
+
+fn fetch_claude_quota(access_token: &str) -> Result<QuotaSnapshot, ClaudeQuotaErr> {
     if access_token.is_empty() {
-        return Err("Token OAuth não encontrado localmente".into());
+        return Err(ClaudeQuotaErr::Unauthorized);
     }
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(12))
@@ -1434,8 +2013,11 @@ fn fetch_claude_quota(access_token: &str) -> Result<QuotaSnapshot, String> {
 
     match resp {
         Ok(r) => {
-            let body = r.into_string().map_err(|e| format!("Falha ao ler resposta: {}", e))?;
-            let val: Value = serde_json::from_str(&body).map_err(|e| format!("JSON inválido: {}", e))?;
+            let body = r
+                .into_string()
+                .map_err(|e| ClaudeQuotaErr::Other(format!("Falha ao ler resposta: {}", e)))?;
+            let val: Value = serde_json::from_str(&body)
+                .map_err(|e| ClaudeQuotaErr::Other(format!("JSON inválido: {}", e)))?;
             let five_used: f64 = val["five_hour"]["utilization"].as_f64().unwrap_or(0.0);
             let five_rem = (100.0_f64 - five_used).clamp(0.0, 100.0);
             let five_reset = val["five_hour"]["resets_at"]
@@ -1478,9 +2060,15 @@ fn fetch_claude_quota(access_token: &str) -> Result<QuotaSnapshot, String> {
                 buckets: Vec::new(),
             })
         }
-        Err(ureq::Error::Status(429, _)) => Err("Rate limit na API de quota (aguarde alguns minutos)".into()),
-        Err(ureq::Error::Status(401, _)) => Err("Sessão expirada — clique em Reconectar".into()),
-        Err(e) => Err(format!("Falha ao consultar quota Claude: {}", e)),
+        Err(ureq::Error::Status(429, r)) => {
+            let secs = r
+                .header("retry-after")
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            Err(ClaudeQuotaErr::RateLimited(secs))
+        }
+        Err(ureq::Error::Status(401, _)) | Err(ureq::Error::Status(403, _)) => Err(ClaudeQuotaErr::Unauthorized),
+        Err(e) => Err(ClaudeQuotaErr::Other(format!("Falha ao consultar quota Claude: {}", e))),
     }
 }
 
@@ -1582,7 +2170,7 @@ fn fetch_codex_quota(access_token: &str, account_id: &str) -> Result<(QuotaSnaps
 
 // ───────────────────────────── pasta nativa Windows ─────────────────────────────
 
-fn pick_folder_native(initial: &str) -> Option<String> {
+pub(crate) fn pick_folder_native(initial: &str) -> Option<String> {
     use windows::core::{HSTRING, PWSTR};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
@@ -1637,12 +2225,16 @@ fn detect_folder_docs(dir: &Path) -> Vec<String> {
 
 // ───────────────────────────── cliente principal ─────────────────────────────
 
+#[cfg_attr(test, derive(Default))]
 struct InnerState {
+    questions: questions::Questions,
+    live: HashMap<String, turns::Live>,
     accounts: Vec<AiAccount>,
     projects: Vec<AiProject>,
     agents: Vec<agents::AiAgent>,
     conversations: HashMap<String, AiConversation>,
     schedules: Vec<scheduler::ScheduledTask>,
+    skills: Vec<skills::SolasSkill>,
     last_agent_sync_seq: u64,
     /// task_id -> conv_id da execução agendada ativa
     active_schedule_runs: HashMap<String, String>,
@@ -1650,8 +2242,11 @@ struct InnerState {
     active_runs: HashMap<String, u32>,
     /// account_id -> PID do processo de login OAuth ativo
     active_auths: HashMap<String, u32>,
+    /// Provedores onde a rotação automática por conversa foi desativada pelo usuário.
+    rotation_disabled: HashSet<String>,
 }
 
+#[derive(Clone)]
 pub struct AiClient {
     base_dir: PathBuf,
     emit: EventCallback,
@@ -1661,6 +2256,9 @@ pub struct AiClient {
 }
 
 impl AiClient {
+    pub(crate) fn enable_browser(&self, proxy: tao::event_loop::EventLoopProxy<crate::Ev>) {
+        if let Ok(mut st) = self.state.lock() { st.questions.browser = Some(proxy); }
+    }
     pub fn new(data_dir: &Path, emit: impl Fn(Value) + Send + Sync + 'static) -> Self {
         let base_dir = data_dir.join("ai");
         let _ = std::fs::create_dir_all(base_dir.join("profiles"));
@@ -1669,27 +2267,43 @@ impl AiClient {
         let _ = std::fs::create_dir_all(base_dir.join("files").join("generated"));
 
         let accounts = Self::load_accounts(&base_dir);
+        let rotation_disabled = Self::load_rotation_disabled(&base_dir);
         let projects = Self::load_projects(&base_dir);
         let agents_list = agents::load_agents(&base_dir);
-        let conversations = Self::load_conversations(&base_dir);
+        let mut conversations = Self::load_conversations(&base_dir);
+        for c in conversations.values_mut() {
+            titles::migrate(c);
+            for item in &mut c.queue { item["sending"] = json!(false); }
+        }
         let schedules = scheduler::load_schedules(&base_dir);
+        let skills_list = skills::load_skills(&base_dir);
         let last_agent_sync_seq = agents::read_sync_signal(&base_dir).map(|s| s.seq).unwrap_or(0);
         let emit_cb: EventCallback = Arc::new(emit);
         let mcp = Arc::new(mcp::McpManager::new(base_dir.clone(), emit_cb.clone()));
         let shutdown_flag = Arc::new(AtomicBool::new(false));
 
         let state = Arc::new(Mutex::new(InnerState {
+            questions: questions::Questions::default(),
+            live: HashMap::new(),
             accounts,
             projects,
             agents: agents_list,
             conversations,
             schedules,
+            skills: skills_list,
             last_agent_sync_seq,
             active_schedule_runs: HashMap::new(),
             active_runs: HashMap::new(),
             active_auths: HashMap::new(),
+            rotation_disabled,
         }));
 
+        questions::Questions::start(&state, emit_cb.clone(), base_dir.clone());
+
+        // Solas AI Hub: reenvio de agendados, coleta de execuções e reconciliação de logins
+        server::start_background(base_dir.clone(), emit_cb.clone(), Self::make_hub_runs_cb(state.clone(), base_dir.clone(), emit_cb.clone()));
+
+        lmstudio::monitor(state.clone(), emit_cb.clone(), shutdown_flag.clone());
         // Inicia loop em segundo plano do agendador de tarefas
         Self::spawn_scheduler_loop(
             state.clone(),
@@ -1699,13 +2313,16 @@ impl AiClient {
             shutdown_flag.clone(),
         );
 
-        Self {
+        let client = Self {
             base_dir,
             emit: emit_cb,
             state,
             mcp,
             shutdown_flag,
-        }
+        };
+        autonomy::register(&client);
+        radar::start(client.clone());
+        client
     }
 
     pub fn has_accounts(&self) -> bool {
@@ -1715,19 +2332,27 @@ impl AiClient {
             .unwrap_or(false)
     }
 
-    /// Retorna um handler nativo (<1ms) para arquivos locais soltos (`CF_HDROP`) na Área de IA:
-    /// dispara o ripple WebGL + som imediatamente e faz o staging em paralelo sem Base64/FileReader.
-    pub fn native_file_drop_handler(&self) -> impl Fn(f64, f64, Vec<String>) + 'static {
+    /// Arquivos locais arrastados sobre a Área de IA: avisa a interface na hora e
+    /// prepara os anexos em paralelo, sem Base64/FileReader.
+    pub fn native_drag_handler(&self) -> impl Fn(crate::comp::AiDrag) + 'static {
         let emit = self.emit.clone();
         let base_dir = self.base_dir.clone();
-        move |x: f64, y: f64, paths: Vec<String>| {
-            if paths.is_empty() {
-                return;
-            }
+        move |ev| {
+            use crate::comp::AiDrag;
+            let (x, y, paths) = match ev {
+                AiDrag::Drop(x, y, paths) => (x, y, paths),
+                AiDrag::Enter | AiDrag::Leave => {
+                    let on = matches!(ev, AiDrag::Enter);
+                    Self::emit_ev_cb(&emit, "nativeDrag", json!({ "on": on }));
+                    return;
+                }
+            };
+            let name = Path::new(&paths[0]).file_name().map(|n| n.to_string_lossy().into_owned());
+            let batch = new_id("drop");
             Self::emit_ev_cb(
                 &emit,
                 "nativeDrop",
-                json!({ "x": x, "y": y, "count": paths.len() }),
+                json!({ "x": x, "y": y, "count": paths.len(), "name": name, "batch": batch }),
             );
             let emit_bg = emit.clone();
             let base_dir_bg = base_dir.clone();
@@ -1743,7 +2368,7 @@ impl AiClient {
                 Self::emit_ev_cb(
                     &emit_bg,
                     "attachmentsPicked",
-                    json!({ "attachments": staged, "errors": errors, "fromDrop": true }),
+                    json!({ "attachments": staged, "errors": errors, "fromDrop": true, "batch": batch }),
                 );
             });
         }
@@ -1759,6 +2384,8 @@ impl AiClient {
             for (_, pid) in st.active_auths.drain() {
                 kill_process_tree(pid);
             }
+            st.live.clear();
+            st.questions = questions::Questions::default();
             st.active_schedule_runs.clear();
         }
     }
@@ -1790,6 +2417,12 @@ impl AiClient {
         };
         let mut list: Vec<AiAccount> = serde_json::from_str(&raw).unwrap_or_default();
         for acc in &mut list {
+            if acc.provider == "lmstudio" {
+                acc.status = "checking".into();
+                acc.status_detail = "Verificando servidor…".into();
+                acc.models.clear();
+                continue;
+            }
             if acc.status == "authenticating" {
                 acc.status = "needs_auth".into();
                 acc.status_detail = "Autenticação interrompida".into();
@@ -1803,6 +2436,24 @@ impl AiClient {
     fn save_accounts_locked(base_dir: &Path, accounts: &[AiAccount]) {
         let p = base_dir.join("accounts.json");
         if let Ok(s) = serde_json::to_string_pretty(accounts) {
+            let _ = std::fs::write(p, s);
+        }
+    }
+
+    fn load_rotation_disabled(base_dir: &Path) -> HashSet<String> {
+        let p = base_dir.join("rotation.json");
+        let Ok(raw) = std::fs::read_to_string(&p) else {
+            return HashSet::new();
+        };
+        serde_json::from_str::<Vec<String>>(&raw)
+            .map(|v| v.into_iter().collect())
+            .unwrap_or_default()
+    }
+
+    fn save_rotation_disabled_locked(base_dir: &Path, set: &HashSet<String>) {
+        let p = base_dir.join("rotation.json");
+        let list: Vec<&String> = set.iter().collect();
+        if let Ok(s) = serde_json::to_string_pretty(&list) {
             let _ = std::fs::write(p, s);
         }
     }
@@ -1873,6 +2524,7 @@ impl AiClient {
                     cwd: c.cwd.clone(),
                     perm_mode: c.perm_mode.clone(),
                     pinned: c.pinned,
+                    parent_id: c.parent_id.clone(),
                     created_at: c.created_at,
                     updated_at: c.updated_at,
                     message_count: c.messages.len(),
@@ -1890,7 +2542,11 @@ impl AiClient {
 
     fn emit_accounts(&self) {
         if let Ok(st) = self.state.lock() {
-            self.emit_ev("accounts", json!({ "accounts": st.accounts }));
+            let rot_dis: Vec<&String> = st.rotation_disabled.iter().collect();
+            self.emit_ev(
+                "accounts",
+                json!({ "accounts": st.accounts, "rotationDisabled": rot_dis }),
+            );
         }
     }
 
@@ -2008,6 +2664,7 @@ impl AiClient {
                 if model_changed {
                     conv.cli_session_id.clear();
                     conv.cli_session_account_id.clear();
+                    conv.ctx_used = 0;
                 }
                 Self::save_conversation(base_dir, conv);
             }
@@ -2020,6 +2677,10 @@ impl AiClient {
         if action.starts_with("schedule_") {
             st.schedules = scheduler::load_schedules(base_dir);
             Self::emit_schedules_cb(emit, &st);
+        }
+        if action.starts_with("skill_") {
+            st.skills = skills::load_skills(base_dir);
+            Self::emit_skills_cb(emit, &st);
         }
         drop(st);
         if action.starts_with("connector_") {
@@ -2042,6 +2703,16 @@ impl AiClient {
         let op = v["op"].as_str().unwrap_or("");
         if self.mcp.handle(op, v) {
             return;
+        }
+        if op.starts_with("server") {
+            let emit = self.emit.clone();
+            let emit: server::Emit = std::sync::Arc::new(move |x| (emit)(x));
+            if server::handle(op, v, &self.base_dir, &emit) {
+                return;
+            }
+            if server::handle_hub(op, v, &self.base_dir, &emit, self.hub_runs_cb()) {
+                return;
+            }
         }
         match op {
             "getInstructions" => {
@@ -2091,7 +2762,9 @@ impl AiClient {
                 let provider = v["provider"].as_str().unwrap_or("").to_string();
                 let label = v["label"].as_str().unwrap_or("").to_string();
                 let device_auth = v["deviceAuth"].as_bool().unwrap_or(false);
-                self.op_connect_account(provider, label, device_auth);
+                let pool_id = v["poolId"].as_str().unwrap_or("").trim().to_string();
+                let join_account_id = v["joinAccountId"].as_str().unwrap_or("").trim().to_string();
+                self.op_connect_account(provider, label, device_auth, pool_id, join_account_id);
             }
             "reconnectAccount" => {
                 let id = v["accountId"].as_str().unwrap_or("").to_string();
@@ -2113,6 +2786,105 @@ impl AiClient {
                         }
                     }
                     self.emit_accounts();
+                }
+            }
+            "setAccountCtxLimit" => {
+                let id = v["accountId"].as_str().unwrap_or("");
+                // 0 = janela do modelo; valores absurdos são presos a 8k–10M
+                let raw = v["ctxLimit"].as_u64().unwrap_or(0);
+                let limit = if raw == 0 { 0 } else { raw.clamp(8_000, 10_000_000) };
+                if !id.is_empty() {
+                    if let Ok(mut st) = self.state.lock() {
+                        if let Some(a) = st.accounts.iter_mut().find(|a| a.id == id) {
+                            a.ctx_limit = limit;
+                            Self::save_accounts_locked(&self.base_dir, &st.accounts);
+                        }
+                    }
+                    self.emit_accounts();
+                }
+            }
+            "setProviderRotation" | "setPoolRotation" => {
+                let key = v["poolId"]
+                    .as_str()
+                    .or_else(|| v["provider"].as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let enabled = v["enabled"].as_bool().unwrap_or(true);
+                if !key.is_empty() {
+                    if let Ok(mut st) = self.state.lock() {
+                        if enabled {
+                            st.rotation_disabled.remove(&key);
+                        } else {
+                            st.rotation_disabled.insert(key);
+                        }
+                        Self::save_rotation_disabled_locked(&self.base_dir, &st.rotation_disabled);
+                    }
+                    self.emit_accounts();
+                }
+            }
+            "setAccountPool" => {
+                let acc_id = v["accountId"].as_str().unwrap_or("").trim().to_string();
+                let req_pool = v["poolId"].as_str().unwrap_or("").trim().to_string();
+                let target_id = v["targetAccountId"].as_str().unwrap_or("").trim().to_string();
+                if !acc_id.is_empty() {
+                    if let Ok(mut st) = self.state.lock() {
+                        if !target_id.is_empty() && target_id != acc_id {
+                            let same_prov = st
+                                .accounts
+                                .iter()
+                                .find(|a| a.id == acc_id)
+                                .zip(st.accounts.iter().find(|a| a.id == target_id))
+                                .filter(|(a, b)| a.provider == b.provider)
+                                .map(|(a, b)| {
+                                    if !b.pool_id.is_empty() {
+                                        b.pool_id.clone()
+                                    } else if !a.pool_id.is_empty() {
+                                        a.pool_id.clone()
+                                    } else {
+                                        new_id("pool")
+                                    }
+                                });
+                            if let Some(pid) = same_prov {
+                                for a in st.accounts.iter_mut() {
+                                    if a.id == acc_id || a.id == target_id {
+                                        a.pool_id = pid.clone();
+                                    }
+                                }
+                            }
+                        } else if let Some(a) = st.accounts.iter_mut().find(|a| a.id == acc_id) {
+                            a.pool_id = req_pool;
+                        }
+                        let st = &mut *st;
+                        let rot_changed = cleanup_orphan_pools(&mut st.accounts, &mut st.rotation_disabled);
+                        Self::save_accounts_locked(&self.base_dir, &st.accounts);
+                        if rot_changed {
+                            Self::save_rotation_disabled_locked(&self.base_dir, &st.rotation_disabled);
+                        }
+                    }
+                    self.emit_accounts();
+                }
+            }
+            "dissolvePool" => {
+                let pid = v["poolId"].as_str().unwrap_or("").trim().to_string();
+                if !pid.is_empty() {
+                    if let Ok(mut st) = self.state.lock() {
+                        for a in st.accounts.iter_mut() {
+                            if a.pool_id == pid {
+                                a.pool_id.clear();
+                            }
+                        }
+                        if st.rotation_disabled.remove(&pid) {
+                            Self::save_rotation_disabled_locked(&self.base_dir, &st.rotation_disabled);
+                        }
+                        Self::save_accounts_locked(&self.base_dir, &st.accounts);
+                    }
+                    self.emit_accounts();
+                }
+            }
+            "connectLmStudio" => {
+                if let Some(port) = v["port"].as_u64().filter(|p| (1..=65535).contains(p)) {
+                    self.connect_lm(port as u16);
                 }
             }
             "removeAccount" => {
@@ -2140,7 +2912,7 @@ impl AiClient {
                 if let Ok(st) = self.state.lock() {
                     if let Some(c) = st.conversations.get(id) {
                         let running = st.active_runs.contains_key(id);
-                        self.emit_ev("convDetail", json!({ "conv": c, "running": running }));
+                        self.emit_ev("convDetail", json!({ "conv": c, "running": running, "requestedId": c.id }));
                     }
                 }
             }
@@ -2274,6 +3046,7 @@ impl AiClient {
                         if let Some(t) = v["title"].as_str() {
                             if !t.trim().is_empty() {
                                 c.title = t.trim().to_string();
+                                c.title_pending = Some(false);
                             }
                         }
                         if let Some(pid) = v["projectId"].as_str() {
@@ -2314,6 +3087,9 @@ impl AiClient {
                     if let Some(pid) = st.active_runs.remove(&id) {
                         kill_process_tree(pid);
                     }
+                    st.live.remove(&id);
+                    st.questions.end(&id, &self.emit);
+                    questions::finish_child(&mut st, &self.base_dir, &self.emit, &id, "Thread excluída.", false);
                     st.conversations.remove(&id);
                     Self::delete_conversation_file(&self.base_dir, &id);
                 }
@@ -2340,14 +3116,12 @@ impl AiClient {
                 });
             }
             "pickFiles" => {
+                let batch = v["batch"].clone();
                 let current = v["current"].as_str().unwrap_or("").to_string();
                 let emit = self.emit.clone();
                 let base_dir = self.base_dir.clone();
                 std::thread::spawn(move || {
                     let paths = media::pick_files_native(&current);
-                    if paths.is_empty() {
-                        return;
-                    }
                     let mut staged = Vec::new();
                     let mut errors = Vec::new();
                     for p in paths {
@@ -2359,7 +3133,7 @@ impl AiClient {
                     Self::emit_ev_cb(
                         &emit,
                         "attachmentsPicked",
-                        json!({ "attachments": staged, "errors": errors }),
+                        json!({ "attachments": staged, "errors": errors, "batch": batch }),
                     );
                 });
             }
@@ -2385,6 +3159,43 @@ impl AiClient {
                             json!({ "tempId": temp_id, "msg": e }),
                         );
                     }
+                });
+            }
+            "dictationToken" => {
+                let req_id = v["reqId"].as_str().unwrap_or("").to_string();
+                let skip: Vec<String> = v["skip"].as_array()
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                let emit = self.emit.clone();
+                let base_dir = self.base_dir.clone();
+                std::thread::spawn(move || {
+                    let ev = match mcp::dictation_token(&base_dir, &skip) {
+                        Ok(t) => json!({ "reqId": req_id, "token": t.token, "acc": t.account, "provider": t.provider }),
+                        Err(e) => json!({ "reqId": req_id, "error": e }),
+                    };
+                    Self::emit_ev_cb(&emit, "dictationToken", ev);
+                });
+            }
+            // Ditado sem conexão ao vivo: transcreve o WAV e apaga o arquivo temporário.
+            "transcribeAudio" => {
+                let req_id = v["reqId"].as_str().unwrap_or("").to_string();
+                let data_b64 = v["dataB64"].as_str().unwrap_or("").to_string();
+                let emit = self.emit.clone();
+                let base_dir = self.base_dir.clone();
+                std::thread::spawn(move || {
+                    let prog = |label: &str, pct: f64| {
+                        Self::emit_ev_cb(&emit, "audioTranscribeProgress", json!({ "reqId": req_id, "label": label, "pct": pct }));
+                    };
+                    let res = media::stage_uploaded_bytes(&base_dir, "ditado.wav", "audio/wav", &data_b64).and_then(|att| {
+                        let r = stt::transcribe(&base_dir, &att.path, "audio/wav", &prog);
+                        let _ = std::fs::remove_file(&att.path);
+                        r
+                    });
+                    let ev = match res {
+                        Ok((text, engine)) => json!({ "reqId": req_id, "text": text, "engine": engine }),
+                        Err(e) => json!({ "reqId": req_id, "text": "", "error": e }),
+                    };
+                    Self::emit_ev_cb(&emit, "audioTranscribed", ev);
                 });
             }
             "removeStagedAttachment" => {
@@ -2426,39 +3237,46 @@ impl AiClient {
                     }
                 });
             }
-            "sendMessage" => {
+            "sendMessage" | "queueMessage" | "editQueued" | "deleteQueued" | "steerQueued" => self.queue_op(op, v),
+            "startThread" | "answerThread" => self.thread_op(op, v),
+            "listProjectSkills" => {
                 let conv_id = v["convId"].as_str().unwrap_or("").to_string();
                 let project_id = v["projectId"].as_str().unwrap_or("").to_string();
                 let agent_id = v["agentId"].as_str().unwrap_or("").to_string();
-                let text = v["text"].as_str().unwrap_or("").to_string();
-                let account_id = v["accountId"].as_str().unwrap_or("").to_string();
-                let model = v["model"].as_str().unwrap_or("").to_string();
                 let cwd = v["cwd"].as_str().unwrap_or("").to_string();
-                let perm_mode = v["permMode"].as_str().unwrap_or("agent").to_string();
-                let effort = v["effort"].as_str().unwrap_or("medium").to_string();
-                let attachments: Vec<AiAttachment> = v
-                    .get("attachments")
-                    .and_then(|a| serde_json::from_value(a.clone()).ok())
-                    .unwrap_or_default();
-                self.op_send_message(
-                    conv_id,
-                    project_id,
-                    agent_id,
-                    text,
-                    account_id,
-                    model,
-                    cwd,
-                    perm_mode,
-                    effort,
-                    attachments,
-                );
+                self.op_list_project_skills(conv_id, project_id, agent_id, cwd);
+            }
+            "answerQuestion" => {
+                if let Ok(mut st) = self.state.lock() {
+                    questions::answer(&mut st, &self.base_dir, &self.emit, v);
+                }
             }
             "stopTurn" => {
                 let conv_id = v["convId"].as_str().unwrap_or("").to_string();
                 if let Ok(mut st) = self.state.lock() {
+                    if let Some(id) = v["questionId"].as_str() {
+                        if !st.questions.is_pending(&conv_id, id) {
+                            st.questions.snapshot(&self.emit);
+                            return;
+                        }
+                        if let Some(msg) = st.conversations.get_mut(&conv_id).and_then(|c| c.messages.last_mut()) {
+                            msg.content = "Tarefa interrompida antes da resposta.".into();
+                        }
+                    }
+                    if let Some(child) = st.questions.child_of(&conv_id) {
+                        if let Some(pid) = st.active_runs.remove(&child) {
+                            kill_process_tree(pid);
+                        }
+                        st.live.remove(&child);
+                        st.questions.end(&child, &self.emit);
+                        self.emit_ev("turnStopped", json!({"convId":child}));
+                    }
                     if let Some(pid) = st.active_runs.remove(&conv_id) {
                         kill_process_tree(pid);
                     }
+                    st.live.remove(&conv_id);
+                    st.questions.end(&conv_id, &self.emit);
+                    questions::finish_child(&mut st, &self.base_dir, &self.emit, &conv_id, "Thread interrompida pelo usuário.", false);
                 }
                 self.emit_ev("turnStopped", json!({ "convId": conv_id }));
             }
@@ -2483,14 +3301,7 @@ impl AiClient {
             "runScheduleNow" => {
                 let id = v["id"].as_str().unwrap_or("").to_string();
                 if !id.is_empty() {
-                    Self::execute_scheduled_task_static(
-                        self.state.clone(),
-                        self.base_dir.clone(),
-                        self.emit.clone(),
-                        self.mcp.clone(),
-                        id,
-                        "manual",
-                    );
+                    Self::execute_scheduled_task_static(self.clone(), id, "manual");
                 }
             }
             "stopScheduleRun" => {
@@ -2535,6 +3346,10 @@ impl AiClient {
                 let id = v["agentId"].as_str().unwrap_or("");
                 self.op_open_agent_dm(id);
             }
+            "newAgentSide" => self.op_new_agent_side(v["agentId"].as_str().unwrap_or("")),
+            "sideToDm" => self.op_side_to_dm(v["convId"].as_str().unwrap_or("")),
+            "agentDmSeen" => self.op_agent_dm_seen(v["agentId"].as_str().unwrap_or("")),
+            op if op.starts_with("radar") => radar::handle(self, op, v),
             "clearAgentDm" => {
                 let id = v["agentId"].as_str().unwrap_or("");
                 self.op_clear_agent_dm(id);
@@ -2578,8 +3393,344 @@ impl AiClient {
                     }
                 });
             }
+            "listSkills" => {
+                if let Ok(mut st) = self.state.lock() {
+                    st.skills = skills::load_skills(&self.base_dir);
+                }
+                self.emit_skills();
+            }
+            "saveSkill" => self.op_save_skill(v),
+            "toggleSkill" => {
+                let id = v["skillId"].as_str().unwrap_or("");
+                let enabled = v["enabled"].as_bool();
+                if !id.is_empty() {
+                    if let Ok(mut st) = self.state.lock() {
+                        if let Some(sk) = st.skills.iter_mut().find(|s| s.id == id) {
+                            sk.enabled = enabled.unwrap_or(!sk.enabled);
+                            sk.updated_at = now_secs();
+                            skills::sort_skills(&mut st.skills);
+                            skills::save_skills(&self.base_dir, &st.skills);
+                        }
+                    }
+                    self.emit_skills();
+                }
+            }
+            "toggleSkillPin" => {
+                let id = v["skillId"].as_str().unwrap_or("");
+                if !id.is_empty() {
+                    if let Ok(mut st) = self.state.lock() {
+                        if let Some(sk) = st.skills.iter_mut().find(|s| s.id == id) {
+                            sk.pinned = !sk.pinned;
+                            sk.updated_at = now_secs();
+                            skills::sort_skills(&mut st.skills);
+                            skills::save_skills(&self.base_dir, &st.skills);
+                        }
+                    }
+                    self.emit_skills();
+                }
+            }
+            "duplicateSkill" => self.op_duplicate_skill(v),
+            "deleteSkill" => {
+                let id = v["skillId"].as_str().unwrap_or("");
+                if !id.is_empty() {
+                    if let Ok(mut st) = self.state.lock() {
+                        if let Some(pos) = st.skills.iter().position(|s| s.id == id) {
+                            let removed = st.skills.remove(pos);
+                            skills::delete_skill_folder(&self.base_dir, &removed.slug);
+                            skills::save_skills(&self.base_dir, &st.skills);
+                        }
+                    }
+                    self.emit_skills();
+                    self.op_detect_external_skills();
+                }
+            }
+            "detectExternalSkills" => self.op_detect_external_skills(),
+            "migrateExternalSkill" => {
+                let path = v["path"].as_str().unwrap_or("").to_string();
+                let source = v["source"].as_str().unwrap_or("").to_string();
+                self.op_migrate_external_skill(path, source);
+            }
+            "migrateAllExternalSkills" => {
+                let items: Vec<(String, String)> = v["items"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| {
+                                let p = x["path"].as_str()?.trim().to_string();
+                                let s = x["source"].as_str().unwrap_or("").trim().to_string();
+                                if p.is_empty() { None } else { Some((p, s)) }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.op_migrate_all_external_skills(items);
+            }
             _ => {}
         }
+    }
+
+    fn emit_skills(&self) {
+        if let Ok(st) = self.state.lock() {
+            Self::emit_skills_cb(&self.emit, &st);
+        }
+    }
+
+    fn emit_skills_cb(emit: &EventCallback, st: &InnerState) {
+        Self::emit_ev_cb(emit, "skills", json!({ "skills": st.skills }));
+    }
+
+    fn op_save_skill(&self, v: &Value) {
+        let id_in = v["id"].as_str().unwrap_or("").trim().to_string();
+        let name = v["name"].as_str().unwrap_or("").trim().to_string();
+        let instructions = v["instructions"].as_str().unwrap_or("").trim().to_string();
+        if name.is_empty() || instructions.is_empty() {
+            self.emit_ev("error", json!({ "msg": "Informe nome e instruções para a skill." }));
+            return;
+        }
+        let description = v["description"].as_str().unwrap_or("").trim().to_string();
+        let trigger = v["trigger"].as_str().unwrap_or("").trim().to_string();
+        let category = skills::normalize_category(v["category"].as_str().unwrap_or("custom"));
+        let activation = match v["activation"].as_str().unwrap_or("auto") {
+            "always" => "always",
+            "manual" => "manual",
+            _ => "auto",
+        }
+        .to_string();
+        let scope = if v["scope"].as_str() == Some("agents") { "agents" } else { "global" }.to_string();
+        let agent_ids: Vec<String> = v["agentIds"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let tags: Vec<String> = v["tags"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let examples: Vec<String> = v["examples"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let icon = v["icon"].as_str().unwrap_or("sparkles").trim().to_string();
+        let color = v["color"].as_str().unwrap_or("").trim().to_string();
+        let enabled = v["enabled"].as_bool().unwrap_or(true);
+        let pinned = v["pinned"].as_bool().unwrap_or(false);
+        let desired_slug = v["slug"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&name);
+        let now = now_secs();
+
+        let mut created = false;
+        let saved_skill = if let Ok(mut st) = self.state.lock() {
+            if !id_in.is_empty() {
+                let new_slug = skills::unique_slug(&st.skills, desired_slug, Some(&id_in));
+                if let Some(sk) = st.skills.iter_mut().find(|s| s.id == id_in) {
+                    if sk.slug != new_slug {
+                        let old_dir = skills::skill_folder(&self.base_dir, &sk.slug);
+                        let new_dir = skills::skill_folder(&self.base_dir, &new_slug);
+                        if old_dir.exists() && !new_dir.exists() {
+                            let _ = std::fs::rename(&old_dir, &new_dir);
+                        }
+                        sk.slug = new_slug;
+                    }
+                    sk.name = name;
+                    sk.description = description;
+                    sk.trigger = trigger;
+                    sk.category = category;
+                    sk.activation = activation;
+                    sk.scope = scope;
+                    sk.agent_ids = agent_ids;
+                    sk.instructions = instructions;
+                    sk.tags = tags;
+                    sk.examples = examples;
+                    sk.icon = if icon.is_empty() { "sparkles".into() } else { icon };
+                    sk.color = color;
+                    sk.enabled = enabled;
+                    sk.pinned = pinned;
+                    sk.updated_at = now;
+                    let snap = sk.clone();
+                    skills::sync_skill_markdown(&self.base_dir, &snap);
+                    skills::sort_skills(&mut st.skills);
+                    skills::save_skills(&self.base_dir, &st.skills);
+                    Some(snap)
+                } else {
+                    None
+                }
+            } else {
+                created = true;
+                let slug = skills::unique_slug(&st.skills, desired_slug, None);
+                let sk = skills::SolasSkill {
+                    id: new_id("skill"),
+                    slug,
+                    name,
+                    description,
+                    category,
+                    trigger,
+                    instructions,
+                    examples,
+                    tags,
+                    icon: if icon.is_empty() { "sparkles".into() } else { icon },
+                    color,
+                    enabled,
+                    activation,
+                    scope,
+                    agent_ids,
+                    created_by: "user".into(),
+                    created_by_name: String::new(),
+                    created_by_agent_id: String::new(),
+                    created_by_provider: String::new(),
+                    migrated_from: String::new(),
+                    source_path: String::new(),
+                    companion_files: Vec::new(),
+                    pinned,
+                    use_count: 0,
+                    created_at: now,
+                    updated_at: now,
+                };
+                skills::sync_skill_markdown(&self.base_dir, &sk);
+                st.skills.insert(0, sk.clone());
+                skills::sort_skills(&mut st.skills);
+                skills::save_skills(&self.base_dir, &st.skills);
+                Some(sk)
+            }
+        } else {
+            None
+        };
+
+        self.emit_skills();
+        if let Some(sk) = saved_skill {
+            self.emit_ev("skillSaved", json!({ "created": created, "skill": sk }));
+        }
+    }
+
+    fn op_duplicate_skill(&self, v: &Value) {
+        let id = v["skillId"].as_str().unwrap_or("");
+        if id.is_empty() {
+            return;
+        }
+        let now = now_secs();
+        let dup_opt = if let Ok(mut st) = self.state.lock() {
+            let orig = st.skills.iter().find(|s| s.id == id).cloned();
+            if let Some(mut copy) = orig {
+                copy.id = new_id("skill");
+                copy.name = format!("{} (cópia)", copy.name);
+                copy.slug = skills::unique_slug(&st.skills, &format!("{}-copia", copy.slug), None);
+                copy.created_by = "user".into();
+                copy.created_by_name.clear();
+                copy.created_by_agent_id.clear();
+                copy.created_by_provider.clear();
+                copy.migrated_from.clear();
+                copy.source_path.clear();
+                copy.companion_files.clear();
+                copy.pinned = false;
+                copy.use_count = 0;
+                copy.created_at = now;
+                copy.updated_at = now;
+                skills::sync_skill_markdown(&self.base_dir, &copy);
+                st.skills.insert(0, copy.clone());
+                skills::sort_skills(&mut st.skills);
+                skills::save_skills(&self.base_dir, &st.skills);
+                Some(copy)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        self.emit_skills();
+        if let Some(sk) = dup_opt {
+            self.emit_ev("skillSaved", json!({ "created": true, "skill": sk }));
+        }
+    }
+
+    fn op_detect_external_skills(&self) {
+        let base_dir = self.base_dir.clone();
+        let emit = self.emit.clone();
+        let proj_folders: Vec<String> = self
+            .state
+            .lock()
+            .map(|st| {
+                st.projects
+                    .iter()
+                    .flat_map(|p| p.folders.iter().cloned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        std::thread::spawn(move || {
+            let detected = skills::detect_external_skills(&base_dir, &proj_folders);
+            Self::emit_ev_cb(&emit, "externalSkillsDetected", json!({ "skills": detected }));
+        });
+    }
+
+    fn op_migrate_external_skill(&self, path: String, source: String) {
+        if path.is_empty() {
+            return;
+        }
+        let base_dir = self.base_dir.clone();
+        let state = self.state.clone();
+        let emit = self.emit.clone();
+        let proj_folders: Vec<String> = self
+            .state
+            .lock()
+            .map(|st| st.projects.iter().flat_map(|p| p.folders.iter().cloned()).collect())
+            .unwrap_or_default();
+        std::thread::spawn(move || match skills::migrate_external_skill(&base_dir, &path, &source) {
+            Ok(sk) => {
+                if let Ok(mut st) = state.lock() {
+                    st.skills = skills::load_skills(&base_dir);
+                    Self::emit_skills_cb(&emit, &st);
+                }
+                Self::emit_ev_cb(&emit, "skillMigrated", json!({ "skill": sk }));
+                let detected = skills::detect_external_skills(&base_dir, &proj_folders);
+                Self::emit_ev_cb(&emit, "externalSkillsDetected", json!({ "skills": detected }));
+            }
+            Err(err) => {
+                Self::emit_ev_cb(&emit, "error", json!({ "msg": err }));
+            }
+        });
+    }
+
+    fn op_migrate_all_external_skills(&self, items: Vec<(String, String)>) {
+        if items.is_empty() {
+            return;
+        }
+        let base_dir = self.base_dir.clone();
+        let state = self.state.clone();
+        let emit = self.emit.clone();
+        let proj_folders: Vec<String> = self
+            .state
+            .lock()
+            .map(|st| st.projects.iter().flat_map(|p| p.folders.iter().cloned()).collect())
+            .unwrap_or_default();
+        std::thread::spawn(move || {
+            let mut count = 0usize;
+            for (p, src) in items {
+                if skills::migrate_external_skill(&base_dir, &p, &src).is_ok() {
+                    count += 1;
+                }
+            }
+            if let Ok(mut st) = state.lock() {
+                st.skills = skills::load_skills(&base_dir);
+                Self::emit_skills_cb(&emit, &st);
+            }
+            Self::emit_ev_cb(&emit, "externalSkillsMigrated", json!({ "count": count }));
+            let detected = skills::detect_external_skills(&base_dir, &proj_folders);
+            Self::emit_ev_cb(&emit, "externalSkillsDetected", json!({ "skills": detected }));
+        });
     }
 
     // ───────────────────────────── operações ─────────────────────────────
@@ -2590,6 +3741,13 @@ impl AiClient {
         self.emit_agents();
         self.emit_conversations();
         self.emit_schedules();
+        if let Ok(st) = self.state.lock() {
+            st.questions.snapshot(&self.emit);
+            for c in st.conversations.values().filter(|c| !c.queue.is_empty()) {
+                turns::snapshot(c, &self.emit);
+            }
+        }
+        self.emit_skills();
         self.mcp.emit_connections();
         let apps = self.mcp.apps_summary();
         self.emit_ev("instructions", instructions::view(&self.base_dir, &apps));
@@ -2719,6 +3877,9 @@ impl AiClient {
                 status_detail: "Sessão do PC vinculada".into(),
                 quota: None,
                 models,
+                ctx_limit: 0,
+                pool_id: String::new(),
+                last_used_at: 0,
                 created_at: now_secs(),
             };
 
@@ -2740,7 +3901,14 @@ impl AiClient {
         });
     }
 
-    fn op_connect_account(&self, provider: String, label: String, device_auth: bool) {
+    fn op_connect_account(
+        &self,
+        provider: String,
+        label: String,
+        device_auth: bool,
+        pool_id: String,
+        join_account_id: String,
+    ) {
         if provider != "claude" && provider != "codex" && provider != "antigravity" {
             return;
         }
@@ -2797,10 +3965,37 @@ impl AiClient {
             status_detail: "Aguardando login no navegador…".into(),
             quota: None,
             models,
+            ctx_limit: 0,
+            pool_id: String::new(),
+            last_used_at: 0,
             created_at: now_secs(),
         };
 
         if let Ok(mut st) = self.state.lock() {
+            let mut acc = acc;
+            if !pool_id.is_empty() {
+                if st.accounts.iter().any(|a| a.provider == provider && a.pool_id == pool_id) {
+                    acc.pool_id = pool_id;
+                }
+            } else if !join_account_id.is_empty() {
+                let target_pid = st
+                    .accounts
+                    .iter()
+                    .find(|a| a.id == join_account_id && a.provider == provider)
+                    .map(|a| {
+                        if a.pool_id.is_empty() {
+                            new_id("pool")
+                        } else {
+                            a.pool_id.clone()
+                        }
+                    });
+                if let Some(pid) = target_pid {
+                    if let Some(t) = st.accounts.iter_mut().find(|a| a.id == join_account_id) {
+                        t.pool_id = pid.clone();
+                    }
+                    acc.pool_id = pid;
+                }
+            }
             st.accounts.push(acc);
             Self::save_accounts_locked(&self.base_dir, &st.accounts);
         }
@@ -2854,7 +4049,12 @@ impl AiClient {
                 if removed.mode == "isolated" {
                     let _ = std::fs::remove_dir_all(self.base_dir.join("profiles").join(&removed.id));
                 }
+                let st = &mut *st;
+                let rot_changed = cleanup_orphan_pools(&mut st.accounts, &mut st.rotation_disabled);
                 Self::save_accounts_locked(&self.base_dir, &st.accounts);
+                if rot_changed {
+                    Self::save_rotation_disabled_locked(&self.base_dir, &st.rotation_disabled);
+                }
             }
         }
         self.emit_accounts();
@@ -2912,7 +4112,11 @@ impl AiClient {
                 }
                 cmd.env("CODEX_HOME", &profile_dir);
             }
-            cmd.stdin(Stdio::null())
+            // Impede a CLI de abrir o navegador padrão do Windows (ex: Brave);
+            // o Solas captura a URL no stdout/stderr e abre diretamente numa aba interna.
+            cmd.env("NO_BROWSER", "1")
+                .env("BROWSER", "none")
+                .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
 
@@ -3095,7 +4299,7 @@ impl AiClient {
             .map(|st| {
                 st.accounts
                     .iter()
-                    .filter(|a| a.status == "connected")
+                    .filter(|a| a.status == "connected" || (a.provider == "claude" && a.status != "authenticating"))
                     .map(|a| a.id.clone())
                     .collect()
             })
@@ -3103,6 +4307,155 @@ impl AiClient {
         for id in ids {
             self.op_refresh_quota(id, force);
         }
+    }
+
+    /// Quota + status de uma assinatura Claude, com renovação de token e backoff de 429.
+    fn refresh_claude_quota(
+        state: Arc<Mutex<InnerState>>,
+        base_dir: PathBuf,
+        emit: EventCallback,
+        acc: AiAccount,
+        force: bool,
+    ) {
+        let now = now_secs();
+        // Intervalo mínimo entre consultas: 30 s pedidas pelo usuário/fim de turno, 90 s automáticas;
+        // depois de um 429, respeita o backoff (que vale até para cliques).
+        {
+            let Ok(gate) = quota_gate().lock() else { return };
+            if let Some(&(next_ok, _)) = gate.get(&acc.id) {
+                if now < next_ok {
+                    return;
+                }
+            }
+        }
+        if let Some(ref q) = acc.quota {
+            let min_gap = if force { 30 } else { 90 };
+            if acc.status == "connected" && q.source == "live" && now.saturating_sub(q.updated_at) < min_gap {
+                return;
+            }
+        }
+        if let Ok(mut gate) = quota_gate().lock() {
+            let strikes = gate.get(&acc.id).map(|g| g.1).unwrap_or(0);
+            // reserva a vaga já (evita consultas paralelas da mesma conta)
+            gate.insert(acc.id.clone(), (now + 20, strikes));
+        }
+
+        let profile_dir = Self::profile_dir_for(&base_dir, &acc);
+        // `claude auth status` abre um Node inteiro: só quando faltam e-mail/plano ou o usuário pediu
+        let cli_bin = if force || acc.email.is_empty() || acc.plan.is_empty() { find_cli("claude") } else { None };
+        let auth = read_claude_auth(&profile_dir, cli_bin.as_deref());
+        let models = load_claude_models(&profile_dir);
+
+        // Renovar o token rotaciona o refresh token. Só o Solas renova quando ele é o dono do
+        // login (perfil isolado) e nenhuma conversa está rodando com esta conta; o login do PC
+        // (~/.claude) é compartilhado com o Claude Code do terminal e fica a cargo da CLI.
+        let busy = state
+            .lock()
+            .map(|st| {
+                st.active_runs
+                    .keys()
+                    .any(|cid| st.conversations.get(cid).map(|c| c.account_id == acc.id).unwrap_or(false))
+            })
+            .unwrap_or(true);
+        let allow_refresh = acc.mode != "system" && !busy;
+
+        let mut session_lost = false;
+        let mut res = match claude_fresh_access_token(&profile_dir, false, allow_refresh) {
+            Ok(tok) => fetch_claude_quota(&tok),
+            Err(lost) => {
+                session_lost = lost;
+                Err(ClaudeQuotaErr::Unauthorized)
+            }
+        };
+        // 401 com token "válido" (revogado/rotacionado pela CLI): força a renovação e tenta 1x
+        if matches!(res, Err(ClaudeQuotaErr::Unauthorized)) && !session_lost && allow_refresh {
+            res = match claude_fresh_access_token(&profile_dir, true, allow_refresh) {
+                Ok(tok) => fetch_claude_quota(&tok),
+                Err(lost) => {
+                    session_lost = lost;
+                    Err(ClaudeQuotaErr::Unauthorized)
+                }
+            };
+        }
+
+        // Próxima janela permitida para esta conta
+        if let Ok(mut gate) = quota_gate().lock() {
+            let strikes = gate.get(&acc.id).map(|g| g.1).unwrap_or(0);
+            let entry = match &res {
+                Err(ClaudeQuotaErr::RateLimited(retry)) => {
+                    let s = strikes.saturating_add(1);
+                    let backoff = (60u64 << (s.min(4) - 1)).max(*retry).min(15 * 60);
+                    (now + backoff, s)
+                }
+                Err(ClaudeQuotaErr::Other(_)) => (now + 45, strikes),
+                _ => (now + 15, 0),
+            };
+            gate.insert(acc.id.clone(), entry);
+        }
+
+        let Ok(mut st) = state.lock() else { return };
+        if let Some(a) = st.accounts.iter_mut().find(|a| a.id == acc.id) {
+            if a.status == "authenticating" {
+                return;
+            }
+            if !auth.plan.is_empty() {
+                a.plan = auth.plan.clone();
+            }
+            if !auth.email.is_empty() {
+                a.email = auth.email.clone();
+            }
+            if !models.is_empty() {
+                a.models = models;
+            }
+            match res {
+                Ok(snap) => {
+                    a.quota = Some(snap);
+                    a.status = "connected".into();
+                    a.status_detail = "Conectado".into();
+                }
+                Err(ClaudeQuotaErr::Unauthorized) if session_lost && !auth.logged_in => {
+                    a.status = "needs_auth".into();
+                    a.status_detail = "Sessão do Claude expirada — clique em Reconectar".into();
+                }
+                Err(ClaudeQuotaErr::Unauthorized) if session_lost => {
+                    // A CLI ainda se diz logada: não derruba a conta, só avisa
+                    a.status = "connected".into();
+                    let msg = "Não foi possível renovar o acesso à quota — se o chat falhar, reconecte".to_string();
+                    match a.quota.as_mut() {
+                        Some(q) => { q.source = "cached".into(); q.extra_note = Some(msg); }
+                        None => a.status_detail = msg,
+                    }
+                }
+                Err(e) => {
+                    // Falha temporária (rate limit/rede): conta continua conectada, mantém o último valor
+                    if auth.logged_in {
+                        a.status = "connected".into();
+                        if a.status_detail.is_empty() || a.status_detail.contains("Reconect") || a.status_detail.contains("interrompida") {
+                            a.status_detail = "Conectado".into();
+                        }
+                    }
+                    let msg = match e {
+                        ClaudeQuotaErr::RateLimited(_) => {
+                            let next = quota_gate()
+                                .lock()
+                                .ok()
+                                .and_then(|g| g.get(&acc.id).map(|x| x.0))
+                                .unwrap_or(now);
+                            let mins = (next.saturating_sub(now) + 59) / 60;
+                            format!("A Anthropic limitou as consultas de quota — nova tentativa em ~{} min", mins.max(1))
+                        }
+                        ClaudeQuotaErr::Other(m) => m,
+                        ClaudeQuotaErr::Unauthorized => "Token de acesso vencido — a quota atualiza no próximo uso do Claude".into(),
+                    };
+                    match a.quota.as_mut() {
+                        Some(q) => { q.source = "cached".into(); q.extra_note = Some(msg); }
+                        None => a.status_detail = msg,
+                    }
+                }
+            }
+            Self::save_accounts_locked(&base_dir, &st.accounts);
+        }
+        Self::emit_ev_cb(&emit, "accounts", json!({ "accounts": st.accounts }));
     }
 
     fn refresh_quota_worker(
@@ -3117,7 +4470,15 @@ impl AiClient {
             .ok()
             .and_then(|st| st.accounts.iter().find(|a| a.id == acc_id).cloned());
         let Some(acc) = acc_opt else { return };
-        if acc.status != "connected" {
+        if acc.provider == "lmstudio" { return; }
+        // Claude: uma conta marcada "reconectar" por engano (login interrompido, token vencido
+        // lido antes da CLI renovar) é reavaliada aqui; só login em andamento fica de fora.
+        let claude_recheck = acc.provider == "claude" && acc.status != "authenticating";
+        if acc.status != "connected" && !claude_recheck {
+            return;
+        }
+        if acc.provider == "claude" {
+            Self::refresh_claude_quota(state, base_dir, emit, acc, force);
             return;
         }
         // Evita hammering da API se já foi atualizado há menos de 45s (exceto force)
@@ -3132,7 +4493,6 @@ impl AiClient {
         let profile_dir = Self::profile_dir_for(&base_dir, &acc);
 
         if acc.provider == "antigravity" {
-            // Quota real via Google Cloud Code (mesmas chamadas de leitura que o Antigravity faz)
             let auth = read_antigravity_auth();
             // `agy models` vai à rede: no máximo a cada 6h (ou se ainda não há cache)
             let stale = std::fs::metadata(profile_dir.join("agy_models.txt"))
@@ -3142,9 +4502,22 @@ impl AiClient {
                 .map(|age| age > Duration::from_secs(6 * 3600))
                 .unwrap_or(true);
             let mut models = if stale { refresh_antigravity_models(&profile_dir) } else { None };
-            let mut quota = match read_agy_access_token() {
-                Some(tok) => fetch_antigravity_quota(&tok),
-                None => Err(AGY_UNAUTH.to_string()),
+            // O resumo remoto pode omitir o Gemini; /usage retorna as janelas que a CLI exibe.
+            let mut quota = if let Some(snapshot) = read_agy_cli_quota() {
+                let plan = if force || acc.plan.is_empty() {
+                    read_agy_access_token().and_then(|token| {
+                        let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).build();
+                        load_agy_account(&agent, &token).ok().and_then(|(_, plan)| plan)
+                    })
+                } else {
+                    None
+                };
+                Ok((snapshot, plan))
+            } else {
+                match read_agy_access_token() {
+                    Some(tok) => fetch_antigravity_quota(&tok),
+                    None => Err(AGY_UNAUTH.to_string()),
+                }
             };
             // Token do cofre expirado: o próprio `agy` renova (qualquer comando autenticado) e tentamos de novo
             if matches!(quota, Err(ref e) if e == AGY_UNAUTH) {
@@ -3192,18 +4565,7 @@ impl AiClient {
             return;
         }
 
-        let (res, updated_plan, updated_email, updated_models) = if acc.provider == "claude" {
-            let cli_bin = find_cli("claude");
-            let auth = read_claude_auth(&profile_dir, cli_bin.as_deref());
-            let mdls = load_claude_models(&profile_dir);
-            let q = fetch_claude_quota(&auth.access_token);
-            (
-                q,
-                (!auth.plan.is_empty()).then_some(auth.plan),
-                (!auth.email.is_empty()).then_some(auth.email),
-                Some(mdls),
-            )
-        } else {
+        let (res, updated_plan, updated_email, updated_models) = {
             let auth = read_codex_auth(&profile_dir);
             let mdls = load_codex_models(&profile_dir);
             if auth.is_api_key {
@@ -3295,7 +4657,7 @@ impl AiClient {
                     .accounts
                     .iter()
                     .find(|a| a.id == account_id)
-                    .or_else(|| st.accounts.iter().find(|a| a.status == "connected"))?;
+                    .or_else(|| st.accounts.iter().find(|a| !account_id.starts_with("lmstudio-") && a.status == "connected"))?;
                 let chosen_model = if !model.is_empty() {
                     model.clone()
                 } else {
@@ -3311,6 +4673,7 @@ impl AiClient {
         let conv = AiConversation {
             id: conv_id.clone(),
             title: "Nova conversa".into(),
+            title_pending: Some(true),
             project_id: String::new(),
             agent_id: String::new(),
             account_id: aid,
@@ -3319,12 +4682,16 @@ impl AiClient {
             cwd: work_dir,
             perm_mode,
             effort: default_effort(),
+            cli_tab_contract: 0,
             cli_session_id: String::new(),
             cli_session_account_id: String::new(),
+            ctx_used: 0,
+            ctx_window: 0,
             pinned: false,
             created_at: now,
             updated_at: now,
-            messages: Vec::new(),
+            parent_id: String::new(),
+            messages: Vec::new(), queue: Vec::new(),
         };
 
         if let Ok(mut st) = self.state.lock() {
@@ -3340,6 +4707,8 @@ impl AiClient {
     fn op_send_message(
         &self,
         mut conv_id: String,
+        parent_id: String,
+        thread_title: String,
         project_id: String,
         agent_id: String,
         text: String,
@@ -3349,30 +4718,92 @@ impl AiClient {
         perm_mode: String,
         effort: String,
         attachments: Vec<AiAttachment>,
-    ) {
+        queue_id: &str,
+        legacy_thread: bool,
+    ) -> bool {
+        let background = !parent_id.is_empty() || !queue_id.is_empty();
         let trimmed = text.trim();
+        let request_tab = !background && questions::asks_for_tab(trimmed);
         let attachments: Vec<AiAttachment> = attachments
             .into_iter()
             .filter(|a| !a.path.trim().is_empty() && Path::new(&a.path).is_file())
             .collect();
         if trimmed.is_empty() && attachments.is_empty() {
-            return;
+            return false;
         }
 
-        // Busca conta selecionada
-        let acc_opt = self.state.lock().ok().and_then(|st| {
-            st.accounts
+        // Busca conta selecionada e aplica rotação otimizada por conversa quando ativa para o provedor
+        let now = now_secs();
+        let acc_opt = self.state.lock().ok().and_then(|mut st| {
+            let req_acc = st
+                .accounts
                 .iter()
                 .find(|a| a.id == account_id && a.status == "connected")
-                .cloned()
+                .cloned()?;
+
+            let prov = req_acc.provider.clone();
+            let pool_id = req_acc.pool_id.clone();
+            let pool_count = if pool_id.is_empty() {
+                1
+            } else {
+                st.accounts
+                    .iter()
+                    .filter(|a| a.provider == prov && a.pool_id == pool_id && a.status == "connected")
+                    .count()
+            };
+            let rotation_on = !pool_id.is_empty() && pool_count > 1 && !st.rotation_disabled.contains(&pool_id);
+
+            let chosen = if rotation_on && parent_id.is_empty() {
+                let existing_conv = if !conv_id.is_empty() {
+                    st.conversations.get(&conv_id)
+                } else {
+                    None
+                };
+                let is_new_conv = existing_conv
+                    .map(|c| c.messages.is_empty() && c.cli_session_id.is_empty())
+                    .unwrap_or(true);
+
+                if existing_conv.is_some_and(|c| c.messages.iter().rev().find(|m| m.role=="assistant")
+                    .is_some_and(|m| m.account_id != account_id)) {
+                    req_acc
+                } else if is_new_conv {
+                    // Nova conversa: escolhe a melhor conta do pool para equilibrar o limite semanal + 5h
+                    pick_best_account_for_pool(&st.accounts, &prov, &pool_id, now).unwrap_or(req_acc)
+                } else if let Some(c) = existing_conv {
+                    // Conversa existente: mantém a mesma conta para preservar cache/sessão CLI,
+                    // fazendo failover automático apenas se a conta atual esgotou ou desconectou.
+                    let cur_same_pool = st
+                        .accounts
+                        .iter()
+                        .find(|a| a.id == c.account_id && a.provider == prov && a.pool_id == pool_id)
+                        .cloned();
+                    match cur_same_pool {
+                        Some(cur) if account_has_quota(&cur) => cur,
+                        _ => pick_best_account_for_pool(&st.accounts, &prov, &pool_id, now)
+                            .unwrap_or(req_acc),
+                    }
+                } else {
+                    req_acc
+                }
+            } else {
+                req_acc
+            };
+
+            if let Some(a_mut) = st.accounts.iter_mut().find(|a| a.id == chosen.id) {
+                a_mut.last_used_at = now;
+                Self::save_accounts_locked(&self.base_dir, &st.accounts);
+            }
+            let rotation = rotation_on.then(|| rotation::Pool::new(&st.accounts, &chosen));
+            Some((chosen, rotation))
         });
-        let Some(acc) = acc_opt else {
+        let Some((acc, rotation)) = acc_opt else {
             self.emit_ev(
                 "error",
                 json!({ "msg": "Conecte e selecione uma assinatura de IA antes de enviar." }),
             );
-            return;
+            return false;
         };
+        self.emit_accounts();
 
         let chosen_model = if !model.trim().is_empty() {
             model.trim().to_string()
@@ -3382,7 +4813,7 @@ impl AiClient {
                 .map(|m| m.id.clone())
                 .unwrap_or_else(|| {
                     if acc.provider == "claude" {
-                        "claude-opus-5-5".into()
+                        "claude-opus-5-6".into()
                     } else {
                         "gpt-6.2-sol".into()
                     }
@@ -3400,13 +4831,12 @@ impl AiClient {
             format!("{} anexos", attachments.len())
         };
 
-        let now = now_secs();
-        let user_msg = AiMessage {
+        let mut user_msg = AiMessage {
             id: new_id("msg"),
             role: "user".into(),
             content: trimmed.to_string(),
             thinking: String::new(),
-            tools: Vec::new(),
+            tools: Vec::new(), questions: Vec::new(), interjections: Vec::new(), source_thread_id: String::new(), origin: Value::Null,
             account_id: acc.id.clone(),
             account_label: acc.label.clone(),
             provider: acc.provider.clone(),
@@ -3427,7 +4857,7 @@ impl AiClient {
             role: "assistant".into(),
             content: String::new(),
             thinking: String::new(),
-            tools: Vec::new(),
+            tools: Vec::new(), questions: Vec::new(), interjections: Vec::new(), source_thread_id: String::new(), origin: Value::Null,
             account_id: acc.id.clone(),
             account_label: acc.label.clone(),
             provider: acc.provider.clone(),
@@ -3442,14 +4872,24 @@ impl AiClient {
             media: Vec::new(),
         };
 
-        let (work_dir, mut extra_dirs, resume_session_id, history_context, eff_agent_id_opt, agent_sys_opt) = {
-            let Ok(mut st) = self.state.lock() else { return };
+        let (work_dir, mut extra_dirs, mut resume_session_id, history_context, eff_agent_id_opt, agent_sys_opt, compact_first) = {
+            let Ok(mut st) = self.state.lock() else { return false };
+            if !queue_id.is_empty() && !st.conversations.get(&conv_id)
+                .is_some_and(|c| c.queue.first().is_some_and(|item| item["id"] == queue_id)) {
+                return false;
+            }
+            if !parent_id.is_empty() {
+                if !st.conversations.contains_key(&parent_id) { return false; }
+                if !legacy_thread && !st.questions.can_start_thread(&st, &parent_id, &conv_id) {
+                    return false;
+                }
+            }
             if st.active_runs.contains_key(&conv_id) {
                 self.emit_ev(
                     "error",
                     json!({ "msg": "Aguarde a resposta atual terminar ou clique em Parar." }),
                 );
-                return;
+                return false;
             }
 
             // Descobre se esta conversa é a DM privada de um agente especializado
@@ -3512,7 +4952,8 @@ impl AiClient {
             };
 
             let agent_sys_opt = agent_opt.as_ref().map(|ag| {
-                let prompt = agents::build_agent_system_prompt(&self.base_dir, ag, &st.agents, &st.projects);
+                let mut prompt = agents::build_agent_system_prompt(&self.base_dir, ag, &st.agents, &st.projects);
+                prompt.push_str(&autonomy::chat_context(&st, ag, &conv_id));
                 // Marca notas da inbox como lidas depois de injetar neste turno
                 let mut inbox = agents::load_inbox(&self.base_dir, &ag.id);
                 if inbox.iter().any(|n| !n.read) {
@@ -3527,16 +4968,19 @@ impl AiClient {
             if let Some(ref ag) = agent_opt {
                 if let Some(a_mut) = st.agents.iter_mut().find(|x| x.id == ag.id) {
                     a_mut.last_active_at = now;
+                    a_mut.dm_unread = 0;
                     agents::save_agents(&self.base_dir, &st.agents);
                 }
             }
 
             if conv_id.is_empty() || !st.conversations.contains_key(&conv_id) {
-                conv_id = agent_opt
-                    .as_ref()
-                    .filter(|a| !a.dm_conv_id.is_empty())
-                    .map(|a| a.dm_conv_id.clone())
-                    .unwrap_or_else(|| new_id("conv"));
+                if parent_id.is_empty() {
+                    conv_id = agent_opt
+                        .as_ref()
+                        .filter(|a| !a.dm_conv_id.is_empty())
+                        .map(|a| a.dm_conv_id.clone())
+                        .unwrap_or_else(|| new_id("conv"));
+                }
                 let wd = if !proj_primary.is_empty() {
                     proj_primary.clone()
                 } else if !cwd.trim().is_empty() {
@@ -3549,7 +4993,8 @@ impl AiClient {
                     title: agent_opt
                         .as_ref()
                         .map(|a| a.name.clone())
-                        .unwrap_or_else(|| truncate_str(&title_source, 48)),
+                        .unwrap_or_default(),
+                    title_pending: Some(agent_opt.is_none() && parent_id.is_empty()),
                     project_id: eff_project_id.clone(),
                     agent_id: eff_agent_id.clone(),
                     account_id: acc.id.clone(),
@@ -3558,12 +5003,16 @@ impl AiClient {
                     cwd: wd,
                     perm_mode: perm_mode.clone(),
                     effort: effort_str.clone(),
+                    cli_tab_contract: 0,
                     cli_session_id: String::new(),
                     cli_session_account_id: String::new(),
+                    ctx_used: 0,
+                    ctx_window: 0,
                     pinned: false,
                     created_at: now,
                     updated_at: now,
-                    messages: Vec::new(),
+                    parent_id: parent_id.clone(),
+                    messages: Vec::new(), queue: Vec::new(),
                 };
                 st.conversations.insert(conv_id.clone(), c);
             }
@@ -3572,10 +5021,14 @@ impl AiClient {
             if conv.agent_id.is_empty() && !eff_agent_id.is_empty() {
                 conv.agent_id = eff_agent_id.clone();
             }
-            if conv.agent_id.is_empty() && (conv.messages.is_empty() || conv.title == "Nova conversa") {
-                conv.title = truncate_str(&title_source, 48);
-            } else if let Some(ref ag) = agent_opt {
+            if conv.title_pending == Some(true) && conv.messages.is_empty() {
+                conv.title = if trimmed.is_empty() { truncate_str(&title_source, 36) } else { titles::provisional(trimmed) };
+            } else if let Some(ref ag) = agent_opt.as_ref().filter(|_| !autonomy::is_secondary(&conv_id)) {
                 conv.title = ag.name.clone();
+            }
+            if !thread_title.is_empty() && conv.messages.is_empty() {
+                conv.title = truncate_str(&thread_title, 48);
+                conv.title_pending = Some(false);
             }
             if !eff_project_id.is_empty() && conv.project_id.is_empty() {
                 conv.project_id = eff_project_id.clone();
@@ -3585,6 +5038,12 @@ impl AiClient {
             } else if !cwd.trim().is_empty() {
                 conv.cwd = cwd.clone();
             }
+            let mut same_session = context::prepare(conv, &acc.id, &acc.provider, &chosen_model);
+            // Older Codex sessions can retain the original connector-only instructions.
+            // Keep the old session intact until the user approves and the new run succeeds.
+            if request_tab && acc.provider == "codex" && conv.cli_tab_contract == 0 {
+                same_session = false;
+            }
             conv.account_id = acc.id.clone();
             conv.provider = acc.provider.clone();
             conv.model = chosen_model.clone();
@@ -3592,10 +5051,31 @@ impl AiClient {
             conv.effort = effort_str.clone();
             conv.updated_at = now;
 
-            // Se estamos na mesma conta com sessão CLI válida, fazemos resume nativo!
-            // Se o usuário trocou de assinatura/provedor no meio da conversa, montamos um contexto limpo.
-            let same_session = !conv.cli_session_id.is_empty()
-                && conv.cli_session_account_id == acc.id;
+            // Teto de contexto da assinatura. Passou dele → antes do turno o Claude compacta a
+            // sessão (/compact); Codex/Antigravity recomeçam a sessão com um resumo do histórico
+            // recente. Sem isso, cada chamada reenviava a janela inteira e queimava o limite.
+            let ctx_limit = effective_ctx_limit(acc.ctx_limit, conv.ctx_window);
+            let mut compact_first: Option<(String, u64)> = None;
+            let mut rolled_over = false;
+            if same_session && ctx_limit > 0 && conv.ctx_used > 0 {
+                let threshold = match acc.provider.as_str() {
+                    "claude" => ctx_limit.saturating_mul(85) / 100,
+                    // o Codex já auto-compacta no teto; só intervimos se ele não conseguiu
+                    "codex" => ctx_limit.saturating_mul(105) / 100,
+                    _ => ctx_limit,
+                };
+                if conv.ctx_used >= threshold {
+                    if acc.provider == "claude" {
+                        compact_first = Some((conv.cli_session_id.clone(), conv.ctx_used));
+                    } else {
+                        same_session = false;
+                        rolled_over = true;
+                        conv.cli_session_id.clear();
+                        conv.cli_session_account_id.clear();
+                        conv.ctx_used = 0;
+                    }
+                }
+            }
 
             let resume = if same_session {
                 Some(conv.cli_session_id.clone())
@@ -3603,8 +5083,28 @@ impl AiClient {
                 None
             };
 
+            // Skills de projeto chamadas por /slug: lidas da pasta do projeto e anexadas à mensagem.
+            let project_skill_block = {
+                let mut folders: Vec<String> = Vec::new();
+                if !proj_primary.is_empty() {
+                    folders.push(proj_primary.clone());
+                } else if !conv.cwd.is_empty() {
+                    folders.push(conv.cwd.clone());
+                }
+                folders.extend(proj_extras.iter().cloned());
+                skills::render_project_invoked(&folders, trimmed)
+            };
             let user_turn_text = {
                 let att_block = media::format_attachments_prompt(&attachments, &acc.provider);
+                let att_block = if project_skill_block.is_empty() {
+                    att_block
+                } else if att_block.is_empty() {
+                    project_skill_block.clone()
+                } else {
+                    format!("{}
+
+{}", project_skill_block, att_block)
+                };
                 if att_block.is_empty() {
                     trimmed.to_string()
                 } else if trimmed.is_empty() {
@@ -3617,33 +5117,23 @@ impl AiClient {
                 }
             };
 
-            let ctx = if !same_session && !conv.messages.is_empty() {
-                let mut buf = String::from(
-                    "Contexto anterior desta conversa (o usuário trocou de modelo/assinatura agora):\n\n",
-                );
-                let start = conv.messages.len().saturating_sub(10);
-                for m in &conv.messages[start..] {
-                    let who = if m.role == "user" { "Usuário" } else { "Assistente" };
-                    let att_note = if !m.attachments.is_empty() {
-                        let names = m
-                            .attachments
-                            .iter()
-                            .map(|a| format!("{} ({})", a.name, a.path))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        format!("[Anexos: {}]\n", names)
-                    } else {
-                        String::new()
-                    };
-                    buf.push_str(&format!("{}: {}{}\n\n", who, att_note, truncate_str(&m.content, 1800)));
-                }
-                buf.push_str("Nova mensagem do usuário:\n");
-                buf.push_str(&user_turn_text);
-                buf
+            // O que o agente mandou sozinho não passou pela sessão da CLI: conta para ele agora.
+            let user_turn_text = if same_session {
+                autonomy::with_own_messages(&conv.messages, user_turn_text)
+            } else {
+                user_turn_text
+            };
+            let ctx = if acc.provider != "lmstudio" && !same_session && !conv.messages.is_empty() {
+                context::handoff(&conv.messages, &user_turn_text)
             } else {
                 user_turn_text
             };
 
+            if !queue_id.is_empty() {
+                let item = conv.queue.remove(0);
+                user_msg.source_thread_id = item["sourceThreadId"].as_str().unwrap_or_default().into();
+                turns::snapshot(conv, &self.emit);
+            }
             conv.messages.push(user_msg.clone());
             conv.messages.push(assistant_placeholder.clone());
             Self::save_conversation(&self.base_dir, conv);
@@ -3655,6 +5145,10 @@ impl AiClient {
             };
 
             let conv_clone = conv.clone();
+            st.active_runs.insert(conv_id.clone(), 0);
+            st.questions.begin(&conv_id, &assistant_msg_id);
+            st.questions.browser_turn(&conv_id, perm_mode != "readonly" &&
+                agent_opt.as_ref().is_none_or(|a| a.perm_mode != "readonly"));
             let list = Self::summaries_locked(&st);
             let has_agent = agent_opt.is_some();
             if has_agent {
@@ -3670,8 +5164,15 @@ impl AiClient {
                     "conv": conv_clone,
                     "userMsg": user_msg,
                     "assistantMsg": assistant_placeholder,
+                    "background": background,
                 }),
             );
+            if rolled_over {
+                self.emit_ev(
+                    "turnCompacted",
+                    json!({ "convId": conv_id, "auto": false, "ok": true, "rollover": true }),
+                );
+            }
             (
                 wd,
                 proj_extras,
@@ -3679,6 +5180,7 @@ impl AiClient {
                 ctx,
                 agent_opt.map(|a| a.id),
                 agent_sys_opt,
+                compact_first,
             )
         };
 
@@ -3692,85 +5194,109 @@ impl AiClient {
         let state = self.state.clone();
         let base_dir = self.base_dir.clone();
         let mcp = self.mcp.clone();
+        let client = self.clone();
 
         std::thread::spawn(move || {
             let started_at = now_millis();
-            let result = if acc.provider == "antigravity" {
-                Self::run_antigravity_turn(
-                    &state,
-                    &base_dir,
-                    &emit,
-                    &mcp,
-                    &conv_id,
-                    &assistant_msg_id,
-                    &acc,
-                    &chosen_model,
-                    &work_dir,
-                    &extra_dirs,
-                    &perm_mode,
-                    &effort,
-                    resume_session_id.as_deref(),
-                    &history_context,
-                    &attachments,
-                    eff_agent_id_opt.as_deref(),
-                    agent_sys_opt.as_deref(),
-                )
-            } else if acc.provider == "claude" {
-                Self::run_claude_turn(
-                    &state,
-                    &base_dir,
-                    &emit,
-                    &mcp,
-                    &conv_id,
-                    &assistant_msg_id,
-                    &acc,
-                    &chosen_model,
-                    &work_dir,
-                    &extra_dirs,
-                    &perm_mode,
-                    &effort,
-                    resume_session_id.as_deref(),
-                    &history_context,
-                    &attachments,
-                    eff_agent_id_opt.as_deref(),
-                    agent_sys_opt.as_deref(),
-                )
-            } else {
-                Self::run_codex_turn(
-                    &state,
-                    &base_dir,
-                    &emit,
-                    &mcp,
-                    &conv_id,
-                    &assistant_msg_id,
-                    &acc,
-                    &chosen_model,
-                    &work_dir,
-                    &extra_dirs,
-                    &perm_mode,
-                    &effort,
-                    resume_session_id.as_deref(),
-                    &history_context,
-                    &attachments,
-                    eff_agent_id_opt.as_deref(),
-                    agent_sys_opt.as_deref(),
-                )
+            let mut stopped_early = false;
+            if let Some((sid, pre)) = compact_first {
+                match Self::compact_claude_session(
+                    &state, &base_dir, &emit, &conv_id, &acc, &chosen_model, &work_dir, &sid, pre,
+                ) {
+                    Ok(new_sid) => {
+                        resume_session_id = Some(new_sid.clone());
+                        if let Ok(mut st) = state.lock() {
+                            if let Some(c) = st.conversations.get_mut(&conv_id) {
+                                c.cli_session_id = new_sid;
+                                c.ctx_used = 0;
+                                Self::save_conversation(&base_dir, c);
+                            }
+                        }
+                    }
+                    Err(e) if e == "stopped" => stopped_early = true,
+                    // Segue o turno: a auto-compactação da CLI (teto via env) ainda protege.
+                    Err(_) => {}
+                }
+            }
+            let mut acc = acc;
+            let mut assistant_msg_id = assistant_msg_id;
+            let mut prompt = history_context;
+            let mut rotation = if request_tab { None } else { rotation };
+            let tab_result = if request_tab && !stopped_early {
+                let channel = state.lock().ok().and_then(|st| st.questions.channel(&conv_id, &assistant_msg_id));
+                channel.ok_or_else(|| "Compartilhamento indisponível nesta conversa.".to_string())
+                    .and_then(|ch| questions::request_personal_tab(&ch))
+                    .map(|()| prompt.push_str("\n\n[Solas] A aba já foi compartilhada neste turno. Use solas_browser action=list e observe a aba kind=shared, respeitando a permissão concedida. Não repita request_tab nem use conectores para este pedido. Se a aba não estiver disponível, informe isso e pare."))
+            } else { Ok(()) };
+            let (result, tool_order) = loop {
+                let progress = rotation.as_ref().map(|_| Arc::new(Mutex::new(rotation::Progress::default())));
+                let capture = rotation::capture(&emit, &assistant_msg_id, progress.clone());
+                let (events, order) = wrap_tool_order(&state, &capture, &assistant_msg_id);
+                let attempt = if let Err(reason) = &tab_result {
+                    Err(reason.clone())
+                } else if stopped_early {
+                    Err("Interrompido durante a compactação do contexto.".to_string())
+                } else {
+                    let run = match acc.provider.as_str() {
+                        "lmstudio" => Self::run_lm_turn,
+                        "claude" => Self::run_claude_turn,
+                        "antigravity" => Self::run_antigravity_turn,
+                        _ => Self::run_codex_turn,
+                    };
+                    run(
+                        &state,
+                        &base_dir,
+                        &events,
+                        &mcp,
+                        &conv_id,
+                        &assistant_msg_id,
+                        &acc,
+                        &chosen_model,
+                        &work_dir,
+                        &extra_dirs,
+                        &perm_mode,
+                        &effort,
+                        resume_session_id.as_deref(),
+                        &prompt,
+                        &attachments,
+                        eff_agent_id_opt.as_deref(),
+                        agent_sys_opt.as_deref(),
+                    )
+                };
+                let Some(pool) = rotation.as_mut().filter(|_| attempt.as_ref().is_err_and(|e| rotation::exhausted(e))) else {
+                    break (attempt, order);
+                };
+                let progress = progress.and_then(|p| p.lock().ok().map(|mut p| std::mem::take(&mut *p))).unwrap_or_default();
+                let Some((next, mid, continuation)) = pool.advance(
+                    &client, &conv_id, &assistant_msg_id, &acc, &assistant_placeholder,
+                    progress, context::current_request(&prompt),
+                ) else { break (attempt, order) };
+                client.op_refresh_quota(acc.id.clone(), true);
+                acc = next;
+                assistant_msg_id = mid;
+                resume_session_id = None;
+                prompt = continuation;
             };
 
             let elapsed = now_millis().saturating_sub(started_at);
 
             if let Ok(mut st) = state.lock() {
-                st.active_runs.remove(&conv_id);
+                // Um novo turno pode ter começado depois de Parar.
+                if !st.conversations.get(&conv_id).and_then(|c| c.messages.last()).is_some_and(|m| m.id == assistant_msg_id) {
+                    return;
+                }
+                let stopped = st.active_runs.remove(&conv_id).is_none();
+                st.live.remove(&conv_id);
+                st.questions.end(&conv_id, &emit);
                 if let Some(conv) = st.conversations.get_mut(&conv_id) {
                     if let Ok(ref outcome) = result {
-                        if !outcome.session_id.is_empty() {
-                            conv.cli_session_id = outcome.session_id.clone();
-                            conv.cli_session_account_id = acc.id.clone();
-                        }
+                        context::record(conv, &acc.id, &chosen_model, outcome);
                     }
                     if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == assistant_msg_id) {
                         msg.duration_ms = elapsed;
+                        let cancelled_question = stopped && !msg.content.is_empty();
                         match &result {
+                            _ if cancelled_question => {}
                             Ok(o) => {
                                 if !o.final_text.is_empty() {
                                     msg.content = o.final_text.clone();
@@ -3779,6 +5305,7 @@ impl AiClient {
                                     msg.thinking = o.thinking.clone();
                                 }
                                 msg.tools = o.tools.clone();
+                                apply_tool_order(&mut msg.tools, &tool_order);
                                 msg.media = o.media.clone();
                                 msg.tokens_in = o.tokens_in;
                                 msg.tokens_out = o.tokens_out;
@@ -3791,6 +5318,8 @@ impl AiClient {
                             }
                         }
                     }
+                    for item in &mut conv.queue { item["sending"] = json!(false); }
+                    turns::snapshot(conv, &emit);
                     conv.updated_at = now_secs();
                     Self::save_conversation(&base_dir, conv);
                     let final_msg = conv
@@ -3798,18 +5327,29 @@ impl AiClient {
                         .iter()
                         .find(|m| m.id == assistant_msg_id)
                         .cloned();
+                    let (ctx_used, ctx_window) = (conv.ctx_used, conv.ctx_window);
+                    let turn_error = final_msg.as_ref().and_then(|m| m.error.clone());
+                    let success = !stopped && turn_error.is_none();
+                    let reply = final_msg.as_ref().map(|m| m.content.as_str()).unwrap_or_default();
+                    let returned = questions::finish_child(&mut st, &base_dir, &emit, &conv_id, reply, success);
                     let list = Self::summaries_locked(&st);
-                    drop(st);
                     Self::emit_ev_cb(
                         &emit,
                         "turnDone",
                         json!({
                             "convId": conv_id,
                             "msg": final_msg,
-                            "error": result.err(),
+                            "error": turn_error,
+                            "ctxUsed": ctx_used,
+                            "ctxWindow": ctx_window,
                         }),
                     );
                     Self::emit_ev_cb(&emit, "conversations", json!({ "conversations": list }));
+                    drop(st);
+                    if legacy_thread && !returned && !stopped {
+                        client.return_legacy(&parent_id, &conv_id, &thread_title, reply);
+                    }
+                    if success { client.drain_next(&conv_id); }
                 }
             }
 
@@ -3823,6 +5363,7 @@ impl AiClient {
             // Atualiza quota real dessa assinatura após o uso!
             Self::refresh_quota_worker(state, base_dir, emit, acc.id, true);
         });
+        true
     }
 
     // ───────────────────────────── agendamentos (automações) ─────────────────────────────
@@ -3900,6 +5441,7 @@ impl AiClient {
             prompt,
             enabled,
             schedule: spec,
+            agent_id: v["agentId"].as_str().unwrap_or("").trim().to_string(),
             account_id: v["accountId"].as_str().unwrap_or("").trim().to_string(),
             model: v["model"].as_str().unwrap_or("").trim().to_string(),
             effort: v["effort"].as_str().unwrap_or("medium").trim().to_string(),
@@ -3933,14 +5475,7 @@ impl AiClient {
         );
 
         if run_now {
-            Self::execute_scheduled_task_static(
-                self.state.clone(),
-                self.base_dir.clone(),
-                self.emit.clone(),
-                self.mcp.clone(),
-                task_id,
-                "manual",
-            );
+            Self::execute_scheduled_task_static(self.clone(), task_id, "manual");
         }
     }
 
@@ -3976,6 +5511,7 @@ impl AiClient {
                     t.enabled = en;
                 }
                 t.schedule = spec;
+                t.agent_id = v["agentId"].as_str().unwrap_or("").trim().to_string();
                 t.account_id = v["accountId"].as_str().unwrap_or("").trim().to_string();
                 t.model = v["model"].as_str().unwrap_or("").trim().to_string();
                 t.effort = v["effort"].as_str().unwrap_or("medium").trim().to_string();
@@ -4008,14 +5544,7 @@ impl AiClient {
                 json!({ "id": id, "created": false, "task": task }),
             );
             if run_now {
-                Self::execute_scheduled_task_static(
-                    self.state.clone(),
-                    self.base_dir.clone(),
-                    self.emit.clone(),
-                    self.mcp.clone(),
-                    id,
-                    "manual",
-                );
+                Self::execute_scheduled_task_static(self.clone(), id, "manual");
             }
         }
     }
@@ -4079,6 +5608,107 @@ impl AiClient {
         }
     }
 
+    fn hub_runs_cb(&self) -> server::OnRuns {
+        Self::make_hub_runs_cb(self.state.clone(), self.base_dir.clone(), self.emit.clone())
+    }
+
+    fn make_hub_runs_cb(state: Arc<Mutex<InnerState>>, base_dir: PathBuf, emit: EventCallback) -> server::OnRuns {
+        Arc::new(move |runs: Vec<Value>| Self::apply_hub_runs(&state, &base_dir, &emit, runs))
+    }
+
+    /// Execuções concluídas no Solas AI Hub viram conversas no PC (e entram no histórico do agendado).
+    fn apply_hub_runs(state: &Arc<Mutex<InnerState>>, base_dir: &Path, emit: &EventCallback, runs: Vec<Value>) {
+        let accounts = Self::load_accounts(base_dir);
+        let Ok(mut st) = state.lock() else { return };
+        let mut notes = Vec::new();
+        for r in runs {
+            let s = |k: &str| r[k].as_str().unwrap_or("").to_string();
+            let started = r["startedAt"].as_u64().unwrap_or_else(now_secs);
+            let finished = r["finishedAt"].as_u64().unwrap_or(started);
+            let acc = accounts.iter().find(|a| a.id == s("accountId"));
+            let provider = acc.map(|a| a.provider.clone()).unwrap_or_else(|| s("provider"));
+            let label = acc.map(|a| a.label.clone()).unwrap_or_default();
+            let err = r["error"].as_str().map(String::from);
+            let sched = st.schedules.iter().find(|t| t.id == s("scheduleId")).cloned();
+            let agent = st.agents.iter().find(|a| a.id == s("agentId")).cloned();
+            let output = s("output");
+            let silent = agent.is_some() && err.is_none() && autonomy::is_silent(&output);
+            let conv_id = new_id(if agent.is_some() { "run" } else { "conv" });
+            let mk = |role: &str, content: String, ts: u64, error: Option<String>| AiMessage {
+                id: new_id("msg"), role: role.into(), content, thinking: String::new(), tools: Vec::new(), questions: Vec::new(), interjections: Vec::new(), source_thread_id: String::new(), origin: Value::Null,
+                account_id: s("accountId"), account_label: label.clone(), provider: provider.clone(), model: s("model"),
+                effort: s("effort"), ts, duration_ms: finished.saturating_sub(started) * 1000,
+                tokens_in: r["tokensIn"].as_u64().unwrap_or(0), tokens_out: r["tokensOut"].as_u64().unwrap_or(0),
+                error, attachments: Vec::new(), media: Vec::new(),
+            };
+            let conv = AiConversation {
+                id: conv_id.clone(),
+                title: truncate_str(&format!("🖥 {} · {}", s("name"), scheduler::format_local_short(started)), 60),
+                title_pending: Some(false),
+                project_id: sched.as_ref().map(|t| t.project_id.clone()).unwrap_or_default(),
+                agent_id: s("agentId"),
+                account_id: s("accountId"),
+                provider: provider.clone(),
+                model: s("model"),
+                cwd: String::new(),
+                perm_mode: "agent".into(),
+                effort: s("effort"),
+                cli_tab_contract: 0,
+                cli_session_id: String::new(),
+                cli_session_account_id: String::new(),
+                ctx_used: 0,
+                ctx_window: 0,
+                pinned: false,
+                created_at: started,
+                updated_at: finished,
+                parent_id: String::new(),
+                queue: Vec::new(), messages: vec![
+                    mk("user", s("prompt"), started, None),
+                    mk("assistant", s("output"), finished, err.clone()),
+                ],
+            };
+            if let Some(ref ag) = agent {
+                autonomy::hub_delivery(base_dir, ag, r["memories"].as_array(), (!silent).then(|| (
+                    err.as_ref().map(|e| format!("Tentei rodar **{}** no servidor, mas falhou: {}", s("name"), e)).unwrap_or(output),
+                    json!({ "kind": "routine", "name": s("name"), "convId": conv_id }), conv.messages[1].clone(),
+                )));
+            }
+            let conv_id = if silent { String::new() } else { conv_id };
+            if !silent {
+                Self::save_conversation(base_dir, &conv);
+                st.conversations.insert(conv_id.clone(), conv);
+            }
+            if let Some(t) = st.schedules.iter_mut().find(|t| t.id == s("scheduleId")) {
+                t.last_run_at = Some(finished);
+                t.last_status = if err.is_some() { "error".into() } else { "ok".into() };
+                t.last_error = err.clone();
+                t.last_conv_id = (!silent).then(|| conv_id.clone());
+                t.run_count += 1;
+                if t.schedule.kind == "once" {
+                    t.enabled = false;
+                    t.next_run_at = None;
+                } else {
+                    t.next_run_at = scheduler::compute_next_run(&t.schedule, now_secs());
+                }
+                t.runs.insert(0, scheduler::ScheduledRunRecord {
+                    id: s("id"), started_at: started, finished_at: finished,
+                    duration_ms: finished.saturating_sub(started) * 1000,
+                    status: t.last_status.clone(), trigger: "schedule".into(), conv_id: conv_id.clone(),
+                    summary: truncate_str(&s("output"), 280), error: err.clone(), provider: provider.clone(),
+                    model: s("model"), tokens_in: r["tokensIn"].as_u64().unwrap_or(0), tokens_out: r["tokensOut"].as_u64().unwrap_or(0),
+                });
+                t.runs.truncate(scheduler::MAX_RUN_HISTORY);
+            }
+            if agent.is_none() { notes.push(json!({ "convId": conv_id, "name": s("name"), "status": if err.is_some() { "error" } else { "ok" } })); }
+        }
+        scheduler::save_schedules(base_dir, &st.schedules);
+        let conv_list = Self::summaries_locked(&st);
+        Self::emit_schedules_cb(emit, &st);
+        drop(st);
+        Self::emit_ev_cb(emit, "conversations", json!({ "conversations": conv_list }));
+        Self::emit_ev_cb(emit, "hubRuns", json!({ "runs": notes }));
+    }
+
     fn spawn_scheduler_loop(
         state: Arc<Mutex<InnerState>>,
         base_dir: PathBuf,
@@ -4101,10 +5731,12 @@ impl AiClient {
                     if tick % 5 != 0 {
                         continue;
                     }
+                    // Com o Solas AI Hub ligado, os agendados rodam no servidor; o PC não dispara nem altera nada
+                    let on_hub = server::schedules_on_hub(&base_dir);
                     let now = now_secs();
-                    let due_ids: Vec<String> = {
+                    let due_ids = {
                         let Ok(mut st) = state.lock() else { continue };
-                        let mut due = Vec::new();
+                        let mut due: Vec<(String, u64, bool)> = Vec::new();
                         let mut changed = false;
                         let InnerState {
                             schedules,
@@ -4112,7 +5744,7 @@ impl AiClient {
                             ..
                         } = &mut *st;
                         for t in schedules.iter_mut() {
-                            if !t.enabled {
+                            if !t.enabled || (on_hub && !server::runs_on_pc(t)) {
                                 continue;
                             }
                             if active_schedule_runs.contains_key(&t.id) {
@@ -4120,7 +5752,7 @@ impl AiClient {
                             }
                             if let Some(next_at) = t.next_run_at {
                                 if next_at <= now {
-                                    due.push(t.id.clone());
+                                    due.push((t.id.clone(), next_at, on_hub && !t.agent_id.is_empty()));
                                     // Avança o próximo disparo imediatamente para evitar disparo duplo
                                     if t.schedule.kind == "once" {
                                         t.enabled = false;
@@ -4145,28 +5777,37 @@ impl AiClient {
                         due
                     };
 
-                    for id in due_ids {
-                        Self::execute_scheduled_task_static(
-                            state.clone(),
-                            base_dir.clone(),
-                            emit.clone(),
-                            mcp.clone(),
-                            id,
-                            "schedule",
-                        );
+                    for (id, at, shared) in due_ids {
+                        let client = Self {
+                            state: state.clone(), base_dir: base_dir.clone(), emit: emit.clone(),
+                            mcp: mcp.clone(), shutdown_flag: shutdown_flag.clone(),
+                        };
+                        if !shared {
+                            Self::execute_scheduled_task_static(client, id, "schedule");
+                            continue;
+                        }
+                        // PC e servidor dividem a rotina: só roda aqui se o Hub não rodou este horário.
+                        std::thread::spawn(move || if server::claim(&client.base_dir, &id, at) {
+                            Self::execute_scheduled_task_static(client, id, "schedule");
+                        });
                     }
                 }
             });
     }
 
-    fn execute_scheduled_task_static(
-        state: Arc<Mutex<InnerState>>,
-        base_dir: PathBuf,
-        emit: EventCallback,
-        mcp: Arc<mcp::McpManager>,
-        task_id: String,
-        trigger: &str,
-    ) {
+    fn execute_scheduled_task_static(client: Self, task_id: String, trigger: &str) {
+        let task = client.state.lock().ok()
+            .and_then(|st| st.schedules.iter().find(|t| t.id == task_id).cloned());
+        if let Some(task) = task {
+            Self::execute_task(client, task, trigger, Value::Null);
+        }
+    }
+
+    /// Roda uma tarefa agendada ou um disparo do radar. Com agente dono, usa o SOUL, a memória e o
+    /// cérebro dele numa conversa `run_…` própria e entrega o resultado na DM.
+    fn execute_task(client: Self, task: scheduler::ScheduledTask, trigger: &str, origin: Value) {
+        let task_id = task.id.clone();
+        let Self {state, base_dir, emit, mcp, ..} = client.clone();
         let trigger_str = trigger.to_string();
         let started_secs = now_secs();
 
@@ -4181,18 +5822,24 @@ impl AiClient {
                 );
                 return;
             }
-            let Some(task_idx) = st.schedules.iter().position(|x| x.id == task_id) else {
-                return;
-            };
-            let task = st.schedules[task_idx].clone();
+            let agent = st.agents.iter().find(|a| !task.agent_id.is_empty() && a.id == task.agent_id).cloned();
+            let mut task = task;
+            if let Some(ref ag) = agent {
+                autonomy::adopt(&mut task, ag, &st.accounts);
+            }
+            let orphan = agent.is_none() && !task.agent_id.is_empty();
 
             // Resolve assinatura (escolhida ou primeira conectada)
-            let acc_opt = if !task.account_id.is_empty() {
+            let acc_opt = if orphan {
+                None
+            } else if !task.account_id.is_empty() {
                 st.accounts
                     .iter()
-                    .find(|a| a.id == task.account_id && a.status == "connected")
+                    .find(|a| a.id == task.account_id && a.status == "connected"
+                        && (a.provider != "lmstudio" || task.model.is_empty() || a.models.iter().any(|m| m.id == task.model)))
                     .cloned()
                     .or_else(|| {
+                        if task.account_id.starts_with("lmstudio-") { return None; }
                         st.accounts
                             .iter()
                             .find(|a| a.status == "connected")
@@ -4206,7 +5853,11 @@ impl AiClient {
             };
 
             let Some(acc) = acc_opt else {
-                let err_msg = "Nenhuma assinatura de IA conectada para executar a tarefa agendada.".to_string();
+                let err_msg = if orphan {
+                    "O agente dono desta tarefa foi removido. Escolha outro agente na edição.".to_string()
+                } else {
+                    "Nenhuma assinatura de IA conectada para executar a tarefa agendada.".to_string()
+                };
                 let rec = scheduler::ScheduledRunRecord {
                     id: new_id("run"),
                     started_at: started_secs,
@@ -4222,7 +5873,7 @@ impl AiClient {
                     tokens_in: 0,
                     tokens_out: 0,
                 };
-                if let Some(t) = st.schedules.get_mut(task_idx) {
+                if let Some(t) = st.schedules.iter_mut().find(|t| t.id == task_id) {
                     t.last_run_at = Some(started_secs);
                     t.last_status = "error".into();
                     t.last_error = Some(err_msg.clone());
@@ -4256,7 +5907,7 @@ impl AiClient {
                     .map(|m| m.id.clone())
                     .unwrap_or_else(|| {
                         if acc.provider == "claude" {
-                            "claude-opus-5-5".into()
+                            "claude-opus-5-6".into()
                         } else {
                             "gpt-6.2-sol".into()
                         }
@@ -4274,6 +5925,10 @@ impl AiClient {
                     .unwrap_or_default()
             } else {
                 Vec::new()
+            };
+            let proj_folders = match agent {
+                Some(ref ag) => autonomy::agent_folders(&base_dir, ag, &st.projects, proj_folders),
+                None => proj_folders,
             };
             let proj_primary = proj_folders.first().cloned().unwrap_or_default();
             let proj_extras: Vec<String> = proj_folders.into_iter().skip(1).collect();
@@ -4294,7 +5949,7 @@ impl AiClient {
             let conv_id = if reuse_existing {
                 task.persistent_conv_id.clone()
             } else {
-                let cid = new_id("conv");
+                let cid = new_id(if agent.is_some() { "run" } else { "conv" });
                 let title = if task.session_mode == "reuse" {
                     truncate_str(&task.name, 48)
                 } else {
@@ -4306,20 +5961,25 @@ impl AiClient {
                 let c = AiConversation {
                     id: cid.clone(),
                     title,
+                    title_pending: Some(false),
                     project_id: task.project_id.clone(),
-                    agent_id: String::new(),
+                    agent_id: task.agent_id.clone(),
                     account_id: acc.id.clone(),
                     provider: acc.provider.clone(),
                     model: chosen_model.clone(),
                     cwd: work_dir.clone(),
                     perm_mode: task.perm_mode.clone(),
                     effort: effort_str.clone(),
+                    cli_tab_contract: 0,
                     cli_session_id: String::new(),
                     cli_session_account_id: String::new(),
+                    ctx_used: 0,
+                    ctx_window: 0,
                     pinned: false,
                     created_at: started_secs,
                     updated_at: started_secs,
-                    messages: Vec::new(),
+                    parent_id: String::new(),
+                    messages: Vec::new(), queue: Vec::new(),
                 };
                 st.conversations.insert(cid.clone(), c);
                 cid
@@ -4330,7 +5990,7 @@ impl AiClient {
                 role: "user".into(),
                 content: task.prompt.clone(),
                 thinking: String::new(),
-                tools: Vec::new(),
+                tools: Vec::new(), questions: Vec::new(), interjections: Vec::new(), source_thread_id: String::new(), origin: Value::Null,
                 account_id: acc.id.clone(),
                 account_label: acc.label.clone(),
                 provider: acc.provider.clone(),
@@ -4351,7 +6011,7 @@ impl AiClient {
                 role: "assistant".into(),
                 content: String::new(),
                 thinking: String::new(),
-                tools: Vec::new(),
+                tools: Vec::new(), questions: Vec::new(), interjections: Vec::new(), source_thread_id: String::new(), origin: Value::Null,
                 account_id: acc.id.clone(),
                 account_label: acc.label.clone(),
                 provider: acc.provider.clone(),
@@ -4367,7 +6027,7 @@ impl AiClient {
             };
 
             let conv = st.conversations.get_mut(&conv_id).unwrap();
-            let same_session = !conv.cli_session_id.is_empty() && conv.cli_session_account_id == acc.id;
+            let same_session = context::prepare(conv, &acc.id, &acc.provider, &chosen_model);
             let resume_session_id = if same_session {
                 Some(conv.cli_session_id.clone())
             } else {
@@ -4388,6 +6048,11 @@ impl AiClient {
             } else {
                 task.prompt.clone()
             };
+            let prompt_with_ctx = if agent.is_some() {
+                format!("{}{}", autonomy::RUN_RULES, prompt_with_ctx)
+            } else {
+                prompt_with_ctx
+            };
 
             conv.account_id = acc.id.clone();
             conv.provider = acc.provider.clone();
@@ -4401,6 +6066,11 @@ impl AiClient {
             Self::save_conversation(&base_dir, conv);
             let conv_clone = conv.clone();
 
+            let agent_sys = agent.as_ref().map(|ag| {
+                let mut p = agents::build_agent_system_prompt(&base_dir, ag, &st.agents, &st.projects);
+                p.push_str(&autonomy::chat_context(&st, ag, &conv_id));
+                p
+            });
             st.active_schedule_runs.insert(task_id.clone(), conv_id.clone());
             if let Some(t) = st.schedules.iter_mut().find(|x| x.id == task_id) {
                 t.last_status = "running".into();
@@ -4449,6 +6119,7 @@ impl AiClient {
                 assistant_msg_id,
                 resume_session_id,
                 prompt_with_ctx,
+                agent_sys,
             )
         };
 
@@ -4463,11 +6134,18 @@ impl AiClient {
             assistant_msg_id,
             resume_session_id,
             prompt_with_ctx,
+            agent_sys,
         ) = prepared;
+        let agent_id = task.agent_id.clone();
 
         std::thread::spawn(move || {
             let started_ms = now_millis();
-            let result = if acc.provider == "antigravity" {
+            let (emit, tool_order) = wrap_tool_order(&state, &emit, &assistant_msg_id);
+            let aid = Some(agent_id.as_str()).filter(|s| !s.is_empty());
+            let result = if acc.provider == "lmstudio" {
+                Self::run_lm_turn(&state, &base_dir, &emit, &mcp, &conv_id, &assistant_msg_id,
+                    &acc, &chosen_model, &work_dir, &[], "readonly", "", None, &prompt_with_ctx, &[], aid, agent_sys.as_deref())
+            } else if acc.provider == "antigravity" {
                 Self::run_antigravity_turn(
                     &state,
                     &base_dir,
@@ -4484,8 +6162,8 @@ impl AiClient {
                     resume_session_id.as_deref(),
                     &prompt_with_ctx,
                     &[],
-                    None,
-                    None,
+                    aid,
+                    agent_sys.as_deref(),
                 )
             } else if acc.provider == "claude" {
                 Self::run_claude_turn(
@@ -4504,8 +6182,8 @@ impl AiClient {
                     resume_session_id.as_deref(),
                     &prompt_with_ctx,
                     &[],
-                    None,
-                    None,
+                    aid,
+                    agent_sys.as_deref(),
                 )
             } else {
                 Self::run_codex_turn(
@@ -4524,8 +6202,8 @@ impl AiClient {
                     resume_session_id.as_deref(),
                     &prompt_with_ctx,
                     &[],
-                    None,
-                    None,
+                    aid,
+                    agent_sys.as_deref(),
                 )
             };
 
@@ -4544,10 +6222,7 @@ impl AiClient {
 
                     if let Some(conv) = st.conversations.get_mut(&conv_id) {
                         if let Ok(ref outcome) = result {
-                            if !outcome.session_id.is_empty() {
-                                conv.cli_session_id = outcome.session_id.clone();
-                                conv.cli_session_account_id = acc.id.clone();
-                            }
+                            context::record(conv, &acc.id, &chosen_model, outcome);
                         }
                         if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == assistant_msg_id) {
                             msg.duration_ms = elapsed;
@@ -4560,6 +6235,7 @@ impl AiClient {
                                         msg.thinking = o.thinking.clone();
                                     }
                                     msg.tools = o.tools.clone();
+                                apply_tool_order(&mut msg.tools, &tool_order);
                                     msg.media = o.media.clone();
                                     msg.tokens_in = o.tokens_in;
                                     msg.tokens_out = o.tokens_out;
@@ -4595,6 +6271,10 @@ impl AiClient {
                     }
                 };
 
+                // Rotina de agente: resultado vai para a DM; "nada a dizer" não vira mensagem nem conversa.
+                let answer = final_msg.as_ref().map(|m| m.content.clone()).unwrap_or_default();
+                let silent = aid.is_some() && status_str == "ok" && autonomy::is_silent(&answer);
+                let summary_str = if silent { "Sem novidades".to_string() } else { summary_str };
                 let rec = scheduler::ScheduledRunRecord {
                     id: new_id("run"),
                     started_at: started_secs,
@@ -4625,6 +6305,8 @@ impl AiClient {
                     t.runs.truncate(scheduler::MAX_RUN_HISTORY);
                 }
                 scheduler::save_schedules(&base_dir, &st.schedules);
+                let (ctx_used, ctx_window) = st.conversations.get(&conv_id)
+                    .map(|c| (c.ctx_used, c.ctx_window)).unwrap_or_default();
                 let conv_list = Self::summaries_locked(&st);
                 Self::emit_schedules_cb(&emit, &st);
                 drop(st);
@@ -4635,6 +6317,8 @@ impl AiClient {
                     json!({
                         "convId": conv_id,
                         "msg": final_msg,
+                        "ctxUsed": ctx_used,
+                        "ctxWindow": ctx_window,
                         "error": err_opt,
                     }),
                 );
@@ -4650,9 +6334,20 @@ impl AiClient {
                         "summary": summary_str,
                         "error": err_opt,
                         "durationMs": elapsed,
+                        "agentId": agent_id,
+                        "silent": silent,
                         "notify": notify_flag,
                     }),
                 );
+                if status_str == "ok" {client.drain_next(&conv_id);}
+                if aid.is_some() && status_str != "stopped" {
+                    let text = match &err_opt {
+                        Some(e) => format!("Tentei rodar **{}**, mas falhou: {}", task_name_cur, e),
+                        None => answer,
+                    };
+                    client.finish_agent_run(&agent_id, &conv_id, &task, &trigger_str, origin, text, silent,
+                        final_msg.as_ref(), notify_flag);
+                }
             }
 
             Self::refresh_quota_worker(state, base_dir, emit, acc.id, true);
@@ -4766,6 +6461,7 @@ impl AiClient {
                 created_at: now,
                 updated_at: now,
                 last_active_at: now,
+                dm_unread: 0,
             };
 
             // Cria conversa de DM privada imediatamente usando a pasta própria de trabalho do agente
@@ -4774,6 +6470,7 @@ impl AiClient {
             let dm_conv = AiConversation {
                 id: dm_conv_id.clone(),
                 title: agent.name.clone(),
+                title_pending: Some(false),
                 project_id: String::new(),
                 agent_id: agent.id.clone(),
                 account_id,
@@ -4782,12 +6479,16 @@ impl AiClient {
                 cwd: work_dir,
                 perm_mode,
                 effort,
+                cli_tab_contract: 0,
                 cli_session_id: String::new(),
                 cli_session_account_id: String::new(),
+                ctx_used: 0,
+                ctx_window: 0,
                 pinned: false,
                 created_at: now,
                 updated_at: now,
-                messages: Vec::new(),
+                parent_id: String::new(),
+                messages: Vec::new(), queue: Vec::new(),
             };
             Self::save_conversation(&self.base_dir, &dm_conv);
             st.conversations.insert(dm_conv_id, dm_conv);
@@ -4901,6 +6602,7 @@ impl AiClient {
                 if model_changed {
                     conv.cli_session_id.clear();
                     conv.cli_session_account_id.clear();
+                    conv.ctx_used = 0;
                 }
                 Self::save_conversation(&self.base_dir, conv);
             }
@@ -4929,6 +6631,8 @@ impl AiClient {
                 if let Some(pid) = st.active_runs.remove(&removed.dm_conv_id) {
                     kill_process_tree(pid);
                 }
+                st.live.remove(&removed.dm_conv_id);
+                st.questions.end(&removed.dm_conv_id, &self.emit);
                 st.conversations.remove(&removed.dm_conv_id);
                 Self::delete_conversation_file(&self.base_dir, &removed.dm_conv_id);
             }
@@ -4956,43 +6660,12 @@ impl AiClient {
             let Some(pos) = st.agents.iter().position(|a| a.id == id) else {
                 return;
             };
-            if st.agents[pos].dm_conv_id.is_empty() {
-                st.agents[pos].dm_conv_id = new_id("conv");
+            if st.agents[pos].dm_unread > 0 {
+                st.agents[pos].dm_unread = 0;
                 agents::save_agents(&self.base_dir, &st.agents);
+                Self::emit_agents_cb(&self.emit, &self.base_dir, &st);
             }
-            let ag = st.agents[pos].clone();
-            let cid = ag.dm_conv_id.clone();
-
-            let work_dir = agents::ensure_agent_workspace(&self.base_dir, &ag.id);
-            if !st.conversations.contains_key(&cid) {
-                let now = now_secs();
-                let conv = AiConversation {
-                    id: cid.clone(),
-                    title: ag.name.clone(),
-                    project_id: String::new(),
-                    agent_id: ag.id.clone(),
-                    account_id: ag.account_id.clone(),
-                    provider: ag.provider.clone(),
-                    model: ag.model.clone(),
-                    cwd: work_dir,
-                    perm_mode: ag.perm_mode.clone(),
-                    effort: ag.effort.clone(),
-                    cli_session_id: String::new(),
-                    cli_session_account_id: String::new(),
-                    pinned: false,
-                    created_at: now,
-                    updated_at: now,
-                    messages: Vec::new(),
-                };
-                Self::save_conversation(&self.base_dir, &conv);
-                st.conversations.insert(cid.clone(), conv);
-            } else if let Some(conv) = st.conversations.get_mut(&cid) {
-                if conv.cwd != work_dir {
-                    conv.cwd = work_dir;
-                    Self::save_conversation(&self.base_dir, conv);
-                }
-            }
-
+            let cid = Self::ensure_dm_locked(&self.base_dir, &mut st, pos);
             let conv = st.conversations.get(&cid).cloned().unwrap();
             let running = st.active_runs.contains_key(&cid);
             drop(st);
@@ -5012,10 +6685,15 @@ impl AiClient {
             if let Some(pid) = st.active_runs.remove(&cid) {
                 kill_process_tree(pid);
             }
+            st.live.remove(&cid);
+            st.questions.end(&cid, &self.emit);
             if let Some(conv) = st.conversations.get_mut(&cid) {
+                conv.queue.clear();
+                turns::snapshot(conv, &self.emit);
                 conv.messages.clear();
                 conv.cli_session_id.clear();
                 conv.cli_session_account_id.clear();
+                conv.ctx_used = 0;
                 conv.updated_at = now_secs();
                 Self::save_conversation(&self.base_dir, conv);
                 let conv_clone = conv.clone();
@@ -5192,6 +6870,195 @@ impl AiClient {
     // ───────────────────────────── execução Claude Code ─────────────────────────────
 
     #[allow(clippy::too_many_arguments)]
+    /// Pastas onde procurar skills de projeto para uma conversa (mesma regra do envio:
+    /// agente → pasta dele + projetos/pastas extras; projeto → pastas dele; senão o cwd).
+    fn project_skill_folders_locked(
+        base_dir: &Path,
+        st: &InnerState,
+        conv_id: &str,
+        project_id: &str,
+        agent_id: &str,
+        cwd: &str,
+    ) -> Vec<String> {
+        let conv = st.conversations.get(conv_id);
+        let eff_agent = if !agent_id.is_empty() {
+            agent_id.to_string()
+        } else {
+            conv.map(|c| c.agent_id.clone()).unwrap_or_default()
+        };
+        let eff_project = if !project_id.is_empty() {
+            project_id.to_string()
+        } else {
+            conv.map(|c| c.project_id.clone()).unwrap_or_default()
+        };
+        let mut out: Vec<String> = Vec::new();
+        let push = |f: &str, out: &mut Vec<String>| {
+            if !f.trim().is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(f)) {
+                out.push(f.to_string());
+            }
+        };
+        if let Some(ag) = st.agents.iter().find(|a| !eff_agent.is_empty() && a.id == eff_agent) {
+            push(&agents::ensure_agent_workspace(base_dir, &ag.id), &mut out);
+            for pid in &ag.project_ids {
+                if let Some(p) = st.projects.iter().find(|p| p.id == *pid) {
+                    for f in &p.folders {
+                        push(f, &mut out);
+                    }
+                }
+            }
+            for f in &ag.extra_folders {
+                push(f, &mut out);
+            }
+        } else if let Some(p) = st.projects.iter().find(|p| !eff_project.is_empty() && p.id == eff_project) {
+            for f in &p.folders {
+                push(f, &mut out);
+            }
+        } else if !cwd.trim().is_empty() {
+            push(cwd, &mut out);
+        } else if let Some(c) = conv {
+            push(&c.cwd, &mut out);
+        }
+        out
+    }
+
+    fn op_list_project_skills(&self, conv_id: String, project_id: String, agent_id: String, cwd: String) {
+        let folders = match self.state.lock() {
+            Ok(st) => Self::project_skill_folders_locked(&self.base_dir, &st, &conv_id, &project_id, &agent_id, &cwd),
+            Err(_) => return,
+        };
+        let emit = self.emit.clone();
+        // Varredura de disco fora da thread de comandos
+        std::thread::spawn(move || {
+            let list: Vec<Value> = skills::detect_project_skills(&folders)
+                .into_iter()
+                .map(|s| {
+                    json!({
+                        "slug": s.slug,
+                        "name": s.name,
+                        "description": s.description,
+                        "path": s.path,
+                        "displayPath": s.display_path,
+                        "location": s.source_label,
+                    })
+                })
+                .collect();
+            Self::emit_ev_cb(
+                &emit,
+                "projectSkills",
+                json!({ "convId": conv_id, "projectId": project_id, "agentId": agent_id, "cwd": cwd, "skills": list }),
+            );
+        });
+    }
+
+    /// Teto efetivo de contexto desta conversa: o definido na assinatura, preso à janela
+    /// real do modelo quando conhecida. 0 = sem teto do usuário (vale o padrão da CLI).
+    fn effective_ctx_limit_for(state: &Arc<Mutex<InnerState>>, conv_id: &str, acc: &AiAccount) -> u64 {
+        let window = state
+            .lock()
+            .ok()
+            .and_then(|st| st.conversations.get(conv_id).map(|c| c.ctx_window))
+            .unwrap_or(0);
+        effective_ctx_limit(acc.ctx_limit, window)
+    }
+
+    fn emit_ctx_cb(emit: &EventCallback, conv_id: &str, used: u64, window: u64, limit: u64) {
+        Self::emit_ev_cb(
+            emit,
+            "turnCtx",
+            json!({ "convId": conv_id, "used": used, "window": window, "limit": limit }),
+        );
+    }
+
+    /// Compacta uma sessão do Claude Code (`/compact`) antes do turno, quando a conversa
+    /// passou do teto da assinatura. Devolve o id de sessão a usar em seguida.
+    /// Err("stopped") se o usuário clicou em Parar durante a compactação.
+    fn compact_claude_session(
+        state: &Arc<Mutex<InnerState>>,
+        base_dir: &Path,
+        emit: &EventCallback,
+        conv_id: &str,
+        acc: &AiAccount,
+        model: &str,
+        cwd: &str,
+        session_id: &str,
+        pre_tokens: u64,
+    ) -> Result<String, String> {
+        let bin = find_cli("claude").ok_or_else(|| "Claude Code CLI não encontrado neste PC.".to_string())?;
+        let profile_dir = Self::profile_dir_for(base_dir, acc);
+        Self::emit_ev_cb(
+            emit,
+            "turnCompacting",
+            json!({ "convId": conv_id, "preTokens": pre_tokens }),
+        );
+        let mut cmd = build_cli_cmd(&bin);
+        cmd.args([
+            "-p",
+            "/compact",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--strict-mcp-config",
+            "--model",
+            model,
+            "--resume",
+            session_id,
+        ]);
+        if Path::new(cwd).is_dir() {
+            cmd.current_dir(cwd);
+        }
+        cmd.env("CLAUDE_CONFIG_DIR", &profile_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = cmd.spawn().map_err(|e| format!("Falha ao compactar: {}", e))?;
+        let pid = child.id();
+        if let Ok(mut st) = state.lock() {
+            st.active_runs.insert(conv_id.to_string(), pid);
+        }
+        let mut new_sid = session_id.to_string();
+        let mut compacted = false;
+        let mut err_msg: Option<String> = None;
+        if let Some(stdout) = child.stdout.take() {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let t = line.trim();
+                if !t.starts_with('{') {
+                    continue;
+                }
+                let Ok(ev) = serde_json::from_str::<Value>(t) else { continue };
+                if let Some(sid) = ev["session_id"].as_str().filter(|s| !s.is_empty()) {
+                    new_sid = sid.to_string();
+                }
+                match ev["type"].as_str().unwrap_or("") {
+                    "system" if ev["subtype"].as_str() == Some("compact_boundary") => compacted = true,
+                    "result" if ev["is_error"].as_bool().unwrap_or(false) => {
+                        err_msg = Some(ev["result"].as_str().unwrap_or("falha na compactação").to_string());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let status = child.wait();
+        let stopped = state
+            .lock()
+            .map(|st| st.active_runs.get(conv_id) != Some(&pid))
+            .unwrap_or(false);
+        if stopped {
+            return Err("stopped".into());
+        }
+        // Um exit code 0 isolado não comprova que a janela mudou.
+        let ok = compacted && err_msg.is_none() && status.is_ok_and(|s| s.success());
+        Self::emit_ev_cb(
+            emit,
+            "turnCompacted",
+            json!({ "convId": conv_id, "preTokens": pre_tokens, "auto": false, "ok": ok, "error": err_msg }),
+        );
+        if ok {
+            Ok(new_sid)
+        } else {
+            Err(err_msg.unwrap_or_else(|| "a CLI não confirmou a compactação".into()))
+        }
+    }
+
     fn run_claude_turn(
         state: &Arc<Mutex<InnerState>>,
         base_dir: &Path,
@@ -5217,7 +7084,13 @@ impl AiClient {
         let turn_started_secs = now_secs();
 
         let resolved = resolve_effort_for_model(acc, model, effort);
+        // Skills invocadas via /slug entram na mensagem do turno (não no system prompt),
+        // para o system prompt ficar idêntico entre turnos e o cache do Claude valer.
+        let (skills_stable, skills_invoked) = skills::render_prompt_parts(base_dir, agent_id, context::current_request(prompt));
+        let prompt_owned = with_turn_skills(prompt, &skills_invoked);
+        let prompt: &str = &prompt_owned;
         let stream_json_stdin = media::build_claude_stream_json_input(prompt, attachments);
+        let ctx_limit = Self::effective_ctx_limit_for(state, conv_id, acc);
 
         let mut cmd = build_cli_cmd(&bin);
         cmd.args([
@@ -5230,11 +7103,17 @@ impl AiClient {
             "--model",
             model,
         ]);
-        if stream_json_stdin.is_some() {
+        let channel = state.lock().ok().and_then(|st| st.questions.channel(conv_id, msg_id));
+        if channel.is_some() || stream_json_stdin.is_some() {
             cmd.args(["--input-format", "stream-json"]);
         }
-        if let Some(mcp_cfg) = mcp.build_claude_mcp_config_for(agent_id) {
-            cmd.arg("--mcp-config").arg(mcp_cfg);
+        if channel.is_some() { cmd.arg("--replay-user-messages"); }
+        let mcp_cfg = mcp.build_claude_mcp_config_for(agent_id, Some(conv_id), channel.as_deref());
+        if let Some(ref path) = mcp_cfg {
+            cmd.arg("--mcp-config").arg(&path.0);
+            if channel.is_some() {
+                cmd.env("MCP_TOOL_TIMEOUT", "86400000");
+            }
         }
         if let Some(ref eff) = resolved {
             cmd.args(["--effort", eff]);
@@ -5248,13 +7127,15 @@ impl AiClient {
         }
 
         // Claude lê CLAUDE.md nativamente; se a pasta do projeto tiver apenas AGENTS.md,
-        // avisa em 1 linha leve apenas no primeiro turno da sessão (zero bloat).
-        let is_new_session = resume_id.map(|s| s.is_empty()).unwrap_or(true);
+        // avisa em 1 linha leve. Fica em TODO turno: o system prompt precisa ser estável
+        // entre turnos, senão o cache de prompt é invalidado e a conversa inteira é reprocessada.
         let mut sys = instructions::render(base_dir, &mcp.apps_summary(), cwd, "Claude Code").unwrap_or_default();
+        if channel.is_some() && mcp_cfg.is_some() { sys.push_str(&questions::instructions(state, conv_id)); }
+        sys.push_str(&skills_stable);
         if let Some(asys) = agent_sys.filter(|s| !s.trim().is_empty()) {
             sys.push_str(asys);
         }
-        if is_new_session && Path::new(cwd).is_dir() {
+        if Path::new(cwd).is_dir() {
             let cwd_path = Path::new(cwd);
             if cwd_path.join("AGENTS.md").is_file() && !cwd_path.join("CLAUDE.md").is_file() {
                 sys.push_str("\n\nThis project defines guidelines in AGENTS.md in the working directory; read it when relevant to the task.");
@@ -5290,21 +7171,30 @@ impl AiClient {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // Teto de contexto da assinatura: a própria CLI auto-compacta ao se aproximar dele
+        // (inclusive no meio de um turno longo com muitas ferramentas).
+        if ctx_limit > 0 {
+            cmd.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", ctx_limit.to_string());
+        }
 
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("Falha ao iniciar claude: {}", e))?;
 
-        let pid = child.id();
-        if let Ok(mut st) = state.lock() {
-            st.active_runs.insert(conv_id.to_string(), pid);
-        }
+        turns::bind_pid(state, conv_id, msg_id, &mut child)?;
 
         if let Some(mut stdin) = child.stdin.take() {
-            if let Some(ref ndjson) = stream_json_stdin {
-                let _ = stdin.write_all(ndjson.as_bytes());
+            let sent = if let Some(ref ndjson) = stream_json_stdin {
+                stdin.write_all(ndjson.as_bytes())
+            } else if channel.is_some() {
+                writeln!(stdin, "{}", json!({"type":"user","message":{"role":"user","content":prompt}}))
             } else {
-                let _ = stdin.write_all(prompt.as_bytes());
+                stdin.write_all(prompt.as_bytes())
+            };
+            if channel.is_some() && sent.is_ok() {
+                turns::register(state, base_dir, emit, conv_id, turns::Live {
+                    msg: msg_id.into(), input: Arc::new(Mutex::new(stdin)), codex: None,
+                });
             }
         }
 
@@ -5325,6 +7215,7 @@ impl AiClient {
         });
 
         let mut outcome = TurnOutcome::default();
+        let mut ctx_in: u64 = 0;
         let mut streamed_text = String::new();
         let mut streamed_thinking = String::new();
         let mut last_promoted = String::new();
@@ -5365,10 +7256,41 @@ impl AiClient {
                         if let Some(sid) = ev["session_id"].as_str() {
                             outcome.session_id = sid.to_string();
                         }
+                        if ev["parent_tool_use_id"].is_null() && ev["subtype"].as_str() == Some("compact_boundary") {
+                            // Auto-compactação da CLI: a janela foi resumida; a próxima chamada mede de novo.
+                            ctx_in = 0;
+                            outcome.ctx_used = 0;
+                            Self::emit_ev_cb(
+                                emit,
+                                "turnCompacted",
+                                json!({
+                                    "convId": conv_id,
+                                    "preTokens": ev["compact_metadata"]["pre_tokens"].as_u64().unwrap_or(0),
+                                    "auto": true,
+                                }),
+                            );
+                        }
                     }
                     "stream_event" => {
                         let inner = &ev["event"];
                         let ity = inner["type"].as_str().unwrap_or("");
+                        // Ocupação real da janela = entrada da ÚLTIMA chamada do agente principal
+                        // (subagentes têm janela própria e ficam de fora).
+                        let main_agent = ev["parent_tool_use_id"].is_null();
+                        if main_agent && ity == "message_start" {
+                            let u = claude_usage_in(&inner["message"]["usage"]);
+                            if u > 0 {
+                                ctx_in = u;
+                                outcome.ctx_used = u;
+                                Self::emit_ctx_cb(emit, conv_id, outcome.ctx_used, outcome.ctx_window, ctx_limit);
+                            }
+                        } else if main_agent && ity == "message_delta" {
+                            let out = inner["usage"]["output_tokens"].as_u64().unwrap_or(0);
+                            if ctx_in > 0 {
+                                outcome.ctx_used = ctx_in + out;
+                                Self::emit_ctx_cb(emit, conv_id, outcome.ctx_used, outcome.ctx_window, ctx_limit);
+                            }
+                        }
                         if ity == "content_block_delta" {
                             let delta = &inner["delta"];
                             let dty = delta["type"].as_str().unwrap_or("");
@@ -5404,6 +7326,7 @@ impl AiClient {
                                     summary: String::new(),
                                     status: "running".into(),
                                     output: String::new(),
+                                    at: None,
                                 };
                                 outcome.tools.push(tool.clone());
                                 Self::emit_ev_cb(
@@ -5415,6 +7338,14 @@ impl AiClient {
                         }
                     }
                     "assistant" => {
+                        if ev["parent_tool_use_id"].is_null() {
+                            let u = claude_usage_in(&ev["message"]["usage"]);
+                            if u > 0 {
+                                ctx_in = u;
+                                let out = ev["message"]["usage"]["output_tokens"].as_u64().unwrap_or(0);
+                                outcome.ctx_used = u + out;
+                            }
+                        }
                         if let Some(arr) = ev["message"]["content"].as_array() {
                             for block in arr {
                                 let bty = block["type"].as_str().unwrap_or("");
@@ -5439,6 +7370,7 @@ impl AiClient {
                                             summary,
                                             status: "running".into(),
                                             output: String::new(),
+                                            at: None,
                                         };
                                         outcome.tools.push(tool.clone());
                                         Self::emit_ev_cb(
@@ -5463,6 +7395,10 @@ impl AiClient {
                         }
                     }
                     "user" => {
+                        if ev["uuid"].as_str().is_some_and(|id| turns::claude_ack(state, base_dir, emit, conv_id, msg_id, id)) {
+                            promote_to_thinking(&mut streamed_text, &mut streamed_thinking, &mut last_promoted);
+                            continue;
+                        }
                         if let Some(arr) = ev["message"]["content"].as_array() {
                             for block in arr {
                                 if block["type"].as_str() == Some("tool_result") {
@@ -5532,6 +7468,8 @@ impl AiClient {
                         }
                     }
                     "result" => {
+                        // EOF no stdin encerra o modo stream-json após processar o que já chegou.
+                        turns::close(state, conv_id, msg_id);
                         if let Some(sid) = ev["session_id"].as_str() {
                             outcome.session_id = sid.to_string();
                         }
@@ -5545,10 +7483,14 @@ impl AiClient {
                                 );
                             }
                         }
-                        outcome.tokens_in = ev["usage"]["input_tokens"].as_u64().unwrap_or(0)
-                            + ev["usage"]["cache_read_input_tokens"].as_u64().unwrap_or(0)
-                            + ev["usage"]["cache_creation_input_tokens"].as_u64().unwrap_or(0);
-                        outcome.tokens_out = ev["usage"]["output_tokens"].as_u64().unwrap_or(0);
+                        // Totais do turno (somam TODAS as chamadas do loop de ferramentas) — servem
+                        // para consumo, não para o medidor de contexto.
+                        outcome.tokens_in += claude_usage_in(&ev["usage"]);
+                        outcome.tokens_out += ev["usage"]["output_tokens"].as_u64().unwrap_or(0);
+                        if let Some(win) = claude_context_window(&ev["modelUsage"], model) {
+                            outcome.ctx_window = win;
+                        }
+                        Self::emit_ctx_cb(emit, conv_id, outcome.ctx_used, outcome.ctx_window, ctx_limit);
                         if ev["is_error"].as_bool().unwrap_or(false) {
                             let err_m = ev["result"]
                                 .as_str()
@@ -5591,8 +7533,9 @@ impl AiClient {
             turn_started_secs,
         );
 
-        if !status.success() && outcome.final_text.is_empty() {
+        if !status.success() {
             let err_text = stderr_buf.lock().map(|b| b.trim().to_string()).unwrap_or_default();
+            if !outcome.final_text.is_empty() && !rotation::exhausted(&err_text) { return Ok(outcome); }
             return Err(if err_text.is_empty() {
                 format!("Claude encerrou com código {:?}", status.code())
             } else {
@@ -5743,7 +7686,8 @@ impl AiClient {
         };
         let _ = std::fs::create_dir_all(&agy_home);
         // Solas MCP Hub → mcp_config.json do home isolado (única via suportada pela CLI)
-        mcp.sync_antigravity_mcp_for(&agy_home, agent_id);
+        mcp.sync_antigravity_mcp_for(&agy_home, agent_id, Some(conv_id));
+        let channel = state.lock().ok().and_then(|st| st.questions.channel(conv_id, msg_id));
 
         // Catálogo agrupado: o id real do agy é `<modelo>-<esforço>` (ex.: gemini-4-neon-high)
         let resolved = resolve_effort_for_model(acc, model, effort);
@@ -5761,19 +7705,39 @@ impl AiClient {
                     .join(format!("{}.db", s))
                     .is_file()
         });
+        // Se o banco local da sessão sumiu, a CLI iniciará uma conversa limpa.
+        // Recupere as mensagens anteriores antes de enviar o pedido atual.
+        let recovered = if resume_id.is_some() && resume.is_none() {
+            state.lock().ok().and_then(|st| {
+                let history = &st.conversations.get(conv_id)?.messages;
+                let i = history.iter().position(|m| m.id == msg_id)?;
+                Some(context::handoff(&history[..i.saturating_sub(1)], prompt))
+            })
+        } else { None };
+        let prompt = recovered.as_deref().unwrap_or(prompt);
         let mut full_prompt = String::new();
         let ue_always = instructions::render_ultra_efficient(base_dir);
-        if resume.is_none() || agent_sys.is_some() || ue_always.is_some() {
+        // O agy não tem system prompt: tudo vai na mensagem e fica no histórico. Por isso o
+        // bloco completo (instruções + skills + identidade do agente) só entra no 1º turno da
+        // conversa; nos seguintes, apenas o lembrete curto e as skills invocadas por /slug.
+        // Reinjetar tudo a cada turno empilhava cópias no contexto e inflava o consumo.
+        let (skills_stable, skills_invoked) = skills::render_prompt_parts(base_dir, agent_id, context::current_request(prompt));
+        {
             let mut combined = String::new();
             if resume.is_none() {
                 if let Some(sys) = instructions::render(base_dir, &mcp.apps_summary(), cwd, "Antigravity") {
                     combined.push_str(sys.trim());
                 }
+                combined.push_str(&skills_stable);
+                if let Some(asys) = agent_sys.filter(|s| !s.trim().is_empty()) {
+                    combined.push_str(asys);
+                }
             } else if let Some(ref ue) = ue_always {
                 combined.push_str(ue);
             }
-            if let Some(asys) = agent_sys.filter(|s| !s.trim().is_empty()) {
-                combined.push_str(asys);
+            if channel.is_some() { combined.push_str(&questions::instructions(state, conv_id)); }
+            if !skills_invoked.trim().is_empty() {
+                combined.push_str(&skills_invoked);
             }
             if !combined.trim().is_empty() {
                 full_prompt.push_str("<solas_instructions>\n");
@@ -5796,6 +7760,7 @@ impl AiClient {
         }
 
         let mut cmd = build_cli_cmd(&bin);
+        if let Some(ch) = channel { cmd.env(questions::ENV, ch); }
         cmd.args(["--output-format", "stream-json"]);
         if !model_id.is_empty() {
             cmd.args(["--model", &model_id]);
@@ -5836,10 +7801,7 @@ impl AiClient {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("Falha ao iniciar o Antigravity: {}", e))?;
-        let pid = child.id();
-        if let Ok(mut st) = state.lock() {
-            st.active_runs.insert(conv_id.to_string(), pid);
-        }
+        turns::bind_pid(state, conv_id, msg_id, &mut child)?;
 
         let stderr_buf = Arc::new(Mutex::new(String::new()));
         let t_err = child.stderr.take().map(|s| {
@@ -5947,6 +7909,7 @@ impl AiClient {
                                 let out_str = info["output"]
                                     .as_str()
                                     .or_else(|| info["error"]["message"].as_str())
+                                    .or_else(|| info["error"].as_str())
                                     .unwrap_or("");
                                 let tool_id = format!("agy_{}", idx);
                                 if status == "running" {
@@ -5993,6 +7956,7 @@ impl AiClient {
                                     summary: truncate_str(&summary, 120),
                                     status: status.into(),
                                     output: truncate_str(out_str, 1600),
+                                    at: None,
                                 };
                                 upsert_tool(&mut outcome.tools, tool.clone());
                                 Self::emit_ev_cb(
@@ -6013,6 +7977,16 @@ impl AiClient {
                         }
                         outcome.tokens_in = r["usage"]["input_tokens"].as_u64().unwrap_or(0);
                         outcome.tokens_out = r["usage"]["output_tokens"].as_u64().unwrap_or(0);
+                        // O total de uma execução com várias chamadas não é a ocupação da janela.
+                        outcome.ctx_used = r["usage"]["context_tokens"].as_u64()
+                            .or_else(|| r["usage"]["last_token_usage"]["total_tokens"].as_u64())
+                            .unwrap_or(0);
+                        outcome.ctx_window = r["usage"]["context_window"]
+                            .as_u64()
+                            .or_else(|| r["context_window"].as_u64())
+                            .unwrap_or(0);
+                        Self::emit_ctx_cb(emit, conv_id, outcome.ctx_used, outcome.ctx_window,
+                            effective_ctx_limit(acc.ctx_limit, outcome.ctx_window));
                         result_response = r["response"].as_str().unwrap_or("").to_string();
                         let status = r["status"].as_str().unwrap_or("SUCCESS");
                         if status != "SUCCESS" {
@@ -6068,12 +8042,13 @@ impl AiClient {
         );
 
         if let Some(err) = failure {
-            if outcome.final_text.is_empty() {
+            if outcome.final_text.is_empty() || rotation::exhausted(&err) {
                 return Err(err);
             }
         }
-        if !status.success() && outcome.final_text.is_empty() {
+        if !status.success() {
             let err_text = stderr_buf.lock().map(|b| b.trim().to_string()).unwrap_or_default();
+            if !outcome.final_text.is_empty() && !rotation::exhausted(&err_text) { return Ok(outcome); }
             return Err(if err_text.is_empty() {
                 format!("Antigravity encerrou com código {:?}", status.code())
             } else {
@@ -6122,8 +8097,28 @@ impl AiClient {
 
         let resolved = resolve_effort_for_model(acc, model, effort);
         let effort_cfg = resolved.map(|e| format!("model_reasoning_effort=\"{}\"", e));
-        // Instruções do Solas + identidade do Agente como developer_instructions
+        // Instruções do Solas + Skills Universais + identidade do Agente como developer_instructions
+        // (estáveis entre turnos; skills invocadas por /slug vão na mensagem do turno)
+        let (skills_stable, skills_invoked) = skills::render_prompt_parts(base_dir, agent_id, context::current_request(prompt));
+        let prompt_owned = with_turn_skills(prompt, &skills_invoked);
+        let prompt: &str = &prompt_owned;
+        // Teto de contexto da assinatura → auto-compactação nativa do Codex (com folga de 10%
+        // da janela real, que só conhecemos depois do primeiro turno).
+        let user_limit = acc.ctx_limit;
+        let compact_cfg = {
+            let window = state
+                .lock()
+                .ok()
+                .and_then(|st| st.conversations.get(conv_id).map(|c| c.ctx_window))
+                .unwrap_or(0);
+            let lim = effective_ctx_limit(acc.ctx_limit, window);
+            let lim = if window > 0 { lim.min(window / 10 * 9) } else { lim };
+            (lim > 0).then(|| format!("model_auto_compact_token_limit={}", lim))
+        };
         let mut dev_text = instructions::render(base_dir, &mcp.apps_summary(), cwd, "Codex").unwrap_or_default();
+        let channel = state.lock().ok().and_then(|st| st.questions.channel(conv_id, msg_id));
+        if channel.is_some() { dev_text.push_str(&questions::instructions(state, conv_id)); }
+        dev_text.push_str(&skills_stable);
         if let Some(asys) = agent_sys.filter(|s| !s.trim().is_empty()) {
             dev_text.push_str(asys);
         }
@@ -6155,6 +8150,9 @@ impl AiClient {
             if let Some(ref cfg) = effort_cfg {
                 cmd.args(["-c", cfg]);
             }
+            if let Some(ref cfg) = compact_cfg {
+                cmd.args(["-c", cfg]);
+            }
             if perm_mode == "readonly" {
                 cmd.args(["-c", "sandbox_mode=\"read-only\""]);
             } else {
@@ -6169,7 +8167,7 @@ impl AiClient {
             if let Some(ref di) = dev_instr {
                 cmd.args(["-c", di]);
             }
-            mcp.apply_codex_mcp_args_for(&mut cmd, agent_id);
+            mcp.apply_codex_mcp_args_for(&mut cmd, agent_id, Some(conv_id), channel.as_deref());
             cmd.arg("-");
         } else {
             cmd.args([
@@ -6183,6 +8181,9 @@ impl AiClient {
                 "project_doc_fallback_filenames=[\"CLAUDE.md\"]",
             ]);
             if let Some(ref cfg) = effort_cfg {
+                cmd.args(["-c", cfg]);
+            }
+            if let Some(ref cfg) = compact_cfg {
                 cmd.args(["-c", cfg]);
             }
             if !model.is_empty() {
@@ -6207,7 +8208,7 @@ impl AiClient {
             if let Some(ref di) = dev_instr {
                 cmd.args(["-c", di]);
             }
-            mcp.apply_codex_mcp_args_for(&mut cmd, agent_id);
+            mcp.apply_codex_mcp_args_for(&mut cmd, agent_id, Some(conv_id), channel.as_deref());
             cmd.arg("-");
         }
 
@@ -6219,16 +8220,22 @@ impl AiClient {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Falha ao iniciar codex: {}", e))?;
-
-        let pid = child.id();
-        if let Ok(mut st) = state.lock() {
-            st.active_runs.insert(conv_id.to_string(), pid);
-        }
-
-        if let Some(mut stdin) = child.stdin.take() {
+        let prepared = channel.as_deref().and_then(|ch| codex_live::start(
+            &bin, &profile_dir, cwd, perm_mode, model, resume_id, &dev_text, mcp,
+            agent_id, conv_id, ch, effort_cfg.as_deref(), compact_cfg.as_deref(),
+        ));
+        let (mut child, mut session) = match prepared {
+            Some((child, live)) => (child, Some(live)),
+            None => (cmd.spawn().map_err(|e| format!("Falha ao iniciar codex: {}", e))?, None),
+        };
+        turns::bind_pid(state, conv_id, msg_id, &mut child)?;
+        if let Some(live) = &session {
+            if !live.send(prompt, &codex_images) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Não foi possível iniciar o turno do Codex.".into());
+            }
+        } else if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(prompt.as_bytes());
         }
 
@@ -6261,7 +8268,7 @@ impl AiClient {
         // `Extension` (`image_gen.generation`) do stdout; lendo o rollout em tempo real,
         // exibimos o skeleton Aurora assim que a geração nativa começa e revelamos a imagem ao terminar.
         let shared_media: Arc<Mutex<Vec<AiMediaItem>>> = Arc::new(Mutex::new(Vec::new()));
-        let shared_session_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(initial_sid));
+        let shared_session_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(initial_sid.clone()));
         let watcher_stop = Arc::new(AtomicBool::new(false));
         let t_rollout = {
             let stop = watcher_stop.clone();
@@ -6275,7 +8282,10 @@ impl AiClient {
             std::thread::spawn(move || {
                 use std::io::{Read, Seek, SeekFrom};
                 let mut rollout_path: Option<PathBuf> = None;
+                let mut current_sid = initial_sid;
                 let mut offset = initial_rollout_offset;
+                let mut usage = (0u64, 0u64);
+                let mut compacted = false;
                 let mut pending = Vec::<u8>::new();
                 let mut seen_calls = std::collections::HashSet::<String>::new();
                 let mut final_pass = false;
@@ -6289,6 +8299,13 @@ impl AiClient {
                     }
 
                     let sid = sid_ref.lock().ok().and_then(|g| g.clone());
+                    if sid != current_sid {
+                        current_sid = sid.clone();
+                        offset = 0;
+                        pending.clear();
+                        usage = (0, 0);
+                        rollout_path = None;
+                    }
                     if let Some(ref sid_s) = sid {
                         if rollout_path.is_none() {
                             rollout_path = media::find_codex_rollout_file(&profile_dir_w, sid_s);
@@ -6296,6 +8313,7 @@ impl AiClient {
                         if let Some(ref rp) = rollout_path {
                             if let Ok(mut f) = std::fs::File::open(rp) {
                                 let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+                                if len < offset { offset = 0; pending.clear(); }
                                 if len > offset && f.seek(SeekFrom::Start(offset)).is_ok() {
                                     let mut chunk = Vec::with_capacity((len - offset).min(4 * 1024 * 1024) as usize);
                                     if let Ok(n) = f.read_to_end(&mut chunk) {
@@ -6309,6 +8327,29 @@ impl AiClient {
                             while let Some(nl) = pending.iter().position(|&b| b == b'\n') {
                                 let line_bytes: Vec<u8> = pending.drain(..=nl).collect();
                                 let line = String::from_utf8_lossy(&line_bytes);
+                                // O mesmo leitor do rollout acompanha o medidor sem reler o arquivo.
+                                if let Some(event) = context::codex_event(&line) {
+                                    match event {
+                                        context::CodexEvent::Usage(used, win) => {
+                                            compacted = false;
+                                            let next = (used, if win > 0 { win } else { usage.1 });
+                                            if usage != next {
+                                                usage = next;
+                                                Self::emit_ctx_cb(&emit_w, &conv_id_w, used, usage.1,
+                                                    effective_ctx_limit(user_limit, usage.1));
+                                            }
+                                        }
+                                        context::CodexEvent::Compacted => {
+                                            if compacted { continue; }
+                                            compacted = true;
+                                            Self::emit_ev_cb(&emit_w, "turnCompacted", json!({
+                                                "convId":conv_id_w, "preTokens":usage.0, "auto":true, "ok":true,
+                                            }));
+                                            usage.0 = 0;
+                                        }
+                                    }
+                                    continue;
+                                }
                                 let Some(ev) = media::parse_codex_rollout_line(&line) else {
                                     continue;
                                 };
@@ -6405,6 +8446,7 @@ impl AiClient {
                                                             .map(|p| p.aspect.clone())
                                                             .unwrap_or_default(),
                                                         origin: "Codex".into(),
+                                                        incidental: false,
                                                     };
                                                     let pos = skel_idx.unwrap_or(m.len()).min(m.len());
                                                     m.insert(pos, item);
@@ -6453,6 +8495,7 @@ impl AiClient {
                     }
                     std::thread::sleep(Duration::from_millis(120));
                 }
+                (usage.0, usage.1, compacted)
             })
         };
 
@@ -6475,18 +8518,30 @@ impl AiClient {
             );
         };
 
-        if let Some(stdout) = child.stdout.take() {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
-                let t = line.trim();
-                if t.is_empty() || !t.starts_with('{') {
-                    continue;
-                }
-                let Ok(ev) = serde_json::from_str::<Value>(t) else {
-                    continue;
+        {
+            let mut lines = child.stdout.take().map(|out| BufReader::new(out).lines());
+            loop {
+                let ev = if let Some(live) = session.as_mut() {
+                    live.next(state, base_dir, emit, conv_id, msg_id)
+                } else {
+                    let Some(Ok(line)) = lines.as_mut().and_then(|lines| lines.next()) else { break };
+                    let Ok(ev) = serde_json::from_str::<Value>(&line) else {continue};
+                    ev
                 };
                 let ty = ev["type"].as_str().unwrap_or("");
+                if session.is_some() && matches!(ty, "turn.completed" | "turn.failed") {
+                    turns::close(state, conv_id, msg_id);
+                    session.take();
+                }
                 match ty {
+                    "turn.usage" => {
+                        let usage = &ev["usage"];
+                        if let Some(tokens) = usage["last"]["totalTokens"].as_u64() {
+                            outcome.ctx_used = tokens;
+                            outcome.ctx_window = usage["modelContextWindow"].as_u64().unwrap_or(outcome.ctx_window);
+                            Self::emit_ctx_cb(emit, conv_id, tokens, outcome.ctx_window, effective_ctx_limit(user_limit, outcome.ctx_window));
+                        }
+                    }
                     "thread.started" => {
                         if let Some(tid) = ev["thread_id"].as_str() {
                             outcome.session_id = tid.to_string();
@@ -6610,6 +8665,7 @@ impl AiClient {
                                     summary: truncate_str(&clean_command_display(command_str), 110),
                                     status: st_str.into(),
                                     output: truncate_str(out_str, 1600),
+                                    at: None,
                                 };
                                 upsert_tool(&mut outcome.tools, tool.clone());
                                 Self::emit_ev_cb(
@@ -6705,6 +8761,7 @@ impl AiClient {
                                     ),
                                     status: if is_done { if is_err { "error" } else { "done" } } else { "running" }.into(),
                                     output: String::new(),
+                                    at: None,
                                 };
                                 upsert_tool(&mut outcome.tools, tool.clone());
                                 Self::emit_ev_cb(
@@ -6731,6 +8788,7 @@ impl AiClient {
                                     summary: truncate_str(&summary, 120),
                                     status: st_str.into(),
                                     output: String::new(),
+                                    at: None,
                                 };
                                 upsert_tool(&mut outcome.tools, tool.clone());
                                 Self::emit_ev_cb(
@@ -6835,6 +8893,7 @@ impl AiClient {
                                     summary: truncate_str(&summary, 120),
                                     status: st_str.into(),
                                     output: truncate_str(&out_owned, 1600),
+                                    at: None,
                                 };
                                 upsert_tool(&mut outcome.tools, tool.clone());
                                 Self::emit_ev_cb(
@@ -6856,12 +8915,32 @@ impl AiClient {
                             .or_else(|| ev["message"].as_str())
                             .unwrap_or("Erro no Codex");
                         watcher_stop.store(true, Ordering::Relaxed);
-                        let _ = child.wait();
+                        let fallback = if ev["disconnected"] == true {
+                            state.lock().ok().and_then(|mut st| {
+                                if st.active_runs.get(conv_id) != Some(&child.id()) { return None; }
+                                st.active_runs.insert(conv_id.into(), 0);
+                                st.questions.await_child(conv_id, msg_id)
+                            })
+                        } else { None };
+                        let exit = child.wait();
                         let _ = t_rollout.join();
                         if let Some(t) = t_err {
                             let _ = t.join();
                         }
-                        return Err(em.to_string());
+                        if let Some(rx) = fallback {
+                            // Nunca repetir o prompt ou iniciar outra thread após perder o canal.
+                            let reply = rx.recv().map_err(|_| "Espera pela thread encerrada.".to_string())?
+                                .map_err(|_| "A thread não foi concluída. Veja os detalhes na conversa da thread.".to_string())?;
+                            outcome.final_text = format!("A conexão principal caiu. A thread concluiu o trabalho e respondeu diretamente.\n\n{reply}");
+                            for tool in &mut outcome.tools {
+                                if tool.status == "running" { tool.status = "done".into(); }
+                            }
+                            return Ok(outcome);
+                        }
+                        if ev["disconnected"] == true {
+                            if let Ok(status) = exit { return Err(format!("{em} ({status})")); }
+                        }
+                        return Err(rotation::codex_error(&ev["error"], em));
                     }
                     _ => {}
                 }
@@ -6873,7 +8952,10 @@ impl AiClient {
             format!("Erro aguardando codex: {}", e)
         })?;
         watcher_stop.store(true, Ordering::Relaxed);
-        let _ = t_rollout.join();
+        let (rollout_used, rollout_window, compacted) = t_rollout.join().unwrap_or_default();
+        // Uma compactação no fim do turno invalida a última amostra do app-server.
+        if compacted || outcome.ctx_used == 0 { outcome.ctx_used = rollout_used; }
+        if outcome.ctx_window == 0 { outcome.ctx_window = rollout_window; }
         if let Some(t) = t_err {
             let _ = t.join();
         }
@@ -6900,8 +8982,9 @@ impl AiClient {
             turn_started_secs,
         );
 
-        if !status.success() && outcome.final_text.is_empty() {
+        if !status.success() {
             let err_text = stderr_buf.lock().map(|b| b.trim().to_string()).unwrap_or_default();
+            if !outcome.final_text.is_empty() && !rotation::exhausted(&err_text) { return Ok(outcome); }
             return Err(if err_text.is_empty() {
                 format!("Codex encerrou com código {:?}", status.code())
             } else {
@@ -6910,6 +8993,45 @@ impl AiClient {
         }
 
         Ok(outcome)
+    }
+}
+
+/// Soma de entrada de uma chamada Anthropic (não cacheada + lida do cache + escrita no cache).
+fn claude_usage_in(u: &Value) -> u64 {
+    u["input_tokens"].as_u64().unwrap_or(0)
+        + u["cache_read_input_tokens"].as_u64().unwrap_or(0)
+        + u["cache_creation_input_tokens"].as_u64().unwrap_or(0)
+}
+
+/// Janela do modelo principal a partir de `result.modelUsage` (o de maior entrada; o Haiku
+/// de tarefas de fundo fica de fora).
+fn claude_context_window(model_usage: &Value, model: &str) -> Option<u64> {
+    let obj = model_usage.as_object()?;
+    if let Some(win) = obj.get(model).and_then(|v| v["contextWindow"].as_u64()).filter(|w| *w > 0) {
+        return Some(win);
+    }
+    obj.values()
+        .filter_map(|m| {
+            let win = m["contextWindow"].as_u64().filter(|w| *w > 0)?;
+            let weight = m["inputTokens"].as_u64().unwrap_or(0)
+                + m["cacheReadInputTokens"].as_u64().unwrap_or(0)
+                + m["cacheCreationInputTokens"].as_u64().unwrap_or(0);
+            Some((weight, win))
+        })
+        .max_by_key(|(w, _)| *w)
+        .map(|(_, win)| win)
+}
+
+/// Skills ativadas por `/slug` vão no início da mensagem do turno (não no system prompt).
+fn with_turn_skills(prompt: &str, invoked: &str) -> String {
+    if invoked.trim().is_empty() {
+        prompt.to_string()
+    } else {
+        format!(
+            "<solas_skills_this_turn>{}\n</solas_skills_this_turn>\n\n{}",
+            invoked.trim_end(),
+            prompt
+        )
     }
 }
 
@@ -6922,6 +9044,19 @@ struct TurnOutcome {
     session_id: String,
     tokens_in: u64,
     tokens_out: u64,
+    /// Tokens ocupando a janela na última chamada do agente principal.
+    ctx_used: u64,
+    /// Janela do modelo reportada pela CLI (0 = desconhecida).
+    ctx_window: u64,
+}
+
+/// Teto do usuário preso à janela do modelo (quando conhecida). 0 = sem teto do usuário.
+fn effective_ctx_limit(user_limit: u64, window: u64) -> u64 {
+    match (user_limit, window) {
+        (0, _) => 0,
+        (l, 0) => l,
+        (l, w) => l.min(w),
+    }
 }
 
 fn upsert_tool(list: &mut Vec<AiToolEvent>, tool: AiToolEvent) {
@@ -6954,6 +9089,26 @@ fn clean_command_display(raw: &str) -> String {
 }
 
 fn format_tool_display(raw_name: &str, input: &Value) -> (String, String) {
+    if raw_name.ends_with("solas_browser") {
+        let action = input["action"].as_str().unwrap_or_default();
+        let title = if crate::browser::dev_action(action) { "DevTools IA" } else { "Navegar no Solas" };
+        return (title.into(), action.into());
+    }
+    if raw_name == "solas_title" || raw_name.ends_with("__solas_title") {
+        return ("Nomear conversa".into(), input["title"].as_str().unwrap_or_default().into());
+    }
+    if raw_name == "solas_thread" || raw_name.ends_with("__solas_thread") {
+        let label = match input["action"].as_str() {
+            Some("list") => "Listar threads",
+            Some("read") => "Ler thread",
+            Some("send") => "Continuar thread",
+            _ => "Thread",
+        };
+        return (label.into(), input["title"].as_str().unwrap_or_default().into());
+    }
+    if raw_name == "solas_ask" || raw_name.ends_with("__solas_ask") {
+        return ("Pergunta ao usuário".into(), input["question"].as_str().unwrap_or_default().into());
+    }
     if raw_name == "solas_call" || raw_name.ends_with("__solas_call") {
         let app = input["app"].as_str().unwrap_or("MCP").trim();
         let tool = input["tool"].as_str().unwrap_or("").trim();
@@ -6981,6 +9136,41 @@ fn format_tool_display(raw_name: &str, input: &Value) -> (String, String) {
             (true, _) => "listar apps conectados".into(),
         };
         return ("Conexões".into(), summary);
+    }
+    if raw_name == "solas_server" || raw_name.ends_with("__solas_server") {
+        let act = input["action"].as_str().unwrap_or("status");
+        let host = input["host"].as_str().unwrap_or("");
+        let lbl = match act {
+            "status" => "status", "configure" => "configurar", "test" => "testar conexão", "connect" => "conectar e instalar Hub",
+            "sync" => "enviar credenciais", "submit" => "tarefa no servidor", "run_schedules" => "agendados no servidor", "remove" => "remover", x => x,
+        };
+        return ("Servidor".into(), if host.is_empty() { lbl.to_string() } else { format!("{lbl} · {host}") });
+    }
+    if raw_name == "solas_skill_read" || raw_name.ends_with("__solas_skill_read") {
+        let sk = input["skill"].as_str().unwrap_or("").trim();
+        return (
+            "Skill".into(),
+            if sk.is_empty() { "listar skills".into() } else { format!("/{}", sk.trim_start_matches('/')) },
+        );
+    }
+    if raw_name == "solas_skill_manage" || raw_name.ends_with("__solas_skill_manage") {
+        let act = input["action"].as_str().unwrap_or("").trim();
+        let nm = input["name"]
+            .as_str()
+            .or_else(|| input["skill"].as_str())
+            .or_else(|| input["slug"].as_str())
+            .unwrap_or("")
+            .trim();
+        let verb = match act {
+            "create" => "Criar",
+            "update" => "Atualizar",
+            "toggle" => "Alternar",
+            "delete" => "Remover",
+            "list" => "Listar",
+            _ => act,
+        };
+        let summary = if nm.is_empty() { verb.to_string() } else { format!("{} · {}", verb, nm) };
+        return ("Skills".into(), summary);
     }
     (raw_name.to_string(), summarize_tool_input(raw_name, input))
 }
@@ -7033,9 +9223,46 @@ fn agy_tool_display(raw_name: &str, params: &Value) -> (String, String) {
             "Ler".into(),
             or_generic(pick(&["AbsolutePath", "Path", "File", "DirectoryPath", "Uri"])),
         ),
-        "write_to_file" | "replace_file_content" | "multi_replace_file_content" | "sed_file" | "notebook_edit" => (
+        "write_to_file" | "write_file" | "edit_file" | "replace_file_content" | "multi_replace_file_content" | "sed_file" | "notebook_edit" => (
             "Arquivos".into(),
             or_generic(pick(&["TargetFile", "AbsolutePath", "Path", "File"])),
+        ),
+        "invoke_subagent" | "define_subagent" | "manage_subagents" | "send_message" => {
+            let role = pick(&["Role", "Name", "TypeName", "Action", "Recipient"]);
+            let ty = pick(&["TypeName"]);
+            let desc = if !role.is_empty() && !ty.is_empty() && role != ty {
+                format!("{} ({})", role, ty)
+            } else {
+                or_generic(role)
+            };
+            ("Subagente".into(), desc)
+        }
+        "update_steps" => {
+            let summary = params["steps"]
+                .as_array()
+                .map(|arr| {
+                    let done = arr.iter().filter(|s| s["status"].as_str() == Some("done")).count();
+                    let cur = arr
+                        .iter()
+                        .find(|s| s["status"].as_str() == Some("in_progress"))
+                        .and_then(|s| s["title"].as_str())
+                        .unwrap_or("");
+                    if !cur.is_empty() {
+                        format!("{}/{} · {}", done, arr.len(), cur)
+                    } else {
+                        format!("{}/{} concluídos", done, arr.len())
+                    }
+                })
+                .unwrap_or_else(|| "Atualizando etapas".into());
+            ("Plano".into(), summary)
+        }
+        "manage_task" | "schedule" => (
+            "Tarefa".into(),
+            or_generic(pick(&["Action", "Prompt", "TaskId"])),
+        ),
+        "run_workflow" => (
+            "Workflow".into(),
+            or_generic(pick(&["Description", "ScriptPath"])),
         ),
         "grep_search" | "find_by_name" => (
             "Buscar".into(),
@@ -7063,6 +9290,21 @@ fn agy_tool_display(raw_name: &str, params: &Value) -> (String, String) {
                 format_tool_display(&inner, &args)
             }
         }
-        _ => (raw_name.to_string(), generic()),
+        _ => {
+            if raw_name.ends_with("solas_browser") || raw_name == "solas_title" || raw_name.ends_with("__solas_title")
+                || raw_name == "solas_thread" || raw_name.ends_with("__solas_thread")
+                || raw_name == "solas_ask" || raw_name.ends_with("__solas_ask")
+                || raw_name == "solas_skill_read"
+                || raw_name.ends_with("__solas_skill_read")
+                || raw_name == "solas_server"
+                || raw_name.ends_with("__solas_server")
+                || raw_name == "solas_skill_manage"
+                || raw_name.ends_with("__solas_skill_manage")
+            {
+                format_tool_display(raw_name, params)
+            } else {
+                (raw_name.to_string(), generic())
+            }
+        }
     }
 }

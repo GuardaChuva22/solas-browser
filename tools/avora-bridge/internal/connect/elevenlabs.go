@@ -29,11 +29,63 @@ type ElevenLabs struct {
 	login *MCPApp
 }
 
-// elevenScope is what the login asks for: speech, voices and the account's
-// plan. Speech to Text has no OAuth scope; transcription needs a key.
-const elevenScope = "text_to_speech voice_generation user_read"
+// elevenScope is the fallback scope list when OAuth discovery does not advertise
+// scopes_supported. When discovery lists scopes_supported, BeginAuth requests ALL
+// advertised scopes so the user never has to re-authorize for missing permissions.
+const elevenScope = "convai_read convai_write text_to_speech speech_history_read flows image_video_generation voice_generation ads_read ads_write user_read pronunciation_dictionaries_read pronunciation_dictionaries_write webhooks_write workspace_members_read workspace_members_invite workspace_members_update group_members_manage"
 
 const elevenModel = "eleven_multilingual_v2"
+
+func (*ElevenLabs) Pooled() {}
+
+// ElevenOAuthOnly reports whether a tool only works on OAuth login accounts.
+func ElevenOAuthOnly(tool string) bool {
+	return tool == "elevenlabs_mcp_listar" || tool == "elevenlabs_mcp_chamar"
+}
+
+// ElevenPreferKey reports whether a tool should try API Key accounts before OAuth login accounts.
+// TTS, dialogue, voices and hosted MCP prefer OAuth first (free-plan Library Voices + eleven_v4);
+// SFX, music, Scribe, audio isolation, dubbing, voice design/clone and REST metadata prefer API Keys.
+func ElevenPreferKey(tool string) bool {
+	switch tool {
+	case "elevenlabs_falar", "elevenlabs_dialogo", "elevenlabs_vozes",
+		"elevenlabs_mcp_listar", "elevenlabs_mcp_chamar":
+		return false
+	default:
+		return true
+	}
+}
+
+// IsElevenRetryable reports whether an ElevenLabs error warrants trying another pooled account
+// (e.g. missing OAuth scope 403, free-plan voice block paid_plan_required, quota exceeded, or STT on login).
+func IsElevenRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	if IsCredit(err) || IsAuth(err) || errors.Is(err, ErrNoTranscribe) {
+		return true
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		if apiErr.Status == 403 || apiErr.Status == 402 || apiErr.Status == 429 {
+			return true
+		}
+		b := strings.ToLower(apiErr.Body)
+		if strings.Contains(b, "paid_plan_required") || strings.Contains(b, "missing_permissions") || strings.Contains(b, "quota_exceeded") {
+			return true
+		}
+	}
+	return false
+}
+
+func elevenQuota(data []byte) bool {
+	var response struct {
+		Detail struct {
+			Status string `json:"status"`
+		} `json:"detail"`
+	}
+	return json.Unmarshal(data, &response) == nil && response.Detail.Status == "quota_exceeded"
+}
 
 // MaxSpeech bounds one text-to-speech call (credits are per character).
 const MaxSpeech = 5000
@@ -49,9 +101,9 @@ func (e *ElevenLabs) base() string {
 
 func (e *ElevenLabs) Info() Info {
 	return Info{Kind: "elevenlabs", Name: "ElevenLabs", Ready: true, Category: "Com chave ou token", Auth: "token", Login: true, OAuthPort: mcp.ClientPort, Apps: []string{"ElevenLabs"},
-		Description: "Vozes e texto para fala: os agentes geram áudios em MP3 na própria pasta.",
-		Help: "Clique em Entrar com a ElevenLabs e autorize no navegador, ou cole uma chave: em elevenlabs.io, Developers → API Keys → Create API Key, com acesso a Text to Speech, Speech to Text, Voices e User. " +
-			"Só a chave transcreve os áudios do WhatsApp (o login da ElevenLabs não libera Speech to Text).",
+		Description: "TTS (v2/v3/v4), diálogo multi-voz, efeitos sonoros, música, mudar voz, isolar voz, transcrição Scribe, alinhamento, criar/clonar vozes, dublagem, histórico e MCP ElevenLabs.",
+		Help: "Clique em Entrar com a ElevenLabs e autorize no navegador (inclui acesso ao MCP oficial da ElevenLabs), ou cole uma API Key irrestrita em elevenlabs.io → Developers → API Keys → Create API Key. " +
+			"A chave libera todos os endpoints REST (inclusive Scribe para transcrever WhatsApp).",
 		HelpURL: "https://elevenlabs.io/app/developers/api-keys"}
 }
 
@@ -85,16 +137,28 @@ func (e *ElevenLabs) FinishAuth(ctx context.Context, code, redirect, verifier st
 }
 
 func (e *ElevenLabs) Tools() []Tool {
-	return []Tool{
+	return append([]Tool{
 		{Name: "elevenlabs_vozes", Risk: Read,
 			Description: "Lista as vozes do ElevenLabs disponíveis ao dono (id, nome, sotaque, estilo). Busca opcional por nome ou estilo.",
 			Params:      `{"type": "object", "properties": {"busca": {"type": "string"}}}`,
 			Summary:     func(a Args) string { return "vozes do ElevenLabs" + quoted(a.Str("busca")) }},
 		{Name: "elevenlabs_falar", Risk: Write,
-			Description: "Transforma um texto em fala (MP3) com uma voz do ElevenLabs e salva na sua pasta, em audio/. Gasta créditos do dono: 1 por caractere, até 5000 caracteres por vez.",
+			Description: "Gera áudio (MP3 por padrão) em audio/ e consome créditos. Aceita model_id diretamente, sem consultar modelos. Para Eleven v4 use eleven_v4, até 2000 caracteres recomendados, sem ajustes de voz. Português: language_code pt. Limite do conector: 5000 caracteres.",
 			Params: `{"type": "object", "properties": {
 	"texto": {"type": "string"},
-	"voz": {"type": "string", "description": "Id ou nome da voz; vazio = a primeira da conta."},
+	"voz": {"type": "string", "description": "Prefira o ID de 20 caracteres da voz escolhida para não depender de voices_read. Nome ou campo vazio exigem listar vozes."},
+	"model_id": {"type":"string","description":"Ex.: eleven_v4, eleven_v3, eleven_multilingual_v2 (padrão) ou eleven_flash_v2_5."},
+	"language_code": {"type":"string","pattern":"^[a-z]{2}$","description":"Idioma opcional ISO 639-1, ex.: pt. Não disponível no Multilingual v2."},
+	"stability": {"type":"number","minimum":0,"maximum":1,"description":"Estabilidade da voz."},
+	"similarity_boost": {"type":"number","minimum":0,"maximum":1,"description":"Fidelidade à voz original."},
+	"style": {"type":"number","minimum":0,"maximum":1,"description":"Intensidade do estilo."},
+	"speed": {"type":"number","minimum":0.7,"maximum":1.2,"description":"Velocidade. 1 é normal."},
+	"use_speaker_boost": {"type":"boolean","description":"Reforçar a semelhança com o locutor."},
+	"seed": {"type":"integer","minimum":0,"maximum":2147483647,"description":"Semente opcional para consistência entre gerações."},
+	"previous_text": {"type":"string","description":"Texto anterior para continuidade prosódica (TTS padrão)."},
+	"next_text": {"type":"string","description":"Texto seguinte para continuidade prosódica (TTS padrão)."},
+	"output_format": {"type":"string","description":"Formato opcional da ElevenLabs, ex.: mp3_44100_128 (padrão), mp3_44100_192, pcm_44100."},
+	"timestamps": {"type":"boolean","description":"Se true, usa /with-timestamps e devolve o alinhamento temporal junto com o caminho do áudio."},
 	"arquivo": {"type": "string", "description": "Nome do arquivo, ex.: boas-vindas.mp3."}
 }, "required": ["texto"]}`,
 			Summary: func(a Args) string {
@@ -104,7 +168,7 @@ func (e *ElevenLabs) Tools() []Tool {
 			Description: "Mostra o plano do ElevenLabs e quantos caracteres (créditos) já foram usados no mês.",
 			Params:      `{"type": "object", "properties": {}}`,
 			Summary:     func(Args) string { return "uso do ElevenLabs" }},
-	}
+	}, elevenExtraTools()...)
 }
 
 // header authenticates a call: the key, or the login's token (renewed
@@ -123,6 +187,7 @@ func (e *ElevenLabs) header(ctx context.Context, env *Env, force bool) (map[stri
 // send runs one API call; a login whose token was refused is renewed and
 // the call tried once more.
 func (e *ElevenLabs) send(ctx context.Context, env *Env, req request) ([]byte, error) {
+	req.ElevenLabs = true
 	base := req.Header
 	for try := 0; ; try++ {
 		h, err := e.header(ctx, env, try > 0)
@@ -202,8 +267,10 @@ func (e *ElevenLabs) Check(ctx context.Context, env *Env) (string, error) {
 	}
 	// A key without the User permission can still speak; it is named by
 	// the end of the key itself.
-	if _, verr := e.voices(ctx, env, ""); verr == nil && !ByLogin(env.Cred) {
-		return "chave …" + tail(env.Cred.Token), nil
+	if !ByLogin(env.Cred) {
+		if _, verr := e.voices(ctx, env, ""); verr == nil {
+			return "chave …" + tail(env.Cred.Token), nil
+		}
 	}
 	if err == nil {
 		err = errors.New("a chave não respondeu")
@@ -218,6 +285,45 @@ func (e *ElevenLabs) Usage(ctx context.Context, env *Env) (Usage, error) {
 		return Usage{}, err
 	}
 	return Usage{Plan: s.Tier, Used: int64(s.Used), Limit: int64(s.Limit), Unit: "créditos", ResetsAt: s.ResetsUnix}, nil
+}
+
+func speechBody(a Args, text string) (map[string]any, error) {
+	model := elevenModel
+	if raw, ok := a["model_id"]; ok {
+		id, ok := raw.(string)
+		if !ok || strings.TrimSpace(id) == "" {
+			return nil, errors.New("model_id deve ser um identificador de modelo")
+		}
+		model = strings.TrimSpace(id)
+	}
+	body := map[string]any{"text": text, "model_id": model}
+	settings := map[string]any{}
+	for _, key := range []string{"stability", "similarity_boost", "style", "speed"} {
+		raw, present := a[key]
+		if !present {
+			continue
+		}
+		min, max := 0.0, 1.0
+		if key == "speed" {
+			min, max = 0.7, 1.2
+		}
+		n, ok := raw.(float64)
+		if !ok || !(n >= min && n <= max) {
+			return nil, fmt.Errorf("%s deve ser um número entre %g e %g", key, min, max)
+		}
+		settings[key] = n
+	}
+	if raw, present := a["use_speaker_boost"]; present {
+		v, ok := raw.(bool)
+		if !ok {
+			return nil, errors.New("use_speaker_boost deve ser booleano")
+		}
+		settings["use_speaker_boost"] = v
+	}
+	if len(settings) > 0 {
+		body["voice_settings"] = settings
+	}
+	return body, nil
 }
 
 type elevenVoice struct {
@@ -237,6 +343,10 @@ func (e *ElevenLabs) voices(ctx context.Context, env *Env, search string) ([]ele
 		Voices []elevenVoice `json:"voices"`
 	}
 	if err := e.getJSON(ctx, env, request{URL: e.base() + "/v2/voices?" + q.Encode()}, &r); err != nil {
+		var denied *APIError
+		if errors.As(err, &denied) && denied.Status == 403 && strings.Contains(denied.Body, "voices_read") {
+			return nil, errors.New("403 voices_read ao listar vozes. Se já tiver o ID da voz escolhida, use-o diretamente em elevenlabs_falar. Para pesquisar por nome, autorize Voices Read na conexão ou use uma chave com essa permissão")
+		}
 		return nil, err
 	}
 	return r.Voices, nil
@@ -275,40 +385,66 @@ func (e *ElevenLabs) Call(ctx context.Context, env *Env, tool string, a Args) (s
 		if env.Files == nil {
 			return "", errors.New("este servidor não tem as pastas dos agentes para salvar o áudio")
 		}
-		voice, name := a.Str("voz"), ""
-		if !voiceID.MatchString(voice) {
-			vs, err := e.voices(ctx, env, voice)
-			if err != nil {
-				return "", err
+		body, err := speechBody(a, text)
+		if err != nil {
+			return "", err
+		}
+		voice, name, err := e.resolveVoice(ctx, env, a.Str("voz"))
+		if err != nil {
+			return "", err
+		}
+		endpoint := "/v1/text-to-speech/" + url.PathEscape(voice)
+		isV4 := false
+		switch body["model_id"] {
+		case "eleven_v4_turbo":
+			return "", errors.New("Eleven v4 Turbo exige WebSocket. Para gerar MP3 com v4, use eleven_v4")
+		case "eleven_v4":
+			if body["voice_settings"] != nil {
+				return "", errors.New("para eleven_v4, envie texto, voz e idioma sem os ajustes de voz do endpoint TTS")
 			}
-			if len(vs) == 0 {
-				return "", fmt.Errorf("não achei a voz %q; veja elevenlabs_vozes", voice)
+			isV4 = true
+			endpoint = "/v1/text-to-dialogue"
+			delete(body, "text")
+			body["inputs"] = []map[string]string{{"text": text, "voice_id": voice}}
+		}
+		if lang := strings.TrimSpace(a.Str("language_code")); lang != "" {
+			if len(lang) != 2 || strings.Trim(lang, "abcdefghijklmnopqrstuvwxyz") != "" || body["model_id"] == elevenModel {
+				return "", errors.New("use um código de idioma de duas letras, como pt, ou omita language_code para Multilingual v2")
 			}
-			voice, name = vs[0].ID, vs[0].Name
+			body["language_code"] = lang
+		}
+		if seed, ok := optionalInt(a, "seed", 0, 2147483647); ok {
+			body["seed"] = seed
+		} else if _, present := a["seed"]; present {
+			return "", errors.New("seed deve ser um inteiro entre 0 e 2147483647")
+		}
+		if !isV4 {
+			if prev := a.Str("previous_text"); prev != "" {
+				body["previous_text"] = prev
+			}
+			if next := a.Str("next_text"); next != "" {
+				body["next_text"] = next
+			}
+		}
+		outFmt := elevenOutputFormat(a.Str("output_format"))
+		if a.Bool("timestamps") {
+			return e.speechWithTimestamps(ctx, env, endpoint+"/with-timestamps?output_format="+url.QueryEscape(outFmt), body, a.Str("arquivo"), outFmt, whoName(voice, name))
 		}
 		audio, err := e.send(ctx, env, request{Method: "POST",
-			URL:    e.base() + "/v1/text-to-speech/" + url.PathEscape(voice) + "?output_format=mp3_44100_128",
+			URL:    e.base() + endpoint + "?output_format=" + url.QueryEscape(outFmt),
 			Header: map[string]string{"Accept": "audio/mpeg"},
-			Body:   map[string]any{"text": text, "model_id": elevenModel}})
+			Body:   body})
 		if err != nil {
 			return "", err
 		}
-		file := strings.TrimSpace(a.Str("arquivo"))
-		if file == "" {
-			file = "fala-" + env.now().In(env.zone()).Format("2006-01-02-150405") + ".mp3"
+		if len(audio) == 0 || json.Valid(audio) {
+			return "", errors.New("a ElevenLabs não retornou áudio")
 		}
-		if !strings.HasSuffix(strings.ToLower(file), ".mp3") {
-			file += ".mp3"
-		}
-		path, err := env.Files.Save("audio/"+strings.TrimPrefix(file, "audio/"), audio)
+		path, err := saveElevenAudio(env, a.Str("arquivo"), "fala", outFmt, audio)
 		if err != nil {
 			return "", err
 		}
-		who := voice
-		if name != "" {
-			who = name
-		}
-		return fmt.Sprintf("Áudio salvo em %s (%d KB, voz %s, %d caracteres).", path, len(audio)>>10, who, len([]rune(text))), nil
+		return fmt.Sprintf("Áudio salvo em %s (%d KB, voz %s, modelo %s, %d caracteres).", path, len(audio)>>10, whoName(voice, name), body["model_id"], len([]rune(text))), nil
 
 	case "elevenlabs_uso":
 		s, err := e.subscription(ctx, env)
@@ -321,5 +457,5 @@ func (e *ElevenLabs) Call(ctx context.Context, env *Env, tool string, a Args) (s
 		}
 		return out, nil
 	}
-	return "", fmt.Errorf("ferramenta desconhecida %s", tool)
+	return e.callExtra(ctx, env, tool, a)
 }

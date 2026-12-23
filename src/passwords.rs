@@ -5,11 +5,9 @@
 //! - Importa favoritos, histórico e senhas de Chrome, Edge, Brave, Vivaldi, Opera (Chromium)
 //!   e favoritos/histórico do Firefox. Senhas do Firefox e as protegidas por "App-Bound
 //!   Encryption" (v20) entram pelo CSV que o próprio navegador exporta.
-//! - Script das abas: oferece as contas salvas ao focar um campo de login (o preenchimento só
-//!   acontece com o clique do dono) e pergunta se quer salvar ao enviar um formulário com senha.
+//! - Script das abas (`tab_passwords.js`): preenche o login ao abrir a página (só no mesmo host),
+//!   oferece as contas ao focar o campo e, depois que o login deu certo, avisa se a senha é nova.
 
-use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -24,7 +22,7 @@ fn now_ms() -> u64 {
 
 // ───────────────────────────── DPAPI ─────────────────────────────
 
-fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
+pub fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
     use windows::Win32::Foundation::{LocalFree, HLOCAL};
     use windows::Win32::Security::Cryptography::{
         CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
@@ -46,11 +44,11 @@ fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
     }
 }
 
-fn seal(plain: &str) -> String {
+pub fn seal(plain: &str) -> String {
     dpapi(plain.as_bytes(), true).map(|b| B64.encode(b)).unwrap_or_default()
 }
 
-fn open(sealed: &str) -> String {
+pub fn open(sealed: &str) -> String {
     B64.decode(sealed)
         .ok()
         .and_then(|b| dpapi(&b, false))
@@ -73,6 +71,138 @@ pub fn origin_of(url: &str) -> String {
 
 pub fn host_of_origin(origin: &str) -> String {
     origin.split("://").nth(1).unwrap_or("").split(':').next().unwrap_or("").trim_start_matches("www.").to_string()
+}
+
+/// Hospedagens em que cada subdomínio é de um dono diferente.
+const SHARED: &[&str] = &[
+    "github.io", "gitlab.io", "vercel.app", "netlify.app", "pages.dev", "workers.dev", "herokuapp.com", "web.app",
+    "firebaseapp.com", "blogspot.com", "azurewebsites.net", "cloudfront.net", "amazonaws.com", "onrender.com",
+    "fly.dev", "railway.app", "surge.sh", "glitch.me", "replit.app", "replit.dev", "repl.co", "myshopify.com",
+    "wordpress.com", "wixsite.com", "lovable.app", "supabase.co", "ngrok.io", "ngrok.app", "ngrok-free.app",
+    "trycloudflare.com", "duckdns.org", "hf.space", "streamlit.app", "tumblr.com", "notion.site", "framer.app",
+    "webflow.io", "weebly.com", "lojaintegrada.com.br", "nuvemshop.com.br",
+];
+
+/// Domínio de quem é dono do site. Na dúvida devolve o host inteiro (mais restrito).
+fn site_of(host: &str) -> String {
+    if SHARED.iter().any(|s| host == *s || host.ends_with(&format!(".{s}"))) {
+        return host.to_string();
+    }
+    let key = crate::geo::site_key(host);
+    // Categorias de país fora da lista do geo (jus.br, adv.br, gov.xx…) não são um site só.
+    if let Some((sld, tld)) = key.split_once('.') {
+        let generic = matches!(tld, "io" | "ai" | "me" | "tv" | "gg" | "co");
+        if key != host && (tld == "br" || (tld.len() == 2 && !generic && sld.len() <= 3)) {
+            return host.to_string();
+        }
+    }
+    key
+}
+
+pub fn same_site(a: &str, b: &str) -> bool {
+    !a.is_empty() && !b.is_empty() && (a == b || site_of(a) == site_of(b))
+}
+
+/// Uma senha de site https não vai para página http (menos na rede local).
+pub fn allowed(page: &str, saved: &str) -> bool {
+    let h = host_of_origin(page);
+    page.starts_with("https://") || !saved.starts_with("https://") || !h.contains('.') || h.parse::<std::net::Ipv4Addr>().is_ok()
+}
+
+/// Uma conta salva que vale para a página, do Cofre (`v:<id>`) ou do navegador.
+pub struct Login {
+    pub id: String,
+    /// nomes de usuário da conta; o primeiro é o que se preenche
+    pub names: Vec<String>,
+    pub pass: String,
+    pub used: u64,
+    /// mesmo host da página (e não só o mesmo domínio)
+    pub exact: bool,
+    pub label: String,
+}
+
+impl Login {
+    pub fn user(&self) -> &str {
+        self.names.first().map(String::as_str).unwrap_or("")
+    }
+    fn is(&self, user: &str) -> bool {
+        self.names.iter().any(|n| n.trim().eq_ignore_ascii_case(user.trim()))
+    }
+    /// CPF/telefone com ou sem pontuação; "caio" e "caio@x.com".
+    fn is_like(&self, user: &str) -> bool {
+        let digits = |s: &str| -> Option<String> {
+            let d: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+            (d.len() >= 8 && !s.chars().any(|c| c.is_alphabetic())).then_some(d)
+        };
+        let u = user.trim();
+        self.names.iter().any(|n| {
+            let n = n.trim();
+            if digits(u).is_some() && digits(u) == digits(n) {
+                return true;
+            }
+            match (n.split_once('@'), u.split_once('@')) {
+                (Some((l, _)), None) => l.eq_ignore_ascii_case(u),
+                (None, Some((l, _))) => l.eq_ignore_ascii_case(n),
+                _ => false,
+            }
+        })
+    }
+}
+
+fn matching<'a>(saved: &'a [Login], user: &str) -> Vec<&'a Login> {
+    let strict: Vec<&Login> = saved.iter().filter(|l| l.is(user)).collect();
+    if !strict.is_empty() {
+        return strict;
+    }
+    let like: Vec<&Login> = saved.iter().filter(|l| l.is_like(user)).collect();
+    // Contas diferentes que se parecem: melhor não adivinhar.
+    if like.iter().all(|l| l.is(like[0].user())) { like } else { Vec::new() }
+}
+
+#[derive(PartialEq)]
+pub enum Decision {
+    Known,
+    Update(Vec<String>),
+    New,
+}
+
+/// O que fazer com um login que acabou de ser usado. `old` = senha atual num formulário de troca.
+pub fn decide(saved: &[Login], user: &str, pass: &str, old: &str) -> Decision {
+    let hit: Vec<&Login> = if !user.trim().is_empty() {
+        if saved.iter().any(|l| l.user().is_empty() && l.pass == pass) {
+            return Decision::Known;
+        }
+        matching(saved, user)
+    } else if saved.iter().any(|l| l.pass == pass) {
+        return Decision::Known;
+    } else {
+        let by_old: Vec<&Login> = saved.iter().filter(|l| !old.is_empty() && l.pass == old).collect();
+        if by_old.is_empty() && saved.len() == 1 { saved.iter().collect() } else { by_old }
+    };
+    if hit.is_empty() {
+        return Decision::New;
+    }
+    let stale: Vec<String> = hit.iter().filter(|l| l.pass != pass).map(|l| l.id.clone()).collect();
+    if stale.is_empty() { Decision::Known } else { Decision::Update(stale) }
+}
+
+/// Conta para preencher sozinho: só do mesmo host e sem ambiguidade. `typed` = usuário já no
+/// campo; `last` = usuário da etapa anterior; `has_user` = a página mostra o campo de usuário.
+pub fn auto_choice<'a>(saved: &'a [Login], typed: &str, last: &str, has_user: bool) -> Option<&'a Login> {
+    let exact = || saved.iter().filter(|l| l.exact);
+    for who in [typed, last] {
+        if !who.trim().is_empty() {
+            let hit = exact().find(|l| l.is(who)).or_else(|| exact().find(|l| l.is_like(who)));
+            if hit.is_some() || who == typed {
+                return hit;
+            }
+        }
+    }
+    if exact().count() == 1 {
+        return exact().next();
+    }
+    // Várias contas: a última usada, desde que o usuário apareça na tela.
+    exact().filter(|l| has_user && l.used > 0).max_by_key(|l| l.used)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -173,13 +303,42 @@ impl Vault {
         Upsert::Added
     }
 
-    /// Como `upsert`, mas sem gravar nada: diz se aquela senha seria nova/alterada.
-    pub fn would_change(&self, origin: &str, user: &str, pass: &str) -> Option<bool> {
-        match self.f.creds.iter().find(|c| c.origin == origin && c.user == user) {
-            Some(c) if open(&c.enc) == pass => None,
-            Some(_) => Some(true),
-            None => Some(false),
+    /// Contas do site desta página, com a senha aberta.
+    pub fn logins(&self, origin: &str) -> Vec<Login> {
+        let h = host_of_origin(origin);
+        self.for_origin(origin)
+            .into_iter()
+            .map(|c| Login {
+                id: c.id.clone(),
+                names: vec![c.user.clone()],
+                pass: open(&c.enc),
+                used: c.used,
+                exact: host_of_origin(&c.origin) == h,
+                label: host_of_origin(&c.origin),
+            })
+            .collect()
+    }
+
+    pub fn set_pass(&mut self, id: &str, pass: &str) -> bool {
+        let Some(c) = self.f.creds.iter_mut().find(|c| c.id == id) else { return false };
+        c.enc = seal(pass);
+        c.used = now_ms();
+        true
+    }
+
+    pub fn touch(&mut self, id: &str) {
+        if let Some(c) = self.f.creds.iter_mut().find(|c| c.id == id) {
+            c.used = now_ms();
         }
+    }
+
+    /// (origem, url, usuário, senha) de uma conta — para mover ao Cofre.
+    pub fn get(&self, id: &str) -> Option<(String, String, String, String)> {
+        self.f.creds.iter().find(|c| c.id == id).map(|c| (c.origin.clone(), c.url.clone(), c.user.clone(), open(&c.enc)))
+    }
+
+    pub fn ids(&self) -> Vec<String> {
+        self.f.creds.iter().map(|c| c.id.clone()).collect()
     }
 
     pub fn remove(&mut self, id: &str) {
@@ -190,15 +349,10 @@ impl Vault {
         self.f.creds.iter().find(|c| c.id == id).map(|c| open(&c.enc))
     }
 
-    /// Contas que valem para a página (mesma origem; www. e sem www. contam como o mesmo site).
+    /// Contas que valem para a página (mesmo domínio: login.site.com e site.com são um só).
     pub fn for_origin(&self, origin: &str) -> Vec<&Cred> {
         let h = host_of_origin(origin);
-        let https = origin.starts_with("https://");
-        self.f
-            .creds
-            .iter()
-            .filter(|c| host_of_origin(&c.origin) == h && (https || !c.origin.starts_with("https://")))
-            .collect()
+        self.f.creds.iter().filter(|c| same_site(&h, &host_of_origin(&c.origin)) && allowed(origin, &c.origin)).collect()
     }
 
     /// Senha de uma conta, só se ela pertence ao site que pediu.
@@ -226,280 +380,9 @@ impl Vault {
     }
 }
 
-// ───────────────────────────── navegadores instalados ─────────────────────────────
-
-struct Family {
-    id: &'static str,
-    name: &'static str,
-    /// pasta "User Data" (relativa a LOCALAPPDATA, ou APPDATA quando `roaming`)
-    dir: &'static str,
-    roaming: bool,
-    /// Opera guarda o perfil direto na raiz
-    single: bool,
-}
-
-const CHROMIUM: &[Family] = &[
-    Family { id: "chrome", name: "Google Chrome", dir: r"Google\Chrome\User Data", roaming: false, single: false },
-    Family { id: "edge", name: "Microsoft Edge", dir: r"Microsoft\Edge\User Data", roaming: false, single: false },
-    Family { id: "brave", name: "Brave", dir: r"BraveSoftware\Brave-Browser\User Data", roaming: false, single: false },
-    Family { id: "vivaldi", name: "Vivaldi", dir: r"Vivaldi\User Data", roaming: false, single: false },
-    Family { id: "opera", name: "Opera", dir: r"Opera Software\Opera Stable", roaming: true, single: true },
-    Family { id: "operagx", name: "Opera GX", dir: r"Opera Software\Opera GX Stable", roaming: true, single: true },
-    Family { id: "arc", name: "Arc", dir: r"Packages\TheBrowserCompany.Arc_ttt1ap7aakyb4\LocalCache\Local\Arc\User Data", roaming: false, single: false },
-];
-
-fn env_dir(k: &str) -> PathBuf {
-    std::env::var_os(k).map(PathBuf::from).unwrap_or_default()
-}
-
-fn read_json(p: &Path) -> Value {
-    std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null)
-}
-
-/// Navegadores e perfis encontrados: [{ key, browser, profile, kind }]
-pub fn scan() -> Value {
-    let mut out = Vec::new();
-    for f in CHROMIUM {
-        let root = env_dir(if f.roaming { "APPDATA" } else { "LOCALAPPDATA" }).join(f.dir);
-        let ls = read_json(&root.join("Local State"));
-        if ls.is_null() {
-            continue;
-        }
-        if f.single {
-            out.push(json!({ "key": format!("{}|", f.id), "browser": f.name, "profile": "Padrão", "kind": "chromium" }));
-            continue;
-        }
-        let mut profs: Vec<(String, String)> = ls["profile"]["info_cache"]
-            .as_object()
-            .map(|m| m.iter().map(|(d, v)| (d.clone(), v["name"].as_str().unwrap_or(d).to_string())).collect())
-            .unwrap_or_default();
-        profs.retain(|(d, _)| root.join(d).is_dir());
-        profs.sort();
-        for (dir, name) in profs {
-            out.push(json!({ "key": format!("{}|{}", f.id, dir), "browser": f.name, "profile": name, "kind": "chromium" }));
-        }
-    }
-    let ff = env_dir("APPDATA").join(r"Mozilla\Firefox\Profiles");
-    if let Ok(rd) = std::fs::read_dir(&ff) {
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.join("places.sqlite").is_file() {
-                let dir = e.file_name().to_string_lossy().to_string();
-                let name = dir.split_once('.').map(|x| x.1).unwrap_or(&dir).to_string();
-                out.push(json!({ "key": format!("firefox|{}", dir), "browser": "Firefox", "profile": name, "kind": "firefox" }));
-            }
-        }
-    }
-    json!({ "t": "browsers", "list": out })
-}
-
-fn profile_path(key: &str) -> Option<(&'static str, PathBuf, PathBuf, String)> {
-    let (id, dir) = key.split_once('|')?;
-    if dir.contains("..") || dir.contains('/') || dir.contains('\\') {
-        return None;
-    }
-    if id == "firefox" {
-        let p = env_dir("APPDATA").join(r"Mozilla\Firefox\Profiles").join(dir);
-        return Some(("Firefox", p.clone(), p, dir.to_string()));
-    }
-    let f = CHROMIUM.iter().find(|f| f.id == id)?;
-    let root = env_dir(if f.roaming { "APPDATA" } else { "LOCALAPPDATA" }).join(f.dir);
-    let prof = if f.single { root.clone() } else { root.join(dir) };
-    Some((f.name, root, prof, dir.to_string()))
-}
-
-/// Abre um SQLite de outro navegador mesmo com ele aberto: copia para a pasta temporária
-/// (com o WAL, se houver); se a cópia falhar, lê o original em modo imutável.
-fn open_db(src: &Path, tmp_dir: &Path, name: &str) -> Option<rusqlite::Connection> {
-    use rusqlite::OpenFlags;
-    if !src.is_file() {
-        return None;
-    }
-    let _ = std::fs::create_dir_all(tmp_dir);
-    let dst = tmp_dir.join(name);
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    if std::fs::copy(src, &dst).is_ok() {
-        for ext in ["-wal", "-journal"] {
-            let s = PathBuf::from(format!("{}{}", src.display(), ext));
-            if s.is_file() {
-                let _ = std::fs::copy(&s, PathBuf::from(format!("{}{}", dst.display(), ext)));
-            }
-        }
-        if let Ok(c) = rusqlite::Connection::open_with_flags(&dst, flags) {
-            return Some(c);
-        }
-    }
-    let uri = format!("file:///{}?immutable=1", src.display().to_string().replace('\\', "/").replace(' ', "%20").replace('#', "%23").replace('?', "%3F"));
-    rusqlite::Connection::open_with_flags(uri, flags).ok()
-}
-
-fn chromium_bookmarks(prof: &Path) -> Vec<Value> {
-    fn walk(n: &Value, out: &mut Vec<Value>) {
-        if n["type"] == "url" {
-            if let Some(u) = n["url"].as_str().filter(|u| u.starts_with("http")) {
-                out.push(json!({ "u": u, "t": n["name"].as_str().unwrap_or("") }));
-            }
-        }
-        if let Some(ch) = n["children"].as_array() {
-            for c in ch {
-                walk(c, out);
-            }
-        }
-    }
-    let j = read_json(&prof.join("Bookmarks"));
-    let mut out = Vec::new();
-    if let Some(roots) = j["roots"].as_object() {
-        for k in ["bookmark_bar", "other", "synced"] {
-            if let Some(r) = roots.get(k) {
-                walk(r, &mut out);
-            }
-        }
-    }
-    out
-}
-
-fn chromium_history(prof: &Path, tmp: &Path) -> Vec<Value> {
-    let Some(db) = open_db(&prof.join("History"), tmp, "History") else { return Vec::new() };
-    let Ok(mut st) = db.prepare(
-        "SELECT url, title, visit_count, last_visit_time FROM urls WHERE hidden = 0 AND url LIKE 'http%' ORDER BY last_visit_time DESC LIMIT 4000",
-    ) else {
-        return Vec::new();
-    };
-    let rows = st.query_map([], |r| {
-        let u: String = r.get(0)?;
-        let t: String = r.get::<_, Option<String>>(1)?.unwrap_or_default();
-        let n: i64 = r.get(2)?;
-        let ts: i64 = r.get(3)?;
-        // microssegundos desde 1601 → ms desde 1970
-        let ms = (ts / 1000 - 11_644_473_600_000).max(0);
-        Ok(json!({ "u": u, "t": t, "n": n.max(1), "ts": ms }))
-    });
-    rows.map(|it| it.flatten().collect()).unwrap_or_default()
-}
-
-fn chromium_key(root: &Path) -> Option<Vec<u8>> {
-    let ls = read_json(&root.join("Local State"));
-    let b = B64.decode(ls["os_crypt"]["encrypted_key"].as_str()?).ok()?;
-    let b = b.strip_prefix(b"DPAPI")?;
-    dpapi(b, false).filter(|k| k.len() == 32)
-}
-
-/// (origem, url, usuário, senha) + quantas estavam travadas pela App-Bound Encryption
-fn chromium_passwords(root: &Path, prof: &Path, tmp: &Path) -> (Vec<(String, String, String, String)>, usize) {
-    let mut out = Vec::new();
-    let mut locked = 0;
-    let key = chromium_key(root);
-    let cipher = key.as_ref().and_then(|k| Aes256Gcm::new_from_slice(k).ok());
-    for file in ["Login Data", "Login Data For Account"] {
-        let Some(db) = open_db(&prof.join(file), tmp, &file.replace(' ', "_")) else { continue };
-        let Ok(mut st) = db.prepare("SELECT origin_url, username_value, password_value FROM logins WHERE blacklisted_by_user = 0") else {
-            continue;
-        };
-        let rows: Vec<(String, String, Vec<u8>)> = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .map(|it| it.flatten().collect())
-            .unwrap_or_default();
-        for (url, user, blob) in rows {
-            let origin = origin_of(&url);
-            if origin.is_empty() || blob.is_empty() {
-                continue;
-            }
-            let pass = if blob.starts_with(b"v10") || blob.starts_with(b"v11") {
-                match (&cipher, blob.len() > 15 + 16) {
-                    (Some(c), true) => c
-                        .decrypt(Nonce::from_slice(&blob[3..15]), &blob[15..])
-                        .ok()
-                        .and_then(|p| String::from_utf8(p).ok()),
-                    _ => None,
-                }
-            } else if blob.starts_with(b"v2") {
-                None
-            } else {
-                dpapi(&blob, false).and_then(|p| String::from_utf8(p).ok())
-            };
-            match pass {
-                Some(p) if !p.is_empty() => out.push((origin, url, user, p)),
-                _ => locked += 1,
-            }
-        }
-    }
-    (out, locked)
-}
-
-fn firefox_bookmarks(prof: &Path, tmp: &Path) -> Vec<Value> {
-    let Some(db) = open_db(&prof.join("places.sqlite"), tmp, "places.sqlite") else { return Vec::new() };
-    let Ok(mut st) = db.prepare(
-        "SELECT p.url, b.title FROM moz_bookmarks b JOIN moz_places p ON b.fk = p.id WHERE b.type = 1 AND p.url LIKE 'http%' ORDER BY b.dateAdded DESC",
-    ) else {
-        return Vec::new();
-    };
-    st.query_map([], |r| {
-        Ok(json!({ "u": r.get::<_, String>(0)?, "t": r.get::<_, Option<String>>(1)?.unwrap_or_default() }))
-    })
-    .map(|it| it.flatten().collect())
-    .unwrap_or_default()
-}
-
-fn firefox_history(prof: &Path, tmp: &Path) -> Vec<Value> {
-    let Some(db) = open_db(&prof.join("places.sqlite"), tmp, "places_h.sqlite") else { return Vec::new() };
-    let Ok(mut st) = db.prepare(
-        "SELECT url, title, visit_count, last_visit_date FROM moz_places WHERE last_visit_date IS NOT NULL AND hidden = 0 AND url LIKE 'http%' ORDER BY last_visit_date DESC LIMIT 4000",
-    ) else {
-        return Vec::new();
-    };
-    st.query_map([], |r| {
-        let ts: i64 = r.get(3)?;
-        Ok(json!({
-            "u": r.get::<_, String>(0)?, "t": r.get::<_, Option<String>>(1)?.unwrap_or_default(),
-            "n": r.get::<_, i64>(2)?.max(1), "ts": ts / 1000
-        }))
-    })
-    .map(|it| it.flatten().collect())
-    .unwrap_or_default()
-}
-
-/// Importa do perfil escolhido. Favoritos e histórico voltam para a interface (ela é dona deles);
-/// senhas vão direto para o cofre.
-pub fn import(vault: &std::sync::Mutex<Vault>, key: &str, bookmarks: bool, history: bool, passwords: bool) -> Value {
-    let Some((browser, root, prof, dir)) = profile_path(key) else {
-        return json!({ "t": "imported", "error": "Perfil não encontrado." });
-    };
-    let tmp = std::env::temp_dir().join(format!("solas-import-{}", now_ms()));
-    let firefox = browser == "Firefox";
-    let src = if dir.is_empty() || firefox { browser.to_string() } else { format!("{} · {}", browser, dir) };
-    let bms = if !bookmarks { Vec::new() } else if firefox { firefox_bookmarks(&prof, &tmp) } else { chromium_bookmarks(&prof) };
-    let hist = if !history { Vec::new() } else if firefox { firefox_history(&prof, &tmp) } else { chromium_history(&prof, &tmp) };
-    let (mut added, mut updated, mut locked) = (0, 0, 0);
-    let mut pw_note = "";
-    if passwords {
-        if firefox {
-            pw_note = "firefox";
-        } else {
-            let (list, l) = chromium_passwords(&root, &prof, &tmp);
-            locked = l;
-            if let Ok(mut v) = vault.lock() {
-                for (origin, url, user, pass) in list {
-                    match v.upsert(&origin, &url, &user, &pass, &src) {
-                        Upsert::Added => added += 1,
-                        Upsert::Updated => updated += 1,
-                        Upsert::Same => {}
-                    }
-                }
-                v.save();
-            }
-        }
-    }
-    let _ = std::fs::remove_dir_all(&tmp);
-    json!({
-        "t": "imported", "browser": browser,
-        "bookmarks": bms, "history": hist,
-        "pw": { "added": added, "updated": updated, "locked": locked, "note": pw_note },
-    })
-}
-
 // ───────────────────────────── CSV exportado pelos navegadores ─────────────────────────────
 
-fn parse_csv(text: &str) -> Vec<Vec<String>> {
+pub fn parse_csv(text: &str) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut f = String::new();
@@ -566,30 +449,60 @@ pub fn import_csv(vault: &std::sync::Mutex<Vault>, text: &str) -> Value {
 
 // ───────────────────────────── script das abas ─────────────────────────────
 
-/// Roda em toda página (frame principal). Conversa com o Solas por `chrome.webview`:
-///  → {solasPw:'q'} ao focar um campo de login · {solasPw:'pick',id} ao escolher a conta
-///  → {solasPw:'sub',user,pass} ao enviar um login
-///  ← {solasPw:'list',items:[{id,user}]} · {solasPw:'fill',user,pass}
+/// Roda em toda página (frame principal); o protocolo está no topo de `tab_passwords.js`.
 /// O Solas decide pelo endereço real da página (não pelo que o script diz).
-pub const TAB_JS: &str = r#"(()=>{if(window.top!==window||!window.chrome||!chrome.webview||window.__solasPw)return;window.__solasPw=1;
-const post=m=>{try{chrome.webview.postMessage(Object.assign({solasPw:1},m))}catch(e){}};
-const vis=e=>e&&e.offsetParent!==null&&!e.disabled&&!e.readOnly;
-const pwOf=r=>[...(r||document).querySelectorAll('input[type=password]')].filter(vis);
-const userOf=p=>{const f=p.form||document;const c=[...f.querySelectorAll('input')].filter(i=>vis(i)&&/^(text|email|tel|)$/i.test(i.type||'')&&i!==p);let best=null;for(const i of c){if(i.compareDocumentPosition(p)&Node.DOCUMENT_POSITION_FOLLOWING)best=i}return best||c.find(i=>/user|mail|login|cpf|conta/i.test(i.name+i.id+i.autocomplete))||null};
-const setV=(el,v)=>{if(!el)return;const d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');d.set.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))};
-let host=null,box=null,target=null,asked=0;
-const close=()=>{if(host){host.remove();host=null}};
-const show=items=>{close();if(!items.length||!target)return;const r=target.getBoundingClientRect();host=document.createElement('div');host.style.cssText='position:fixed;z-index:2147483647;left:'+Math.max(4,r.left)+'px;top:'+(r.bottom+4)+'px';const sh=host.attachShadow({mode:'closed'});
-sh.innerHTML='<style>.b{min-width:220px;max-width:340px;background:#202127;color:#ececee;border:1px solid #3a3b44;border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.45);font:13px/1.3 Segoe UI,system-ui,sans-serif;padding:5px;}.h{font-size:11px;color:#9a9ca8;padding:5px 8px 6px}.i{display:flex;gap:8px;align-items:center;padding:7px 8px;border-radius:7px;cursor:pointer}.i:hover{background:#2e3038}.k{width:18px;height:18px;border-radius:5px;background:#34d39933;color:#34d399;display:grid;place-items:center;font-size:11px;font-weight:700}</style><div class=b><div class=h>Solas · senhas salvas</div></div>';
-const b=sh.querySelector('.b');for(const it of items){const d=document.createElement('div');d.className='i';const k=document.createElement('span');k.className='k';k.textContent='•';const t=document.createElement('span');t.textContent=it.user||'(sem usuário)';d.append(k,t);d.addEventListener('mousedown',e=>{e.preventDefault();post({t:'pick',id:it.id});close()});b.append(d)}
-document.documentElement.appendChild(host)};
-document.addEventListener('focusin',e=>{const el=e.target;if(!(el instanceof HTMLInputElement))return;const pws=pwOf();if(!pws.length)return;const isPw=el.type==='password';const isUser=!isPw&&pws.some(p=>userOf(p)===el);if(!isPw&&!isUser){close();return}target=el;post({t:'q'})},true);
-document.addEventListener('focusout',()=>setTimeout(close,150),true);
-window.addEventListener('scroll',close,true);
-chrome.webview.addEventListener('message',e=>{const m=e.data;if(!m||!m.solasPw)return;if(m.solasPw==='list')show(m.items||[]);
-if(m.solasPw==='fill'){const p=(target&&target.type==='password')?target:pwOf()[0];const u=p?userOf(p):null;if(u&&m.user)setV(u,m.user);setV(p,m.pass)}});
-const grab=root=>{const p=pwOf(root).find(x=>x.value);if(!p)return;const now=Date.now();if(now-asked<1500)return;asked=now;const u=userOf(p);post({t:'sub',user:u?u.value:'',pass:p.value})};
-document.addEventListener('submit',e=>grab(e.target),true);
-document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target instanceof HTMLInputElement&&e.target.form!==undefined)grab(e.target.form||document)},true);
-document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('button,input[type=submit],[role=button]');if(b)grab(b.form||document)},true);
-})();"#;
+pub const TAB_JS: &str = include_str!("tab_passwords.js");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn l(id: &str, user: &str, pass: &str) -> Login {
+        Login { id: id.into(), names: vec![user.into()], pass: pass.into(), used: 0, exact: true, label: String::new() }
+    }
+
+    #[test]
+    fn sites() {
+        assert!(same_site("accounts.google.com", "mail.google.com"));
+        assert!(same_site("loja.com.br", "conta.loja.com.br"));
+        assert!(!same_site("a.com.br", "b.com.br"));
+        assert!(!same_site("tjmg.jus.br", "trt3.jus.br"));
+        assert!(!same_site("a.github.io", "b.github.io"));
+        assert!(!same_site("a.vercel.app", "b.vercel.app"));
+        assert!(!same_site("", ""));
+        assert!(allowed("https://x.com", "http://x.com"));
+        assert!(!allowed("http://x.com", "https://x.com"));
+        assert!(allowed("http://192.168.0.1", "https://192.168.0.1"));
+    }
+
+    #[test]
+    fn smart_save() {
+        let saved = [l("1", "caio@x.com", "a"), l("2", "123.456.789-00", "b")];
+        assert!(decide(&saved, "Caio@x.com ", "a", "") == Decision::Known);
+        assert!(decide(&saved, "caio", "a", "") == Decision::Known);
+        assert!(decide(&saved, "12345678900", "b", "") == Decision::Known);
+        assert!(decide(&saved, "", "b", "") == Decision::Known);
+        assert!(decide(&saved, "caio@x.com", "novo", "") == Decision::Update(vec!["1".into()]));
+        assert!(decide(&saved, "", "novo", "b") == Decision::Update(vec!["2".into()]));
+        assert!(decide(&saved, "", "novo", "") == Decision::New);
+        assert!(decide(&saved, "outra@x.com", "a", "") == Decision::New);
+        assert!(decide(&[], "caio", "a", "") == Decision::New);
+        // cópia velha em um dos dois lugares: atualiza só ela
+        let two = [l("v:1", "caio@x.com", "novo"), l("9", "caio@x.com", "velho")];
+        assert!(decide(&two, "caio@x.com", "novo", "") == Decision::Update(vec!["9".into()]));
+    }
+
+    #[test]
+    fn auto_pick() {
+        let mut a = [l("1", "a@x.com", "1"), l("2", "b@x.com", "2")];
+        assert!(auto_choice(&a, "", "", true).is_none());
+        assert_eq!(auto_choice(&a, "b@x.com", "", true).unwrap().id, "2");
+        assert!(auto_choice(&a, "c@x.com", "", true).is_none());
+        assert_eq!(auto_choice(&a, "", "a@x.com", false).unwrap().id, "1");
+        a[1].used = 5;
+        assert_eq!(auto_choice(&a, "", "", true).unwrap().id, "2");
+        assert!(auto_choice(&a, "", "", false).is_none());
+        a[0].exact = false;
+        assert_eq!(auto_choice(&a, "", "", false).unwrap().id, "2");
+    }
+}

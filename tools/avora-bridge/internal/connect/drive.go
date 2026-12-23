@@ -42,6 +42,49 @@ func (g *Google) driveTools() []Tool {
 	"pasta_id": {"type": "string", "description": "Id de uma pasta do Drive; vazio = Meu Drive."}
 }, "required": ["nome", "conteudo"]}`,
 			Summary: func(a Args) string { return "criou «" + cut(a.Str("nome"), 100) + "» no Drive" }},
+		{Name: "drive_enviar", Risk: Write,
+			Description: "Envia (upload) arquivos do computador para o Drive: qualquer tipo e tamanho (imagem, vídeo, PDF, zip...). Aceita vários caminhos locais e uma pasta de destino. Devolve id e link de cada um.",
+			Params: `{"type": "object", "properties": {
+	"caminhos": {"type": "array", "items": {"type": "string"}, "description": "Caminhos absolutos dos arquivos no PC (ex.: C:/Users/.../foto.png)."},
+	"pasta_id": {"type": "string", "description": "Id ou link da pasta de destino; vazio = Meu Drive. Use drive_criar_pasta para criar uma."},
+	"nome": {"type": "string", "description": "Novo nome (só quando enviar 1 arquivo)."},
+	"converter": {"type": "boolean", "description": "Converte .docx/.xlsx/.pptx/.csv para Documento/Planilha/Apresentação Google."}
+}, "required": ["caminhos"]}`,
+			Summary: func(a Args) string { return fmt.Sprintf("enviou %d arquivo(s) ao Drive", len(a.List("caminhos"))) }},
+		{Name: "drive_criar_pasta", Risk: Write,
+			Description: "Cria uma pasta no Drive (opcionalmente dentro de outra). Devolve id e link.",
+			Params: `{"type": "object", "properties": {
+	"nome": {"type": "string"},
+	"pasta_id": {"type": "string", "description": "Pasta-mãe; vazio = Meu Drive."}}, "required": ["nome"]}`,
+			Summary: func(a Args) string { return "criou a pasta «" + cut(a.Str("nome"), 80) + "» no Drive" }},
+		{Name: "drive_listar_pasta", Risk: Read,
+			Description: "Lista o conteúdo de uma pasta do Drive (vazio = raiz do Meu Drive), pastas primeiro.",
+			Params: `{"type": "object", "properties": {
+	"pasta_id": {"type": "string"},
+	"quantidade": {"type": "integer", "description": "Padrão 50, até 200."}}}`,
+			Summary: func(a Args) string { return "listou uma pasta do Drive" }},
+		{Name: "drive_baixar", Risk: Read,
+			Description: "Baixa um arquivo do Drive para o computador (Documentos/Planilhas/Apresentações viram .docx/.xlsx/.pptx, ou PDF com formato=pdf). Devolve o caminho local.",
+			Params: `{"type": "object", "properties": {
+	"id": {"type": "string", "description": "Id ou link do arquivo."},
+	"destino": {"type": "string", "description": "Pasta ou caminho de arquivo local; vazio = Downloads."},
+	"formato": {"type": "string", "enum": ["original", "pdf"]}}, "required": ["id"]}`,
+			Summary: func(a Args) string { return "baixou um arquivo do Drive" }},
+		{Name: "drive_organizar", Risk: Write,
+			Description: "Renomeia, move para outra pasta, ou manda para a lixeira um arquivo/pasta do Drive.",
+			Params: `{"type": "object", "properties": {
+	"id": {"type": "string", "description": "Id ou link."},
+	"novo_nome": {"type": "string"},
+	"mover_para": {"type": "string", "description": "Id ou link da pasta de destino."},
+	"lixeira": {"type": "boolean"}}, "required": ["id"]}`,
+			Summary: func(a Args) string { return "organizou um item do Drive" }},
+		{Name: "drive_compartilhar", Risk: Write,
+			Description: "Compartilha um arquivo/pasta: com um e-mail (leitor/comentarista/editor) ou com 'qualquer pessoa com o link'. Devolve o link.",
+			Params: `{"type": "object", "properties": {
+	"id": {"type": "string"},
+	"email": {"type": "string", "description": "Vazio = qualquer pessoa com o link."},
+	"papel": {"type": "string", "enum": ["leitor", "comentarista", "editor"]}}, "required": ["id"]}`,
+			Summary: func(a Args) string { return "compartilhou um item do Drive" }},
 	}
 }
 
@@ -128,6 +171,9 @@ func (g *Google) drive(ctx context.Context, env *Env, tool string, a Args) (stri
 		head := fmt.Sprintf("%s (%s, %s)\n%s\n", f.Name, driveKind(f.MimeType), f.ModifiedTime.In(loc).Format("02/01/2006 15:04"), f.WebViewLink)
 		return withPart(head, strings.ToValidUTF8(string(data), "�"), a.Int("parte", 1, 1, 1000)), nil
 
+	case "drive_enviar", "drive_criar_pasta", "drive_listar_pasta", "drive_baixar", "drive_organizar", "drive_compartilhar":
+		return g.driveMore(ctx, env, tool, a, fields)
+
 	case "drive_criar":
 		name, err := a.Need("nome")
 		if err != nil {
@@ -138,7 +184,7 @@ func (g *Google) drive(ctx context.Context, env *Env, tool string, a Args) (stri
 		if a.Str("formato") == "texto" {
 			meta["mimeType"] = "text/plain"
 		}
-		if p := a.Str("pasta_id"); p != "" {
+		if p := driveID(a.Str("pasta_id")); p != "" {
 			meta["parents"] = []string{p}
 		}
 		var buf bytes.Buffer

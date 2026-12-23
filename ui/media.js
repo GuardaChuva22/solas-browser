@@ -34,6 +34,21 @@ const hLabel = (h) => h >= 2160 ? '4K' : h >= 1440 ? '1440p' : `${h}p`;
 
 const NEED = { 'yt-dlp': ['yt-dlp', 18], ffmpeg: ['FFmpeg', 140], deno: ['Deno', 45] };
 
+function siteColor(name, state) {
+  if (state === 'error') return '#EF4444';
+  const n = String(name || '').toLowerCase();
+  if (n.includes('youtube')) return '#FF0033';
+  if (n.includes('instagram')) return '#E1306C';
+  if (n.includes('tiktok')) return '#FE2C55';
+  if (n.includes('twitch')) return '#9146FF';
+  if (n.includes('reddit')) return '#FF4500';
+  if (n.includes('facebook')) return '#1877F2';
+  if (n.includes('pinterest')) return '#E60023';
+  if (n.includes('vimeo')) return '#1AB7EA';
+  if (n === 'x' || n.includes('twitter')) return '#A1A1AA';
+  return '';
+}
+
 function errText(d) {
   const n = d.name || 'site';
   switch (d.code) {
@@ -74,6 +89,9 @@ function upsert(m) {
 function render(j, prev) {
   const d = j.d, info = d.info || {};
   const st = d.state;
+  const col = siteColor(d.name, st);
+  if (col) j.el.style.setProperty('--nt-c', col);
+  else j.el.style.removeProperty('--nt-c');
   const thumb = h('div.j-thumb' + (st === 'loading' ? '.wait' : ''));
   if (info.thumb) {
     const img = h('img', { alt: '', referrerpolicy: 'no-referrer', src: info.thumb });

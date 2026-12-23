@@ -1,6 +1,6 @@
-/* Runtime de página do ByteLandTechnology/flow-mcp v2.4.0 (commit 254474d0918e47677bc024b75cd26e017a3f6ce8),
+/* Runtime de página do ByteLandTechnology/flow-mcp v2.11.1 (commit main 2026-12-09),
  * licença MIT (veja LICENSE-flow-mcp). Gerado com: esbuild ts/index.ts --bundle --format=iife
- * --platform=browser --target=es2022. Não edite à mão: regenere a partir da tag revisada. */
+ * --platform=browser --target=es2022 --charset=utf8. Patch Solas: fetchMedia (removido no upstream) reinjetado. */
 "use strict";
 (() => {
   // ts/frontend_nov29.ts
@@ -320,6 +320,2412 @@
     destroyed: "Qa",
     project: "oa"
   };
+
+  // ts/frontend_dec01.ts
+  var DECEMBER_01_STORE = {
+    storeClass: "tQ",
+    lifecycle: "wa",
+    destroyed: "Qa",
+    projectId: "oa",
+    tilesService: "ma",
+    queryClient: "Wa",
+    dispatcher: "nI",
+    rows: "yb",
+    tileQuery: "vc",
+    mutator: "Rd",
+    errorStream: "ta",
+    componentSlots: ["ha", "la", "ka", "na", "Pg", "HS"],
+    lContextView: "Dq",
+    scene: { clips: "Qc", history: "kh" },
+    mutations: {
+      tileId: "vd",
+      tileChange: "xg",
+      sceneWorkflows: "Ng",
+      sceneCollection: "yc",
+      sceneCreated: "qeb",
+      sceneId: "zc",
+      trimStart: "Dg",
+      trimEnd: "Bg"
+    }
+  };
+  var DECEMBER_01_SNAPSHOT = {
+    tile: { trashed: "wb", parentCollection: "yc" },
+    trim: { mediaStart: "Kc", mediaEnd: "Pc", clipStart: "hj", clipEnd: "Yi", clipDuration: "wc" },
+    media: {
+      container: "Mb",
+      url: "hc",
+      status: "jd",
+      error: "Yf",
+      dimensions: "Jc",
+      duration: "eg",
+      date: "Xb",
+      uploaded: "eo",
+      uploadSource: "lH"
+    },
+    character: {
+      entity: "Rc",
+      looks: "jh",
+      previewMediaId: "Hd",
+      entityInfoField: 4,
+      characterInfoField: 3,
+      audioReferencesField: 2,
+      presetVoiceField: 2,
+      customVoiceField: 1,
+      notesField: 3
+    },
+    tileTypes: {
+      collection: "COLLECTION",
+      assets: ["IMAGE", "VIDEO", "SCENE", "CHARACTER"],
+      ignored: ["TEXT_TILE", "CUSTOM"]
+    },
+    credits: { service: "ZI", total: "nu", query: "query", balanceMethod: "hV" }
+  };
+  var DECEMBER_01_COLLECTION = {
+    tileId: "vd",
+    tileChange: "xg",
+    moveTarget: "Yk",
+    moveTiles: "yb",
+    deleteCollections: "uv"
+  };
+  var DECEMBER_01_TRASH = {
+    entries: "Yu",
+    tile: "Ha",
+    trashed: "wb",
+    date: "Zb",
+    destination: "Mm",
+    sceneWorkflows: "Ng"
+  };
+  var DECEMBER_01_BIO = { tileId: "vd", tileChange: "xg", notes: "Rz" };
+  var DECEMBER_01_CREATE = {
+    lifecycle: "wa",
+    destroyed: "Qa",
+    entityKinds: ["lP"],
+    collections: ["nb"],
+    completions: ["He"],
+    created: ["hK"]
+  };
+  var DECEMBER_01_PREVIEW = {
+    lifecycle: "wa",
+    destroyed: "Qa",
+    upload: "oZ",
+    marker: "hha",
+    portrait: "ka",
+    body: "ma",
+    source: "OFa",
+    busy: "pD",
+    footerBusy: "Yh",
+    pickerAssets: "ka",
+    pickerSelect: "uia"
+  };
+  var DECEMBER_01_VOICE = {
+    lifecycle: "wa",
+    destroyed: "Qa",
+    voiceMap: "u3",
+    selectedVoice: "M7",
+    selectedRecord: "LAa",
+    changeEmitter: "Cja",
+    emptyMap: false
+  };
+  var DECEMBER_01_VOICE_CONFIRMATION = {
+    editor: "Xv",
+    entityQuery: "ma",
+    savedVoice: "wub",
+    selectedVoice: "M7",
+    previewSaved: "IN",
+    pickerSelection: "Qo"
+  };
+
+  // ts/frontend_dec02.ts
+  var DECEMBER_02_STORE = {
+    storeClass: "$P",
+    lifecycle: "ya",
+    destroyed: "Pa",
+    projectId: "oa",
+    tilesService: "la",
+    queryClient: "tb",
+    dispatcher: "SI",
+    rows: "yb",
+    tileQuery: "rc",
+    mutator: "xd",
+    errorStream: "na",
+    componentSlots: ["ha", "la", "ka", "na", "Ug", "xT"],
+    lContextView: "Rq",
+    scene: { clips: "Qc", history: "rh" },
+    mutations: {
+      tileId: "wd",
+      tileChange: "vg",
+      sceneWorkflows: "Sg",
+      sceneCollection: "Ec",
+      sceneCreated: "wgb",
+      sceneId: "vc",
+      trimStart: "Jg",
+      trimEnd: "Hg"
+    }
+  };
+  var DECEMBER_02_SNAPSHOT = {
+    tile: { trashed: "wb", parentCollection: "Ec" },
+    trim: { mediaStart: "Lc", mediaEnd: "Pc", clipStart: "nj", clipEnd: "fj", clipDuration: "Bc" },
+    media: {
+      container: "Ob",
+      url: "nc",
+      status: "ld",
+      error: "kg",
+      dimensions: "Jc",
+      duration: "mg",
+      date: "Vb",
+      uploaded: "xo",
+      uploadSource: "QH"
+    },
+    character: {
+      entity: "Sc",
+      looks: "oh",
+      previewMediaId: "Kd",
+      entityInfoField: 4,
+      characterInfoField: 3,
+      audioReferencesField: 2,
+      presetVoiceField: 2,
+      customVoiceField: 1,
+      notesField: 3
+    },
+    tileTypes: {
+      collection: "COLLECTION",
+      assets: ["IMAGE", "VIDEO", "SCENE", "CHARACTER"],
+      ignored: ["TEXT_TILE", "CUSTOM"]
+    },
+    credits: { service: "AJ", total: "xu", query: "query", balanceMethod: "eW" }
+  };
+  var DECEMBER_02_COLLECTION = {
+    tileId: "wd",
+    tileChange: "vg",
+    moveTarget: "jl",
+    moveTiles: "yb",
+    deleteCollections: "Gv"
+  };
+  var DECEMBER_02_TRASH = {
+    entries: "pv",
+    tile: "Ha",
+    trashed: "wb",
+    date: "Yb",
+    destination: "bn",
+    sceneWorkflows: "Sg"
+  };
+  var DECEMBER_02_BIO = { tileId: "wd", tileChange: "vg", notes: "vA" };
+  var DECEMBER_02_CREATE = {
+    lifecycle: "ya",
+    destroyed: "Pa",
+    entityKinds: ["OP"],
+    collections: ["nb"],
+    completions: ["Le"],
+    created: ["eV"]
+  };
+  var DECEMBER_02_PREVIEW = {
+    lifecycle: "ya",
+    destroyed: "Pa",
+    upload: "m_",
+    marker: "Bia",
+    portrait: "ka",
+    body: "ma",
+    source: "yHa",
+    busy: "fE",
+    footerBusy: "Oh",
+    pickerAssets: "ka",
+    pickerSelect: "Mja"
+  };
+  var DECEMBER_02_VOICE = {
+    lifecycle: "ya",
+    destroyed: "Pa",
+    voiceMap: "C4",
+    selectedVoice: "Z8",
+    selectedRecord: "xCa",
+    changeEmitter: "Yka",
+    emptyMap: false
+  };
+  var DECEMBER_02_VOICE_CONFIRMATION = {
+    editor: "pw",
+    entityQuery: "ma",
+    savedVoice: "Swb",
+    selectedVoice: "Z8",
+    previewSaved: "iO",
+    pickerSelection: "fp"
+  };
+
+  // ts/frontend_dec02_agent.ts
+  var DECEMBER_02_AGENT = {
+    page: "tw",
+    transport: "na",
+    injector: "rb",
+    composer: "V2",
+    canSend: "Ab",
+    permissions: "u1",
+    questions: "w1",
+    project: "oa",
+    lifecycle: "ya",
+    destroyed: "Pa",
+    exports: {
+      allocate: "VO",
+      init: "z_b",
+      sessionList: "x_b",
+      readSession: "y_b",
+      resume: "O_b",
+      rows: "aR",
+      metadata: "cR",
+      string: "p",
+      turnType: "mR",
+      turns: "px",
+      decode: "ZXb",
+      hydrate: "RYb",
+      reply: "dWc",
+      permission: "ZZc",
+      plan: "MYc",
+      newEnvelope: "h1",
+      setContent: "iR",
+      mutable: "Y",
+      finish: "Wr",
+      newContent: "Ps",
+      setParts: "Os",
+      newPart: "Is",
+      setText: "Hs",
+      errors: "uH",
+      legacyDecision: "YZc",
+      clearLegacyRequest: "CVb",
+      oneOf: "ws",
+      toolEventType: "fR",
+      toolEventGroup: "VQ",
+      toolResultType: "WQ",
+      resultItems: "UQ",
+      structFields: "Qz",
+      valueString: "TQ"
+    },
+    wire: {
+      methods: {
+        stop: "jx",
+        deleteSession: "AP",
+        renameSession: "y8",
+        clearSession: "AP",
+        permissions: "Na",
+        answer: "hE"
+      },
+      send: { Fb: "Eb", ua: "oa", Oe: "kf", Gn: "lp", hi: "Kg", Aq: "Xq" },
+      hydrate: { BF: "UI", hka: "usa", xe: "Ke" },
+      resume: { Fb: "Eb", ua: "oa", BF: "UI", TM: "fw" },
+      formatTurn: { XJ: "YN", yc: "Cc" },
+      permissionRequest: { Ig: "Lf" },
+      planRequest: { Fb: "Eb", ua: "oa", VE: "pA", hi: "Kg" },
+      planChoice: { aja: "pda" },
+      questionRequest: { Ig: "Lf", Qj: "Gk", hi: "Kg" },
+      answer: { fk: "dm", VN: "tS", HY: "K3" },
+      session: { Vh: "Si", xe: "Ke" },
+      turn: { Yu: "zv", Tf: "uf" },
+      stream: { Oh: "qg", Bx: "fk" },
+      user: { Gh: "Ii", Uy: "MB" },
+      character: { Nc: "tc" },
+      reply: { Oh: "qg", ci: "Yi", jna: "Iva" },
+      permissionCard: { Vz: "cD", Ls: "Ar" },
+      permissionSummary: { qsa: "MBa", joa: "Rwa", loa: "Twa" },
+      questionCard: { Qm: "Go", Qj: "Gk", Ls: "Ar" },
+      question: { fk: "dm", dt: "Dm", cj: "Lj" },
+      option: { zq: "Jr", recommended: "Yfa" },
+      planBlock: "jy",
+      plan: { XDa: "EOa", FOa: "yAa" },
+      errors: { IC: "FD" }
+    }
+  };
+
+  // ts/frontend_dec02_settings.ts
+  var DECEMBER_02_AGENT_SETTINGS = {
+    queryClient: "tb",
+    requestClient: "ha",
+    exports: {
+      projectService: "EL",
+      projectKey: "tL",
+      modelService: "RM",
+      modelKey: "-",
+      fetchModels: "-",
+      serviceTier: "uJ",
+      locale: "Mi",
+      modelOptions: "VR",
+      defaultModel: "RR",
+      selectModel: "Mdc",
+      aspectLabels: "zH",
+      videoAspects: "P3b",
+      imageAspect: "Kdc",
+      videoAspect: "Ldc",
+      request: "uC",
+      settings: "lL",
+      mask: "Zr",
+      card: "FO",
+      rpc: "LA",
+      updateMethod: "-",
+      finish: "cc",
+      message: "Ol",
+      maskPaths: "Xr",
+      string: "Ks",
+      strings: "Dx",
+      enumValue: "Jv",
+      integer: "yx",
+      boolean: "av",
+      setCards: "ifc",
+      setMemoryEnabled: "hfc"
+    },
+    local: {
+      modelKey: ["MODEL_CONFIG"],
+      fetchModels: "Qv",
+      updateMethod: {
+        values: { Xa: "Kcr7Ub", hb: false },
+        exports: { kb: "vC", mb: "uC" },
+        marker: "DA"
+      }
+    },
+    wire: {
+      metadata: "To",
+      encode: "Fb",
+      methods: {
+        NL: "XP",
+        PH: "rL",
+        QH: "sL",
+        rR: "jW",
+        sR: "kW",
+        Pg: "Fh",
+        bz: "UB",
+        QY: "W3",
+        ZY: "f4",
+        YN: "xS",
+        cO: "AS",
+        ML: "VP",
+        Ww: "Cz",
+        xl: "Ol",
+        Vl: "Dn",
+        mB: "JE",
+        KH: "jL",
+        MH: "oL"
+      },
+      groups: "Wf",
+      imageModels: "Jz",
+      videoModels: "Km",
+      tierDefaults: "PA",
+      families: "wx",
+      usages: "pn",
+      modelId: "Ye",
+      preferredModel: "Zia"
+    }
+  };
+
+  // ts/frontend_dec02_upload.ts
+  var DECEMBER_02_ATTACHMENTS = {
+    store: "Ug",
+    tiles: "ka",
+    tileQuery: "rc",
+    dispatcher: "Ve",
+    injector: "rb",
+    consent: "nT",
+    exports: {
+      reference: "TR",
+      message: "aUc",
+      text: "eM",
+      id: "VO",
+      validateFiles: "eT",
+      isVideo: "bT",
+      mimeType: "q6b",
+      imageSize: "aT",
+      videoInfo: "y6b",
+      confirmUpload: "mT"
+    },
+    fields: {
+      character: "tc",
+      text: "Mc",
+      references: "oc",
+      accepted: "AD",
+      errors: "ws",
+      duration: "Jv",
+      workflow: "Gf",
+      media: "ni",
+      file: "Yo",
+      date: "Vb",
+      dimensions: "Jc",
+      completion: "Wn",
+      project: "oa"
+    }
+  };
+  var DECEMBER_02_PAGE = {
+    page: "tw",
+    lifecycle: "ya",
+    destroyed: "Pa",
+    project: "oa"
+  };
+
+  // ts/frontend_dec01_agent.ts
+  var DECEMBER_01_AGENT = {
+    page: "aw",
+    transport: "na",
+    injector: "tb",
+    composer: "d3",
+    canSend: "Bb",
+    permissions: "A1",
+    questions: "B1",
+    project: "oa",
+    lifecycle: "wa",
+    destroyed: "Qa",
+    exports: {
+      allocate: "sP",
+      init: "vYb",
+      sessionList: "tYb",
+      readSession: "uYb",
+      resume: "HYb",
+      rows: "bR",
+      metadata: "dR",
+      string: "p",
+      turnType: "kR",
+      turns: "Yw",
+      decode: "LVb",
+      hydrate: "JWb",
+      reply: "fTc",
+      permission: "cXc",
+      plan: "OVc",
+      newEnvelope: "n1",
+      setContent: "iR",
+      mutable: "Y",
+      finish: "Mr",
+      newContent: "Bs",
+      setParts: "As",
+      newPart: "us",
+      setText: "ts",
+      errors: "YG",
+      legacyDecision: "bXc",
+      clearLegacyRequest: "rTb",
+      oneOf: "js",
+      toolEventType: "gR",
+      toolEventGroup: "WQ",
+      toolResultType: "XQ",
+      resultItems: "VQ",
+      structFields: "yz",
+      valueString: "UQ"
+    },
+    wire: {
+      methods: {
+        stop: "Hw",
+        deleteSession: "ZO",
+        renameSession: "n7",
+        clearSession: "ZO",
+        permissions: "Na",
+        answer: "qD"
+      },
+      send: { ua: "oa", Oe: "qf", Gn: "Vo", hi: "Eg", Aq: "Jq" },
+      hydrate: { BF: "pI", hka: "Qqa", xe: "Ge" },
+      resume: { ua: "oa", BF: "pI", TM: "Dz" },
+      formatTurn: { XJ: "yN", yc: "Dc" },
+      permissionRequest: { Ig: "Xf" },
+      planRequest: { ua: "oa", VE: "Mz", hi: "Eg" },
+      planChoice: { aja: "Hpa" },
+      questionRequest: { Ig: "Xf", Qj: "Ak", hi: "Eg" },
+      answer: { fk: "Ll", VN: "FR", HY: "D2" },
+      session: { Vh: "Ii", xe: "Ge" },
+      turn: { Yu: "mv", Tf: "lf" },
+      stream: { Oh: "kg", Bx: "Sj" },
+      user: { Gh: "xi", Uy: "eB" },
+      character: { Nc: "tc" },
+      reply: { Oh: "kg", ci: "Ti", jna: "dua" },
+      permissionCard: { Vz: "qC", Ls: "lr" },
+      permissionSummary: { qsa: "aAa", joa: "kva", loa: "mva" },
+      questionCard: { Qm: "no", Qj: "Ak", Ls: "lr" },
+      question: { fk: "Ll", dt: "Cr", cj: "Dj" },
+      option: { zq: "xr", recommended: "Aea" },
+      planBlock: "Ix",
+      plan: { XDa: "XMa", FOa: "Kya" },
+      errors: { IC: "RC" }
+    }
+  };
+
+  // ts/frontend_dec01_settings.ts
+  var DECEMBER_01_AGENT_SETTINGS = {
+    queryClient: "Wa",
+    requestClient: "ha",
+    exports: {
+      projectService: "PM",
+      projectKey: "EM",
+      modelService: "SP",
+      modelKey: "-",
+      fetchModels: "-",
+      serviceTier: "ZI",
+      locale: "Li",
+      modelOptions: "ZR",
+      defaultModel: "UR",
+      selectModel: "ccc",
+      aspectLabels: "cH",
+      videoAspects: "S1b",
+      imageAspect: "acc",
+      videoAspect: "bcc",
+      request: "$B",
+      settings: "tM",
+      mask: "Pr",
+      card: "$O",
+      rpc: "pA",
+      updateMethod: "-",
+      finish: "bc",
+      message: "Kl",
+      maskPaths: "Nr",
+      string: "ws",
+      strings: "lx",
+      enumValue: "sv",
+      integer: "gx",
+      boolean: "Ku",
+      setCards: "zdc",
+      setMemoryEnabled: "ydc"
+    },
+    local: {
+      modelKey: ["MODEL_CONFIG"],
+      fetchModels: "Cv",
+      updateMethod: {
+        values: { Xa: "Kcr7Ub", kb: false },
+        exports: { lb: "aC", ob: "$B" },
+        marker: "hA"
+      }
+    },
+    wire: {
+      metadata: "Eo",
+      encode: "Db",
+      methods: {
+        NL: "sP",
+        PH: "PK",
+        QH: "QK",
+        rR: "nV",
+        sR: "oV",
+        Pg: "zh",
+        bz: "kB",
+        QY: "Q2",
+        ZY: "X2",
+        YN: "IR",
+        cO: "LR",
+        ML: "rP",
+        Ww: "ez",
+        xl: "Gm",
+        Vl: "ln",
+        mB: "RD",
+        KH: "IK",
+        MH: "MK"
+      },
+      groups: "Rf",
+      imageModels: "oB",
+      videoModels: "zm",
+      tierDefaults: "jA",
+      families: "Qw",
+      usages: "Rm",
+      modelId: "Ze",
+      preferredModel: "Gha"
+    }
+  };
+
+  // ts/frontend_dec01_upload.ts
+  var DECEMBER_01_ATTACHMENTS = {
+    store: "Pg",
+    tiles: "la",
+    tileQuery: "vc",
+    dispatcher: "Qe",
+    injector: "tb",
+    consent: "pT",
+    exports: {
+      reference: "WR",
+      message: "jRc",
+      text: "sL",
+      id: "sP",
+      validateFiles: "hT",
+      isVideo: "eT",
+      mimeType: "v4b",
+      imageSize: "dT",
+      videoInfo: "D4b",
+      confirmUpload: "oT"
+    },
+    fields: {
+      character: "tc",
+      text: "Mc",
+      references: "oc",
+      accepted: "MC",
+      errors: "Zr",
+      duration: "wv",
+      workflow: "Cf",
+      media: "bi",
+      file: "Lo",
+      date: "Xb",
+      dimensions: "Jc",
+      completion: "Jn",
+      project: "oa"
+    }
+  };
+  var DECEMBER_01_PAGE = {
+    page: "aw",
+    lifecycle: "wa",
+    destroyed: "Qa",
+    project: "oa"
+  };
+
+  // ts/frontend_dec03.ts
+  var DECEMBER_03_STORE = {
+    storeClass: "GP",
+    lifecycle: "wa",
+    destroyed: "Pa",
+    projectId: "oa",
+    tilesService: "la",
+    queryClient: "ub",
+    dispatcher: "vJ",
+    rows: "wb",
+    tileQuery: "Mb",
+    mutator: "ee",
+    errorStream: "na",
+    componentSlots: ["Ya", "ka", "TT"],
+    lContextView: "Wq",
+    scene: { clips: "Qc", history: "Pg" },
+    mutations: {
+      tileId: "Ic",
+      tileChange: "xg",
+      sceneWorkflows: "hh",
+      sceneCollection: "Fc",
+      sceneCreated: "gib",
+      sceneId: "wc",
+      trimStart: "Ug",
+      trimEnd: "Rg"
+    }
+  };
+  var DECEMBER_03_SNAPSHOT = {
+    tile: { trashed: "yb", parentCollection: "Fc" },
+    trim: { mediaStart: "Nc", mediaEnd: "Sc", clipStart: "vj", clipEnd: "lj", clipDuration: "Dc" },
+    media: {
+      container: "Rb",
+      url: "oc",
+      status: "od",
+      error: "rg",
+      dimensions: "Lc",
+      duration: "ug",
+      date: "Vb",
+      uploaded: "Ir",
+      uploadSource: "SH"
+    },
+    character: {
+      entity: "Tc",
+      looks: "Mg",
+      previewMediaId: "Hd",
+      entityInfoField: 4,
+      characterInfoField: 3,
+      audioReferencesField: 2,
+      presetVoiceField: 2,
+      customVoiceField: 1,
+      notesField: 3
+    },
+    tileTypes: {
+      collection: "COLLECTION",
+      assets: ["IMAGE", "VIDEO", "SCENE", "CHARACTER"],
+      ignored: ["TEXT_TILE", "CUSTOM"]
+    },
+    credits: { service: "bJ", total: "Ju", query: "query", balanceMethod: "FW" }
+  };
+  var DECEMBER_03_COLLECTION = {
+    tileId: "Ic",
+    tileChange: "xg",
+    moveTarget: "Mk",
+    moveTiles: "wb",
+    deleteCollections: "Xv"
+  };
+  var DECEMBER_03_TRASH = {
+    entries: "Ev",
+    tile: "Ga",
+    trashed: "yb",
+    date: "Xb",
+    destination: "ln",
+    sceneWorkflows: "hh"
+  };
+  var DECEMBER_03_BIO = { tileId: "Ic", tileChange: "xg", notes: "PA" };
+  var DECEMBER_03_CREATE = {
+    lifecycle: "wa",
+    destroyed: "Pa",
+    entityKinds: ["Oz"],
+    collections: ["kb"],
+    completions: ["Oe"],
+    created: ["UP"]
+  };
+  var DECEMBER_03_PREVIEW = {
+    lifecycle: "wa",
+    destroyed: "Pa",
+    upload: "X_",
+    marker: "Bja",
+    portrait: "ka",
+    body: "ma",
+    source: "LIa",
+    busy: "CE",
+    footerBusy: "Oh",
+    pickerAssets: "ka",
+    pickerSelect: "lp"
+  };
+  var DECEMBER_03_VOICE = {
+    lifecycle: "wa",
+    destroyed: "Pa",
+    voiceMap: "s5",
+    selectedVoice: "W9",
+    selectedRecord: "IDa",
+    changeEmitter: "bma",
+    emptyMap: false
+  };
+  var DECEMBER_03_VOICE_CONFIRMATION = {
+    editor: "ww",
+    entityQuery: "ma",
+    savedVoice: "Lyb",
+    selectedVoice: "W9",
+    previewSaved: "IO",
+    pickerSelection: "lp"
+  };
+
+  // ts/frontend_dec03_agent.ts
+  var DECEMBER_03_AGENT = {
+    page: "Aw",
+    transport: "na",
+    injector: "tb",
+    composer: "R2",
+    canSend: "Cb",
+    permissions: "p1",
+    questions: "r1",
+    project: "oa",
+    lifecycle: "wa",
+    destroyed: "Pa",
+    exports: {
+      allocate: "QK",
+      init: "j2b",
+      sessionList: "h2b",
+      readSession: "i2b",
+      resume: "y2b",
+      rows: "JQ",
+      metadata: "LQ",
+      string: "p",
+      turnType: "WQ",
+      turns: "xx",
+      decode: "D_b",
+      hydrate: "w0b",
+      reply: "xZc",
+      permission: "s2c",
+      plan: "g1c",
+      newEnvelope: "c1",
+      setContent: "RQ",
+      mutable: "Y",
+      finish: "as",
+      newContent: "Ss",
+      setParts: "Rs",
+      newPart: "Ls",
+      setText: "Ks",
+      errors: "EH",
+      legacyDecision: "r2c",
+      clearLegacyRequest: "YXb",
+      oneOf: "zs",
+      toolEventType: "OQ",
+      toolEventGroup: "DQ",
+      toolResultType: "EQ",
+      resultItems: "CQ",
+      structFields: "bA",
+      valueString: "BQ"
+    },
+    wire: {
+      methods: {
+        stop: "Dx",
+        deleteSession: "fQ",
+        renameSession: "v9",
+        clearSession: "fQ",
+        permissions: "Na",
+        answer: "EE"
+      },
+      send: { Fb: "Bb", ua: "oa", Oe: "qf", Gn: "yp", hi: "Tf", Aq: "dr" },
+      hydrate: { BF: "xJ", hka: "Bta", xe: "ze" },
+      resume: { Fb: "Bb", ua: "oa", BF: "xJ", TM: "zw" },
+      formatTurn: { XJ: "xO", yc: "Ec" },
+      permissionRequest: { Ig: "Df" },
+      planRequest: { Fb: "Bb", ua: "oa", VE: "KA", hi: "Tf" },
+      planChoice: { aja: "pW" },
+      questionRequest: { Ig: "Df", Qj: "Jk", hi: "Tf" },
+      answer: { fk: "hm", VN: "RS", HY: "B4" },
+      session: { Vh: "Wh", xe: "ze" },
+      turn: { Yu: "Ov", Tf: "df" },
+      stream: { Oh: "jg", Bx: "zi" },
+      user: { Gh: "Mi", Uy: "lC" },
+      character: { Nc: "nc" },
+      reply: { Oh: "jg", ci: "ej", jna: "Nwa" },
+      permissionCard: { Vz: "yD", Ls: "Hr" },
+      permissionSummary: { qsa: "WCa", joa: "Vxa", loa: "Xxa" },
+      questionCard: { Qm: "Lo", Qj: "Jk", Ls: "Hr" },
+      question: { fk: "hm", dt: "Gm", cj: "Tj" },
+      option: { zq: "Rr", recommended: "Rga" },
+      planBlock: "Ey",
+      plan: { XDa: "WPa", FOa: "GBa" },
+      errors: { IC: "YD" }
+    }
+  };
+
+  // ts/frontend_dec03_settings.ts
+  var DECEMBER_03_AGENT_SETTINGS = {
+    queryClient: "ub",
+    requestClient: "ka",
+    exports: {
+      projectService: "UK",
+      projectKey: "LK",
+      modelService: "gM",
+      modelKey: "-",
+      fetchModels: "-",
+      serviceTier: "bJ",
+      locale: "Si",
+      modelOptions: "HR",
+      defaultModel: "DR",
+      selectModel: "cgc",
+      aspectLabels: "IH",
+      videoAspects: "z6b",
+      imageAspect: "$fc",
+      videoAspect: "agc",
+      request: "HC",
+      settings: "HK",
+      mask: "ds",
+      card: "dO",
+      rpc: "XA",
+      updateMethod: "-",
+      finish: "bc",
+      message: "Ul",
+      maskPaths: "bs",
+      string: "Ns",
+      strings: "Lx",
+      enumValue: "Pv",
+      integer: "Gx",
+      boolean: "gv",
+      setCards: "Ahc",
+      setMemoryEnabled: "zhc"
+    },
+    local: {
+      modelKey: ["MODEL_CONFIG"],
+      fetchModels: "iw",
+      updateMethod: {
+        values: { Za: "Kcr7Ub", lb: false },
+        exports: { mb: "IC", ob: "HC" },
+        marker: "PA"
+      }
+    },
+    wire: {
+      metadata: "Yo",
+      encode: "Gb",
+      methods: {
+        NL: "AQ",
+        PH: "ML",
+        QH: "NL",
+        rR: "KW",
+        sR: "LW",
+        Pg: "Nh",
+        bz: "rC",
+        QY: "N4",
+        ZY: "U4",
+        YN: "VS",
+        cO: "YS",
+        ML: "yQ",
+        Ww: "Yz",
+        xl: "Ql",
+        Vl: "Hn",
+        mB: "kF",
+        KH: "FL",
+        MH: "JL"
+      },
+      groups: "If",
+      imageModels: "qw",
+      videoModels: "Nm",
+      tierDefaults: "jx",
+      families: "Nx",
+      usages: "un",
+      modelId: "Qe",
+      preferredModel: "Zja"
+    }
+  };
+
+  // ts/frontend_dec03_upload.ts
+  var DECEMBER_03_ATTACHMENTS = {
+    store: "Ya",
+    tiles: "ka",
+    tileQuery: "Mb",
+    dispatcher: "Ye",
+    injector: "tb",
+    consent: "aT",
+    exports: {
+      reference: "FR",
+      message: "sXc",
+      text: "uL",
+      id: "QK",
+      validateFiles: "SS",
+      isVideo: "PS",
+      mimeType: "c9b",
+      imageSize: "OS",
+      videoInfo: "j9b",
+      confirmUpload: "$S"
+    },
+    fields: {
+      character: "nc",
+      text: "Oc",
+      references: "qc",
+      accepted: "UD",
+      errors: "Js",
+      duration: "bw",
+      workflow: "Of",
+      media: "Bi",
+      file: "Ho",
+      date: "Vb",
+      dimensions: "Lc",
+      completion: "eo",
+      project: "oa"
+    }
+  };
+  var DECEMBER_03_PAGE = {
+    page: "Aw",
+    lifecycle: "wa",
+    destroyed: "Pa",
+    project: "oa"
+  };
+
+  // ts/frontend_dec04.ts
+  var DECEMBER_04_STORE = {
+    storeClass: "dP",
+    lifecycle: "wa",
+    destroyed: "Qa",
+    projectId: "oa",
+    tilesService: "la",
+    queryClient: "ub",
+    dispatcher: "vK",
+    rows: "wb",
+    tileQuery: "Nb",
+    mutator: "rh",
+    errorStream: "na",
+    componentSlots: ["ha", "la", "ka", "na", "Ya", "nV"],
+    lContextView: "jr",
+    scene: { clips: "Sc", history: "Vg" },
+    mutations: {
+      tileId: "Hc",
+      tileChange: "Dg",
+      sceneWorkflows: "qh",
+      sceneCollection: "Fc",
+      sceneCreated: "slb",
+      sceneId: "vc",
+      trimStart: "Zg",
+      trimEnd: "Xg"
+    }
+  };
+  var DECEMBER_04_SNAPSHOT = {
+    tile: { trashed: "Ab", parentCollection: "Fc" },
+    trim: { mediaStart: "Nc", mediaEnd: "Qc", clipStart: "Cj", clipEnd: "tj", clipDuration: "Cc" },
+    media: {
+      container: "Ub",
+      url: "tc",
+      status: "od",
+      error: "wg",
+      dimensions: "Lc",
+      duration: "zg",
+      date: "Wb",
+      uploaded: "Vr",
+      uploadSource: "pJ"
+    },
+    character: {
+      entity: "Rc",
+      looks: "Tg",
+      previewMediaId: "Jd",
+      entityInfoField: 4,
+      characterInfoField: 3,
+      audioReferencesField: 2,
+      presetVoiceField: 2,
+      customVoiceField: 1,
+      notesField: 3
+    },
+    tileTypes: {
+      collection: "COLLECTION",
+      assets: ["IMAGE", "VIDEO", "SCENE", "CHARACTER"],
+      ignored: ["TEXT_TILE", "CUSTOM"]
+    },
+    credits: { service: "eL", total: "gv", query: "query", balanceMethod: "ZX" }
+  };
+  var DECEMBER_04_COLLECTION = {
+    tileId: "Hc",
+    tileChange: "Dg",
+    moveTarget: "Xk",
+    moveTiles: "wb",
+    deleteCollections: "ww"
+  };
+  var DECEMBER_04_TRASH = {
+    entries: "Yv",
+    tile: "Ga",
+    trashed: "Ab",
+    date: "Xb",
+    destination: "Fn",
+    sceneWorkflows: "qh"
+  };
+  var DECEMBER_04_BIO = { tileId: "Hc", tileChange: "Dg", notes: "zB" };
+  var DECEMBER_04_CREATE = {
+    lifecycle: "wa",
+    destroyed: "Qa",
+    entityKinds: ["zA"],
+    collections: ["mb"],
+    completions: ["Re"],
+    created: ["gR"]
+  };
+  var DECEMBER_04_PREVIEW = {
+    lifecycle: "wa",
+    destroyed: "Qa",
+    upload: "H1",
+    marker: "wla",
+    portrait: "ka",
+    body: "ma",
+    source: "mLa",
+    busy: "jF",
+    footerBusy: "Wh",
+    pickerAssets: "ka",
+    pickerSelect: "Lma"
+  };
+  var DECEMBER_04_VOICE = {
+    lifecycle: "wa",
+    destroyed: "Qa",
+    voiceMap: "f7",
+    selectedVoice: "Maa",
+    selectedRecord: "eGa",
+    changeEmitter: "Bca",
+    emptyMap: false
+  };
+  var DECEMBER_04_VOICE_CONFIRMATION = {
+    editor: "Gw",
+    entityQuery: "ma",
+    savedVoice: "nCb",
+    selectedVoice: "Maa",
+    previewSaved: "SP",
+    pickerSelection: "Ip"
+  };
+
+  // ts/frontend_dec04_agent.ts
+  var DECEMBER_04_AGENT = {
+    page: "Kw",
+    transport: "na",
+    injector: "lb",
+    composer: "K2",
+    canSend: "Db",
+    permissions: "k1",
+    questions: "m1",
+    project: "oa",
+    lifecycle: "wa",
+    destroyed: "Qa",
+    exports: {
+      allocate: "gK",
+      init: "C3b",
+      sessionList: "A3b",
+      readSession: "B3b",
+      resume: "S3b",
+      rows: "kQ",
+      metadata: "mQ",
+      string: "p",
+      turnType: "xQ",
+      turns: "Hx",
+      decode: "W0b",
+      hydrate: "P1b",
+      reply: "t2c",
+      permission: "r6c",
+      plan: "n6c",
+      newEnvelope: "X0",
+      setContent: "sQ",
+      mutable: "Y",
+      finish: "gs",
+      newContent: "Ys",
+      setParts: "Xs",
+      newPart: "Rs",
+      setText: "Qs",
+      errors: "UG",
+      legacyDecision: "q6c",
+      clearLegacyRequest: "oZb",
+      oneOf: "Fs",
+      toolEventType: "pQ",
+      toolEventGroup: "eQ",
+      toolResultType: "fQ",
+      resultItems: "dQ",
+      structFields: "mA",
+      valueString: "cQ"
+    },
+    wire: {
+      methods: {
+        stop: "hy",
+        deleteSession: "qR",
+        renameSession: "jaa",
+        clearSession: "qR",
+        permissions: "Na",
+        answer: "lF"
+      },
+      send: { Fb: "Bb", ua: "oa", Oe: "vf", Gn: "Np", hi: "Vf", Aq: "rr" },
+      hydrate: { BF: "xK", hka: "Jva", xe: "Ae" },
+      resume: { Fb: "Bb", ua: "oa", BF: "xK", TM: "Xw" },
+      formatTurn: { XJ: "zs", yc: "Ac" },
+      permissionRequest: { Ig: "If" },
+      planRequest: { Fb: "Bb", ua: "oa", VE: "uB", hi: "Vf" },
+      planChoice: { aja: "KX" },
+      questionRequest: { Ig: "If", Qj: "Uk", hi: "Vf" },
+      answer: { fk: "vm", VN: "lU", HY: "q6" },
+      session: { Vh: "Ph", xe: "Ae" },
+      turn: { Yu: "lw", Tf: "Qe" },
+      stream: { Oh: "kg", Bx: "Gi" },
+      user: { Gh: "Ti", Uy: "VC" },
+      character: { Nc: "Zb" },
+      reply: { Oh: "kg", ci: "lj", jna: "cza" },
+      permissionCard: { Vz: "fE", Ls: "Ur" },
+      permissionSummary: { qsa: "rFa", joa: "mAa", loa: "oAa" },
+      questionCard: { Qm: "Wo", Qj: "Uk", Ls: "Ur" },
+      question: { fk: "vm", dt: "Vm", cj: "dk" },
+      option: { zq: "Ml", recommended: "Sia" },
+      planBlock: "qx",
+      plan: { XDa: "DSa", FOa: "YDa" },
+      errors: { IC: "FE" }
+    }
+  };
+
+  // ts/frontend_dec04_settings.ts
+  var DECEMBER_04_AGENT_SETTINGS = {
+    queryClient: "ub",
+    requestClient: "ka",
+    exports: {
+      projectService: "jK",
+      projectKey: "bK",
+      modelService: "yL",
+      modelKey: "-",
+      fetchModels: "-",
+      serviceTier: "rI",
+      locale: "Ui",
+      modelOptions: "jR",
+      defaultModel: "fR",
+      selectModel: "Mhc",
+      aspectLabels: "YG",
+      videoAspects: "V7b",
+      imageAspect: "Ihc",
+      videoAspect: "Jhc",
+      request: "UC",
+      settings: "YJ",
+      mask: "js",
+      card: "BN",
+      rpc: "hB",
+      updateMethod: "-",
+      finish: "ac",
+      message: "Zl",
+      maskPaths: "hs",
+      string: "Ts",
+      strings: "Wx",
+      enumValue: "Zv",
+      integer: "Rx",
+      boolean: "ov",
+      setCards: "rjc",
+      setMemoryEnabled: "qjc"
+    },
+    local: {
+      modelKey: ["MODEL_CONFIG"],
+      fetchModels: "Fw",
+      updateMethod: {
+        values: { Za: "Kcr7Ub", nb: false },
+        exports: { ob: "VC", tb: "UC" },
+        marker: "$A"
+      }
+    },
+    wire: {
+      metadata: "yp",
+      encode: "Gb",
+      methods: {
+        NL: "LR",
+        PH: "UM",
+        QH: "VM",
+        rR: "fY",
+        sR: "gY",
+        Pg: "Uh",
+        bz: "cD",
+        QY: "C6",
+        ZY: "J6",
+        YN: "oU",
+        cO: "rU",
+        ML: "JR",
+        Ww: "IA",
+        xl: "dm",
+        Vl: "Zn",
+        mB: "QF",
+        KH: "NM",
+        MH: "RM"
+      },
+      groups: "Df",
+      imageModels: "Sr",
+      videoModels: "jn",
+      tierDefaults: "Jx",
+      families: "sy",
+      usages: "Ln",
+      modelId: "Te",
+      preferredModel: "Wla"
+    }
+  };
+
+  // ts/frontend_dec04_upload.ts
+  var DECEMBER_04_ATTACHMENTS = {
+    store: "Ya",
+    tiles: "ka",
+    tileQuery: "Nb",
+    dispatcher: "Ve",
+    injector: "lb",
+    consent: "BS",
+    exports: {
+      reference: "hR",
+      message: "f0c",
+      text: "KK",
+      id: "gK",
+      validateFiles: "sS",
+      isVideo: "pS",
+      mimeType: "J$b",
+      imageSize: "oS",
+      videoInfo: "Q$b",
+      confirmUpload: "AS"
+    },
+    fields: {
+      character: "Zb",
+      text: "Oc",
+      references: "uc",
+      accepted: "BE",
+      errors: "Xs",
+      duration: "zw",
+      workflow: "Qf",
+      media: "Ii",
+      file: "To",
+      date: "Wb",
+      dimensions: "Lc",
+      completion: "Ao",
+      project: "oa"
+    }
+  };
+  var DECEMBER_04_PAGE = {
+    page: "Kw",
+    lifecycle: "wa",
+    destroyed: "Qa",
+    project: "oa"
+  };
+
+  // ts/frontend_dec04b.ts
+  var DECEMBER_04B_STORE = {
+    storeClass: "QO",
+    lifecycle: "wa",
+    destroyed: "Qa",
+    projectId: "oa",
+    tilesService: "la",
+    queryClient: "ub",
+    dispatcher: "PK",
+    rows: "wb",
+    tileQuery: "Nb",
+    mutator: "Eh",
+    errorStream: "na",
+    componentSlots: ["ha", "la", "ka", "na", "Xa", "LV"],
+    lContextView: "qr",
+    scene: { clips: "Sc", history: "Wg" },
+    mutations: {
+      tileId: "Fc",
+      tileChange: "Bg",
+      sceneWorkflows: "qh",
+      sceneCollection: "Gc",
+      sceneCreated: "Xmb",
+      sceneId: "uc",
+      trimStart: "dh",
+      trimEnd: "Yg"
+    }
+  };
+  var DECEMBER_04B_SNAPSHOT = {
+    tile: { trashed: "Ab", parentCollection: "Gc" },
+    trim: { mediaStart: "Oc", mediaEnd: "Qc", clipStart: "Dj", clipEnd: "vj", clipDuration: "Cc" },
+    media: {
+      container: "Ub",
+      url: "xc",
+      status: "qd",
+      error: "wg",
+      dimensions: "Lc",
+      duration: "yg",
+      date: "Wb",
+      uploaded: "bs",
+      uploadSource: "LJ"
+    },
+    character: {
+      entity: "Rc",
+      looks: "Ug",
+      previewMediaId: "Ld",
+      entityInfoField: 4,
+      characterInfoField: 3,
+      audioReferencesField: 2,
+      presetVoiceField: 2,
+      customVoiceField: 1,
+      notesField: 3
+    },
+    tileTypes: {
+      collection: "COLLECTION",
+      assets: ["IMAGE", "VIDEO", "SCENE", "CHARACTER"],
+      ignored: ["TEXT_TILE", "CUSTOM"]
+    },
+    credits: { service: "zL", total: "qv", query: "query", balanceMethod: "wY" }
+  };
+  var DECEMBER_04B_COLLECTION = {
+    tileId: "Fc",
+    tileChange: "Bg",
+    moveTarget: "Zk",
+    moveTiles: "wb",
+    deleteCollections: "Xt"
+  };
+  var DECEMBER_04B_TRASH = {
+    entries: "kw",
+    tile: "Ga",
+    trashed: "Ab",
+    date: "Yb",
+    destination: "Hn",
+    sceneWorkflows: "qh"
+  };
+  var DECEMBER_04B_BIO = { tileId: "Fc", tileChange: "Bg", notes: "KB" };
+  var DECEMBER_04B_CREATE = {
+    lifecycle: "wa",
+    destroyed: "Qa",
+    entityKinds: ["MA"],
+    collections: ["mb"],
+    completions: ["We"],
+    created: ["CR"]
+  };
+  var DECEMBER_04B_PREVIEW = {
+    lifecycle: "wa",
+    destroyed: "Qa",
+    upload: "i2",
+    marker: "jma",
+    portrait: "ka",
+    body: "ma",
+    source: "tMa",
+    busy: "tF",
+    footerBusy: "ii",
+    pickerAssets: "ka",
+    pickerSelect: "Ana"
+  };
+  var DECEMBER_04B_VOICE = {
+    lifecycle: "wa",
+    destroyed: "Qa",
+    voiceMap: "J7",
+    selectedVoice: "tba",
+    selectedRecord: "nHa",
+    changeEmitter: "kda",
+    emptyMap: false
+  };
+  var DECEMBER_04B_VOICE_CONFIRMATION = {
+    editor: "Gw",
+    entityQuery: "ma",
+    savedVoice: "UDb",
+    selectedVoice: "tba",
+    previewSaved: "rQ",
+    pickerSelection: "Kp"
+  };
+
+  // ts/frontend_dec04b_agent.ts
+  var DECEMBER_04B_AGENT = {
+    page: "Kw",
+    transport: "ta",
+    injector: "lb",
+    composer: "E2",
+    canSend: "Db",
+    permissions: "d1",
+    questions: "f1",
+    project: "oa",
+    lifecycle: "wa",
+    destroyed: "Qa",
+    exports: {
+      allocate: "XJ",
+      init: "g4b",
+      sessionList: "e4b",
+      readSession: "f4b",
+      resume: "w4b",
+      rows: "XP",
+      metadata: "ZP",
+      string: "p",
+      turnType: "jQ",
+      turns: "Gx",
+      decode: "A1b",
+      hydrate: "t2b",
+      reply: "w4c",
+      permission: "A8c",
+      plan: "w8c",
+      newEnvelope: "Q0",
+      setContent: "eQ",
+      mutable: "Y",
+      finish: "gs",
+      newContent: "Ys",
+      setParts: "Xs",
+      newPart: "Rs",
+      setText: "Qs",
+      errors: "LG",
+      legacyDecision: "z8c",
+      clearLegacyRequest: "TZb",
+      oneOf: "Fs",
+      toolEventType: "bQ",
+      toolEventGroup: "RP",
+      toolResultType: "SP",
+      resultItems: "QP",
+      structFields: "mA",
+      valueString: "PP"
+    },
+    wire: {
+      methods: {
+        stop: "yy",
+        deleteSession: "MR",
+        renameSession: "Raa",
+        clearSession: "MR",
+        permissions: "Ma",
+        answer: "wF"
+      },
+      send: { Fb: "Bb", ua: "oa", Oe: "wf", Gn: "Qp", hi: "Xf", Aq: "Hp" },
+      hydrate: { BF: "RK", hka: "Ewa", xe: "Ae" },
+      resume: { Fb: "Bb", ua: "oa", BF: "RK", TM: "sx" },
+      formatTurn: { XJ: "Cq", yc: "Ac" },
+      permissionRequest: { Ig: "Jf" },
+      planRequest: { Fb: "Bb", ua: "oa", VE: "GB", hi: "Xf" },
+      planChoice: { aja: "hY" },
+      questionRequest: { Ig: "Jf", Qj: "Wk", hi: "Xf" },
+      answer: { fk: "ym", VN: "IU", HY: "S6" },
+      session: { Vh: "Ph", xe: "Ae" },
+      turn: { Yu: "yw", Tf: "Te" },
+      stream: { Oh: "ng", Bx: "Hi" },
+      user: { Gh: "Pi", Uy: "LA" },
+      character: { Nc: "hc" },
+      reply: { Oh: "ng", ci: "lj", jna: "bAa" },
+      permissionCard: { Vz: "UB", Ls: "Zr" },
+      permissionSummary: { qsa: "wGa", joa: "nBa", loa: "pBa" },
+      questionCard: { Qm: "Xo", Qj: "Wk", Ls: "Zr" },
+      question: { fk: "ym", dt: "Vm", cj: "fk" },
+      option: { zq: "Ql", recommended: "Hja" },
+      planBlock: "Ex",
+      plan: { XDa: "PTa", FOa: "bFa" },
+      errors: { IC: "QE" }
+    }
+  };
+
+  // ts/frontend_dec04b_settings.ts
+  var DECEMBER_04B_AGENT_SETTINGS = {
+    queryClient: "ub",
+    requestClient: "ka",
+    exports: {
+      projectService: "$J",
+      projectKey: "SJ",
+      modelService: "lL",
+      modelKey: "-",
+      fetchModels: "-",
+      serviceTier: "iI",
+      locale: "Ui",
+      modelOptions: "WQ",
+      defaultModel: "SQ",
+      selectModel: "wic",
+      aspectLabels: "PG",
+      videoAspects: "A8b",
+      imageAspect: "sic",
+      videoAspect: "tic",
+      request: "OC",
+      settings: "OJ",
+      mask: "js",
+      card: "sN",
+      rpc: "iB",
+      updateMethod: "-",
+      finish: "ac",
+      message: "$l",
+      maskPaths: "hs",
+      string: "Ts",
+      strings: "Wx",
+      enumValue: "Yv",
+      integer: "Rx",
+      boolean: "nv",
+      setCards: "ckc",
+      setMemoryEnabled: "bkc"
+    },
+    local: {
+      modelKey: ["MODEL_CONFIG"],
+      fetchModels: "Rw",
+      updateMethod: {
+        values: { Za: "Kcr7Ub", nb: false },
+        exports: { ob: "PC", tb: "OC" },
+        marker: "aB"
+      }
+    },
+    wire: {
+      metadata: "Ap",
+      encode: "Hb",
+      methods: {
+        NL: "hS",
+        PH: "qN",
+        QH: "rN",
+        rR: "BY",
+        sR: "CY",
+        Pg: "Vh",
+        bz: "pD",
+        QY: "g7",
+        ZY: "n7",
+        YN: "KU",
+        cO: "NU",
+        ML: "fS",
+        Ww: "VA",
+        xl: "jm",
+        Vl: "ho",
+        mB: "dG",
+        KH: "jN",
+        MH: "nN"
+      },
+      groups: "Ef",
+      imageModels: "Yr",
+      videoModels: "jn",
+      tierDefaults: "Xx",
+      families: "Hy",
+      usages: "Nn",
+      modelId: "Ze",
+      preferredModel: "Jma"
+    }
+  };
+
+  // ts/frontend_dec04b_upload.ts
+  var DECEMBER_04B_ATTACHMENTS = {
+    store: "Xa",
+    tiles: "ka",
+    tileQuery: "Nb",
+    dispatcher: "df",
+    injector: "lb",
+    consent: "qS",
+    exports: {
+      reference: "UQ",
+      message: "i2c",
+      text: "AK",
+      id: "XJ",
+      validateFiles: "gS",
+      isVideo: "dS",
+      mimeType: "pac",
+      imageSize: "cS",
+      videoInfo: "wac",
+      confirmUpload: "pS"
+    },
+    fields: {
+      character: "hc",
+      text: "Pc",
+      references: "tc",
+      accepted: "ME",
+      errors: "dt",
+      duration: "Lw",
+      workflow: "Qf",
+      media: "Ji",
+      file: "Uo",
+      date: "Wb",
+      dimensions: "Lc",
+      completion: "Co",
+      project: "oa"
+    }
+  };
+  var DECEMBER_04B_PAGE = {
+    page: "Kw",
+    lifecycle: "wa",
+    destroyed: "Qa",
+    project: "oa"
+  };
+
+  // ts/frontend_dec07.ts
+  var DECEMBER_07_STORE = {
+    storeClass: "YO",
+    lifecycle: "wa",
+    destroyed: "Qa",
+    projectId: "oa",
+    tilesService: "la",
+    queryClient: "ob",
+    dispatcher: "vL",
+    rows: "nb",
+    tileQuery: "Vb",
+    mutator: "Fh",
+    errorStream: "na",
+    componentSlots: ["ha", "la", "ka", "na", "Xa", "wW"],
+    lContextView: "Gr",
+    scene: { clips: "Oc", history: "Wg" },
+    mutations: {
+      tileId: "Ec",
+      tileChange: "Dg",
+      sceneWorkflows: "Nf",
+      sceneCollection: "Ac",
+      sceneCreated: "Sob",
+      sceneId: "uc",
+      trimStart: "eh",
+      trimEnd: "Yg"
+    }
+  };
+  var DECEMBER_07_SNAPSHOT = {
+    tile: { trashed: "Ab", parentCollection: "Ac" },
+    trim: { mediaStart: "Nc", mediaEnd: "Qc", clipStart: "Lj", clipEnd: "Bj", clipDuration: "yc" },
+    media: {
+      container: "Tb",
+      url: "vc",
+      status: "kd",
+      error: "Pf",
+      dimensions: "Kc",
+      duration: "Bg",
+      date: "Xb",
+      uploaded: "Br",
+      uploadSource: "mK"
+    },
+    character: {
+      entity: "Sc",
+      looks: "Ug",
+      previewMediaId: "Ld",
+      entityInfoField: 4,
+      characterInfoField: 3,
+      audioReferencesField: 2,
+      presetVoiceField: 2,
+      customVoiceField: 1,
+      notesField: 3
+    },
+    tileTypes: {
+      collection: "COLLECTION",
+      assets: ["IMAGE", "VIDEO", "SCENE", "CHARACTER"],
+      ignored: ["TEXT_TILE", "CUSTOM"]
+    },
+    credits: { service: "fM", total: "Hv", query: "query", balanceMethod: "jZ" }
+  };
+  var DECEMBER_07_COLLECTION = {
+    tileId: "Ec",
+    tileChange: "Dg",
+    moveTarget: "bl",
+    moveTiles: "nb",
+    deleteCollections: "bt"
+  };
+  var DECEMBER_07_TRASH = {
+    entries: "Hw",
+    tile: "Ea",
+    trashed: "Ab",
+    date: "Yb",
+    destination: "Nn",
+    sceneWorkflows: "Nf"
+  };
+  var DECEMBER_07_BIO = { tileId: "Ec", tileChange: "Dg", notes: "gC" };
+  var DECEMBER_07_CREATE = {
+    lifecycle: "wa",
+    destroyed: "Qa",
+    entityKinds: ["jB"],
+    collections: ["Ya"],
+    completions: ["Ve"],
+    created: ["CR"]
+  };
+  var DECEMBER_07_PREVIEW = {
+    lifecycle: "wa",
+    destroyed: "Qa",
+    upload: "g3",
+    marker: "hna",
+    portrait: "ka",
+    body: "ma",
+    source: "zNa",
+    busy: "NF",
+    footerBusy: "ni",
+    pickerAssets: "ka",
+    pickerSelect: "zna"
+  };
+  var DECEMBER_07_VOICE = {
+    lifecycle: "wa",
+    destroyed: "Qa",
+    voiceMap: "D8",
+    selectedVoice: "lca",
+    selectedRecord: "tIa",
+    changeEmitter: "hea",
+    emptyMap: false
+  };
+  var DECEMBER_07_VOICE_CONFIRMATION = {
+    editor: "kx",
+    entityQuery: "ma",
+    savedVoice: "UFb",
+    selectedVoice: "lca",
+    previewSaved: "IT",
+    pickerSelection: "Zp"
+  };
+
+  // ts/frontend_dec07_agent.ts
+  var DECEMBER_07_AGENT = {
+    page: "ox",
+    transport: "ta",
+    injector: "kb",
+    composer: "C2",
+    canSend: "Db",
+    permissions: "a1",
+    questions: "c1",
+    project: "oa",
+    lifecycle: "wa",
+    destroyed: "Qa",
+    exports: {
+      allocate: "UJ",
+      init: "fnc",
+      sessionList: "dnc",
+      readSession: "enc",
+      resume: "vnc",
+      rows: "mT",
+      metadata: "oT",
+      string: "p",
+      turnType: "BT",
+      turns: "Ir",
+      decode: "zkc",
+      hydrate: "hlc",
+      reply: "nad",
+      permission: "yed",
+      plan: "wed",
+      newEnvelope: "N0",
+      setContent: "uT",
+      mutable: "As",
+      finish: "Cs",
+      newContent: "qt",
+      setParts: "pt",
+      newPart: "jt",
+      setText: "it",
+      errors: "bG",
+      legacyDecision: "xed",
+      clearLegacyRequest: "Fkc",
+      oneOf: "Ys",
+      toolEventType: "rT",
+      toolEventGroup: "gT",
+      toolResultType: "hT",
+      resultItems: "fT",
+      structFields: "BA",
+      valueString: "eT"
+    },
+    wire: {
+      methods: {
+        stop: "Sy",
+        deleteSession: "rN",
+        renameSession: "Iba",
+        clearSession: "rN",
+        permissions: "Na",
+        answer: "PF"
+      },
+      send: { Fb: "Bb", ua: "oa", Oe: "uf", Gn: "gq", hi: "Yf", Aq: "Vp" },
+      hydrate: { BF: "xL", hka: "Lxa", xe: "Ae" },
+      resume: { Fb: "Bb", ua: "oa", BF: "xL", TM: "Lx" },
+      formatTurn: { XJ: "Sq", yc: "xc" },
+      permissionRequest: { Ig: "Lf" },
+      planRequest: { Fb: "Bb", ua: "oa", VE: "GB", hi: "Yf" },
+      planChoice: { aja: "VY" },
+      questionRequest: { Ig: "Lf", Qj: "Jk", hi: "Yf" },
+      answer: { fk: "Fm", VN: "sV", HY: "L7" },
+      session: { Vh: "Uh", xe: "Ae" },
+      turn: { Yu: "Uw", Tf: "Te" },
+      stream: { Oh: "rg", Bx: "Mi" },
+      user: { Gh: "Ui", Uy: "iB" },
+      character: { Nc: "hc" },
+      reply: { Oh: "rg", ci: "qj", jna: "jBa" },
+      permissionCard: { Vz: "oC", Ls: "Ar" },
+      permissionSummary: { qsa: "CHa", joa: "tCa", loa: "vCa" },
+      questionCard: { Qm: "Ho", Qj: "Jk", Ls: "Ar" },
+      question: { fk: "Fm", dt: "Rn", cj: "kk" },
+      option: { zq: "Vl", recommended: "Fka" },
+      planBlock: "Yx",
+      plan: { XDa: "ZUa", FOa: "gGa" },
+      errors: { IC: "nF" }
+    }
+  };
+
+  // ts/frontend_dec07_settings.ts
+  var DECEMBER_07_AGENT_SETTINGS = {
+    queryClient: "ob",
+    requestClient: "ka",
+    exports: {
+      projectService: "PL",
+      projectKey: "NL",
+      modelService: "eL",
+      modelKey: "-",
+      fetchModels: "-",
+      serviceTier: "AH",
+      locale: "gj",
+      modelOptions: "rP",
+      defaultModel: "pP",
+      selectModel: "F4b",
+      aspectLabels: "fG",
+      videoAspects: "B4b",
+      imageAspect: "t6b",
+      videoAspect: "u6b",
+      request: "uC",
+      settings: "bC",
+      mask: "Fs",
+      card: "wN",
+      rpc: "jB",
+      updateMethod: "-",
+      finish: "ec",
+      message: "om",
+      maskPaths: "Ds",
+      string: "lt",
+      strings: "By",
+      enumValue: "Bw",
+      integer: "wy",
+      boolean: "Ov",
+      setCards: "xgc",
+      setMemoryEnabled: "wgc"
+    },
+    local: {
+      modelKey: ["MODEL_CONFIG"],
+      fetchModels: "vx",
+      updateMethod: {
+        values: { mb: "Kcr7Ub", rb: false },
+        exports: { tb: "vC", wb: "uC" },
+        marker: "dB"
+      }
+    },
+    wire: {
+      metadata: "Op",
+      encode: "Hb",
+      methods: {
+        NL: "RN",
+        PH: "ZN",
+        QH: "bO",
+        rR: "oZ",
+        sR: "pZ",
+        Pg: "Vh",
+        bz: "JD",
+        QY: "X7",
+        ZY: "g8",
+        YN: "uV",
+        cO: "yV",
+        ML: "VS",
+        Ww: "yu",
+        xl: "Kl",
+        Vl: "En",
+        mB: "zG",
+        KH: "SN",
+        MH: "WN"
+      },
+      groups: "Ff",
+      imageModels: "ws",
+      videoModels: "rn",
+      tierDefaults: "Fw",
+      families: "dz",
+      usages: "Un",
+      modelId: "Ye",
+      preferredModel: "Hna"
+    }
+  };
+
+  // ts/frontend_dec07_upload.ts
+  var DECEMBER_07_ATTACHMENTS = {
+    store: "Xa",
+    tiles: "ka",
+    tileQuery: "Vb",
+    dispatcher: "Ze",
+    injector: "kb",
+    consent: "AR",
+    exports: {
+      reference: "iQ",
+      message: "Y8c",
+      text: "vK",
+      id: "UJ",
+      validateFiles: "yR",
+      isVideo: "rR",
+      mimeType: "S$b",
+      imageSize: "wR",
+      videoInfo: "Y$b",
+      confirmUpload: "BR"
+    },
+    fields: {
+      character: "hc",
+      text: "Pc",
+      references: "qc",
+      accepted: "iF",
+      errors: "vt",
+      duration: "nx",
+      workflow: "Uf",
+      media: "Oi",
+      file: "qp",
+      date: "Xb",
+      dimensions: "Kc",
+      completion: "Qo",
+      project: "oa"
+    }
+  };
+  var DECEMBER_07_PAGE = {
+    page: "ox",
+    lifecycle: "wa",
+    destroyed: "Qa",
+    project: "oa"
+  };
+
+  // ts/frontend_dec07b.ts
+  var DECEMBER_07B_STORE = {
+    storeClass: "RO",
+    lifecycle: "wa",
+    destroyed: "Qa",
+    projectId: "oa",
+    tilesService: "la",
+    queryClient: "nb",
+    dispatcher: "UL",
+    rows: "ob",
+    tileQuery: "Tb",
+    mutator: "Ih",
+    errorStream: "na",
+    componentSlots: ["ha", "la", "ka", "na", "hb", "iX"],
+    lContextView: "Pr",
+    scene: { clips: "Oc", history: "Tg" },
+    mutations: {
+      tileId: "Ec",
+      tileChange: "Gg",
+      sceneWorkflows: "Jf",
+      sceneCollection: "xc",
+      sceneCreated: "tpb",
+      sceneId: "uc",
+      trimStart: "jh",
+      trimEnd: "eh"
+    }
+  };
+  var DECEMBER_07B_SNAPSHOT = {
+    tile: { trashed: "Ab", parentCollection: "xc" },
+    trim: { mediaStart: "Pc", mediaEnd: "Qc", clipStart: "Rj", clipEnd: "Ij", clipDuration: "zc" },
+    media: {
+      container: "Vb",
+      url: "vc",
+      status: "Zc",
+      error: "Uf",
+      dimensions: "Kc",
+      duration: "Dg",
+      date: "Yb",
+      uploaded: "Jr",
+      uploadSource: "LK"
+    },
+    character: {
+      entity: "Tc",
+      looks: "Yg",
+      previewMediaId: "Nd",
+      entityInfoField: 4,
+      characterInfoField: 3,
+      audioReferencesField: 2,
+      presetVoiceField: 2,
+      customVoiceField: 1,
+      notesField: 3
+    },
+    tileTypes: {
+      collection: "COLLECTION",
+      assets: ["IMAGE", "VIDEO", "SCENE", "CHARACTER"],
+      ignored: ["TEXT_TILE", "CUSTOM"]
+    },
+    credits: { service: "LF", total: "Xv", query: "query", balanceMethod: "SZ" }
+  };
+  var DECEMBER_07B_COLLECTION = {
+    tileId: "Ec",
+    tileChange: "Gg",
+    moveTarget: "Hj",
+    moveTiles: "ob",
+    deleteCollections: "wt"
+  };
+  var DECEMBER_07B_TRASH = {
+    entries: "Ww",
+    tile: "Ea",
+    trashed: "Ab",
+    date: "hc",
+    destination: "Sn",
+    sceneWorkflows: "Jf"
+  };
+  var DECEMBER_07B_BIO = { tileId: "Ec", tileChange: "Gg", notes: "wC" };
+  var DECEMBER_07B_CREATE = {
+    lifecycle: "wa",
+    destroyed: "Qa",
+    entityKinds: ["yB"],
+    collections: ["Ya"],
+    completions: ["Ye"],
+    created: ["hS"]
+  };
+  var DECEMBER_07B_PREVIEW = {
+    lifecycle: "wa",
+    destroyed: "Qa",
+    upload: "f4",
+    marker: "boa",
+    portrait: "ka",
+    body: "ma",
+    source: "HOa",
+    busy: "nG",
+    footerBusy: "Bi",
+    pickerAssets: "ka",
+    pickerSelect: "Ana"
+  };
+  var DECEMBER_07B_VOICE = {
+    lifecycle: "wa",
+    destroyed: "Qa",
+    voiceMap: "E9",
+    selectedVoice: "ida",
+    selectedRecord: "DJa",
+    changeEmitter: "Zea",
+    emptyMap: false
+  };
+  var DECEMBER_07B_VOICE_CONFIRMATION = {
+    editor: "px",
+    entityQuery: "ma",
+    savedVoice: "BHb",
+    selectedVoice: "ida",
+    previewSaved: "lU",
+    pickerSelection: "mq"
+  };
+
+  // solas: build 20261208.18 — campos do store derivados ao vivo (KO); demais formatos herdados do 07B.
+  var DECEMBER_08_STORE = {
+    ...DECEMBER_07B_STORE,
+    storeClass: "KO",
+    tilesService: "la",
+    queryClient: "lb",
+    dispatcher: "dM",
+    rows: "nb",
+    tileQuery: "Fb",
+    mutator: "ha",
+    componentSlots: ["Xa", "ka", "iS", "ha", "la", "na", "hb", "iX"],
+    mutations: { ...DECEMBER_07B_STORE.mutations, tileId: "Fc", tileChange: "Ng" }
+  };
+  // ts/frontend_dec07b_agent.ts
+  var DECEMBER_07B_AGENT = {
+    page: "tx",
+    transport: "va",
+    injector: "lb",
+    composer: "y2",
+    canSend: "Db",
+    permissions: "V0",
+    questions: "X0",
+    project: "oa",
+    lifecycle: "wa",
+    destroyed: "Qa",
+    exports: {
+      allocate: "LJ",
+      init: "Joc",
+      sessionList: "Hoc",
+      readSession: "Ioc",
+      resume: "$oc",
+      rows: "fT",
+      metadata: "hT",
+      string: "p",
+      turnType: "tT",
+      turns: "Lr",
+      decode: "cmc",
+      hydrate: "Kmc",
+      reply: "fcd",
+      permission: "qgd",
+      plan: "ogd",
+      newEnvelope: "H0",
+      setContent: "nT",
+      mutable: "Ds",
+      finish: "Fs",
+      newContent: "tt",
+      setParts: "st",
+      newPart: "mt",
+      setText: "lt",
+      errors: "LF",
+      legacyDecision: "pgd",
+      clearLegacyRequest: "imc",
+      oneOf: "at",
+      toolEventType: "kT",
+      toolEventGroup: "$S",
+      toolResultType: "aT",
+      resultItems: "ZS",
+      structFields: "vA",
+      valueString: "YS"
+    },
+    wire: {
+      methods: {
+        stop: "gz",
+        busy: "ma",
+        deleteSession: "PN",
+        renameSession: "Eca",
+        clearSession: "PN",
+        permissions: "Ma",
+        answer: "pG"
+      },
+      send: { Fb: "Bb", ua: "oa", Oe: "rf", Gn: "rq", hi: "ff", Aq: "hq" },
+      hydrate: { BF: "WL", hka: "Wya", xe: "re" },
+      resume: { Fb: "Bb", ua: "oa", BF: "WL", TM: "Xx" },
+      formatTurn: { XJ: "er", yc: "wc" },
+      permissionRequest: { Ig: "Nf" },
+      planRequest: { Fb: "Bb", ua: "oa", VE: "XB", hi: "ff" },
+      planChoice: { aja: "FZ" },
+      questionRequest: { Ig: "Nf", Qj: "Qk", hi: "ff" },
+      answer: { fk: "Im", VN: "dW", HY: "M8" },
+      session: { Vh: "kh", xe: "re" },
+      turn: { Yu: "mx", Tf: "Qe" },
+      stream: { Oh: "ug", Bx: "Ki" },
+      user: { Gh: "dj", Uy: "xB" },
+      character: { Nc: "jc" },
+      reply: { Oh: "ug", ci: "Aj", jna: "vCa" },
+      permissionCard: { Vz: "FC", Ls: "Ir" },
+      permissionSummary: { qsa: "MIa", joa: "GDa", loa: "IDa" },
+      questionCard: { Qm: "Mo", Qj: "Qk", Ls: "Ir" },
+      question: { fk: "Im", dt: "Wn", cj: "xk" },
+      option: { zq: "dm", recommended: "vla" },
+      planBlock: "oy",
+      plan: { XDa: "kWa", FOa: "pHa" },
+      errors: { IC: "NF" }
+    }
+  };
+
+  // ts/frontend_dec07b_settings.ts
+  var DECEMBER_07B_AGENT_SETTINGS = {
+    queryClient: "nb",
+    requestClient: "ka",
+    exports: {
+      projectService: "HL",
+      projectKey: "FL",
+      modelService: "WK",
+      modelKey: "-",
+      fetchModels: "-",
+      serviceTier: "kH",
+      locale: "gj",
+      modelOptions: "jP",
+      defaultModel: "hP",
+      selectModel: "P5b",
+      aspectLabels: "QF",
+      videoAspects: "L5b",
+      imageAspect: "F7b",
+      videoAspect: "G7b",
+      request: "dC",
+      settings: "LB",
+      mask: "Is",
+      card: "oN",
+      rpc: "cB",
+      updateMethod: "-",
+      finish: "ec",
+      message: "om",
+      maskPaths: "Gs",
+      string: "ot",
+      strings: "Gy",
+      enumValue: "Gw",
+      integer: "By",
+      boolean: "Sv",
+      setCards: "Mhc",
+      setMemoryEnabled: "Lhc"
+    },
+    local: {
+      modelKey: ["MODEL_CONFIG"],
+      fetchModels: "Gx",
+      updateMethod: {
+        values: { mb: "Kcr7Ub", rb: false },
+        exports: { tb: "eC", wb: "dC" },
+        marker: "XA"
+      }
+    },
+    wire: {
+      metadata: "Wp",
+      encode: "Hb",
+      methods: {
+        NL: "pO",
+        PH: "yO",
+        QH: "zO",
+        rR: "XZ",
+        sR: "YZ",
+        Pg: "Vh",
+        bz: "hE",
+        QY: "Z8",
+        ZY: "i9",
+        YN: "gW",
+        cO: "kW",
+        ML: "zT",
+        Ww: "Ou",
+        xl: "Rl",
+        Vl: "In",
+        mB: "YG",
+        KH: "rO",
+        MH: "vO"
+      },
+      groups: "Gf",
+      imageModels: "Js",
+      videoModels: "wn",
+      tierDefaults: "Uw",
+      families: "rz",
+      usages: "Zn",
+      modelId: "df",
+      preferredModel: "Doa"
+    }
+  };
+
+  // ts/frontend_dec07b_upload.ts
+  var DECEMBER_07B_ATTACHMENTS = {
+    store: "hb",
+    tiles: "ka",
+    tileQuery: "Tb",
+    dispatcher: "hf",
+    injector: "lb",
+    consent: "qR",
+    exports: {
+      reference: "ZP",
+      message: "P$c",
+      text: "lK",
+      id: "LJ",
+      validateFiles: "oR",
+      isVideo: "hR",
+      mimeType: "gbc",
+      imageSize: "mR",
+      videoInfo: "mbc",
+      confirmUpload: "rR"
+    },
+    fields: {
+      character: "jc",
+      text: "Lc",
+      references: "qc",
+      accepted: "HF",
+      errors: "It",
+      duration: "Ax",
+      workflow: "Zf",
+      media: "Pi",
+      file: "Ep",
+      date: "Yb",
+      dimensions: "Kc",
+      completion: "Vo",
+      project: "oa"
+    }
+  };
+  var DECEMBER_07B_PAGE = {
+    page: "tx",
+    lifecycle: "wa",
+    destroyed: "Qa",
+    project: "oa"
+  };
+
+  // ts/frontend_recent.ts
+  var RECENT_BUILDS = [
+    ["boq_labs-ai-sandbox-frontend_20261129.06_p0", {
+      projectStore: NOVEMBER_29_STORE,
+      snapshot: NOVEMBER_29_SNAPSHOT,
+      voiceConfirmation: NOVEMBER_29_VOICE_CONFIRMATION,
+      characterPreview: NOVEMBER_29_PREVIEW,
+      characterVoice: NOVEMBER_29_VOICE,
+      characterCreate: NOVEMBER_29_CREATE,
+      projectTitle: { saveEmitter: "cYa", stateSignal: "state" },
+      operations: {
+        collection_write: NOVEMBER_29_COLLECTION,
+        asset_trash_store: NOVEMBER_29_TRASH,
+        character_bio: NOVEMBER_29_BIO,
+        agent_chat: NOVEMBER_29_AGENT,
+        agent_attachments: NOVEMBER_29_ATTACHMENTS,
+        project_upload: { page: NOVEMBER_29_PAGE, media: NOVEMBER_29_ATTACHMENTS },
+        agent_settings: NOVEMBER_29_AGENT_SETTINGS
+      }
+    }],
+    ["boq_labs-ai-sandbox-frontend_20261201.00_p0", {
+      projectStore: DECEMBER_01_STORE,
+      snapshot: DECEMBER_01_SNAPSHOT,
+      voiceConfirmation: DECEMBER_01_VOICE_CONFIRMATION,
+      characterPreview: DECEMBER_01_PREVIEW,
+      characterVoice: DECEMBER_01_VOICE,
+      characterCreate: DECEMBER_01_CREATE,
+      projectTitle: { saveEmitter: "y_a", stateSignal: "state" },
+      operations: {
+        collection_write: DECEMBER_01_COLLECTION,
+        asset_trash_store: DECEMBER_01_TRASH,
+        character_bio: DECEMBER_01_BIO,
+        agent_chat: DECEMBER_01_AGENT,
+        agent_attachments: DECEMBER_01_ATTACHMENTS,
+        project_upload: { page: DECEMBER_01_PAGE, media: DECEMBER_01_ATTACHMENTS },
+        agent_settings: DECEMBER_01_AGENT_SETTINGS
+      }
+    }],
+    ["boq_labs-ai-sandbox-frontend_20261202.00_p0", {
+      projectStore: DECEMBER_02_STORE,
+      snapshot: DECEMBER_02_SNAPSHOT,
+      voiceConfirmation: DECEMBER_02_VOICE_CONFIRMATION,
+      characterPreview: DECEMBER_02_PREVIEW,
+      characterVoice: DECEMBER_02_VOICE,
+      characterCreate: DECEMBER_02_CREATE,
+      projectTitle: { saveEmitter: "k1a", stateSignal: "state" },
+      operations: {
+        collection_write: DECEMBER_02_COLLECTION,
+        asset_trash_store: DECEMBER_02_TRASH,
+        character_bio: DECEMBER_02_BIO,
+        agent_chat: DECEMBER_02_AGENT,
+        agent_attachments: DECEMBER_02_ATTACHMENTS,
+        project_upload: { page: DECEMBER_02_PAGE, media: DECEMBER_02_ATTACHMENTS },
+        agent_settings: DECEMBER_02_AGENT_SETTINGS
+      }
+    }],
+    ["boq_labs-ai-sandbox-frontend_20261203.00_p0", {
+      projectStore: DECEMBER_03_STORE,
+      snapshot: DECEMBER_03_SNAPSHOT,
+      voiceConfirmation: DECEMBER_03_VOICE_CONFIRMATION,
+      characterPreview: DECEMBER_03_PREVIEW,
+      characterVoice: DECEMBER_03_VOICE,
+      characterCreate: DECEMBER_03_CREATE,
+      projectTitle: { saveEmitter: "Q2a", stateSignal: "state" },
+      operations: {
+        collection_write: DECEMBER_03_COLLECTION,
+        asset_trash_store: DECEMBER_03_TRASH,
+        character_bio: DECEMBER_03_BIO,
+        agent_chat: DECEMBER_03_AGENT,
+        agent_attachments: DECEMBER_03_ATTACHMENTS,
+        project_upload: { page: DECEMBER_03_PAGE, media: DECEMBER_03_ATTACHMENTS },
+        agent_settings: DECEMBER_03_AGENT_SETTINGS
+      }
+    }],
+    ["boq_labs-ai-sandbox-frontend_20261204.02_p0", {
+      projectStore: DECEMBER_04_STORE,
+      snapshot: DECEMBER_04_SNAPSHOT,
+      voiceConfirmation: DECEMBER_04_VOICE_CONFIRMATION,
+      characterPreview: DECEMBER_04_PREVIEW,
+      characterVoice: DECEMBER_04_VOICE,
+      characterCreate: DECEMBER_04_CREATE,
+      projectTitle: { saveEmitter: "R5a", stateSignal: "state" },
+      operations: {
+        collection_write: DECEMBER_04_COLLECTION,
+        asset_trash_store: DECEMBER_04_TRASH,
+        character_bio: DECEMBER_04_BIO,
+        agent_chat: DECEMBER_04_AGENT,
+        agent_attachments: DECEMBER_04_ATTACHMENTS,
+        project_upload: { page: DECEMBER_04_PAGE, media: DECEMBER_04_ATTACHMENTS },
+        agent_settings: DECEMBER_04_AGENT_SETTINGS
+      }
+    }],
+    ["boq_labs-ai-sandbox-frontend_20261204.08_p0", {
+      projectStore: DECEMBER_04B_STORE,
+      snapshot: DECEMBER_04B_SNAPSHOT,
+      voiceConfirmation: DECEMBER_04B_VOICE_CONFIRMATION,
+      characterPreview: DECEMBER_04B_PREVIEW,
+      characterVoice: DECEMBER_04B_VOICE,
+      characterCreate: DECEMBER_04B_CREATE,
+      projectTitle: { saveEmitter: "z7a", stateSignal: "state" },
+      operations: {
+        collection_write: DECEMBER_04B_COLLECTION,
+        asset_trash_store: DECEMBER_04B_TRASH,
+        character_bio: DECEMBER_04B_BIO,
+        agent_chat: DECEMBER_04B_AGENT,
+        agent_attachments: DECEMBER_04B_ATTACHMENTS,
+        project_upload: { page: DECEMBER_04B_PAGE, media: DECEMBER_04B_ATTACHMENTS },
+        agent_settings: DECEMBER_04B_AGENT_SETTINGS
+      }
+    }],
+    ["boq_labs-ai-sandbox-frontend_20261207.00_p0", {
+      projectStore: DECEMBER_07_STORE,
+      snapshot: DECEMBER_07_SNAPSHOT,
+      voiceConfirmation: DECEMBER_07_VOICE_CONFIRMATION,
+      characterPreview: DECEMBER_07_PREVIEW,
+      characterVoice: DECEMBER_07_VOICE,
+      characterCreate: DECEMBER_07_CREATE,
+      projectTitle: { saveEmitter: "z7a", stateSignal: "state" },
+      operations: {
+        collection_write: DECEMBER_07_COLLECTION,
+        asset_trash_store: DECEMBER_07_TRASH,
+        character_bio: DECEMBER_07_BIO,
+        agent_chat: DECEMBER_07_AGENT,
+        agent_attachments: DECEMBER_07_ATTACHMENTS,
+        project_upload: { page: DECEMBER_07_PAGE, media: DECEMBER_07_ATTACHMENTS },
+        agent_settings: DECEMBER_07_AGENT_SETTINGS
+      }
+    }],
+    ["boq_labs-ai-sandbox-frontend_20261207.16_p1", {
+      projectStore: DECEMBER_07B_STORE,
+      snapshot: DECEMBER_07B_SNAPSHOT,
+      voiceConfirmation: DECEMBER_07B_VOICE_CONFIRMATION,
+      characterPreview: DECEMBER_07B_PREVIEW,
+      characterVoice: DECEMBER_07B_VOICE,
+      characterCreate: DECEMBER_07B_CREATE,
+      projectTitle: { saveEmitter: "z7a", stateSignal: "state" },
+      operations: {
+        collection_write: DECEMBER_07B_COLLECTION,
+        asset_trash_store: DECEMBER_07B_TRASH,
+        character_bio: DECEMBER_07B_BIO,
+        agent_chat: DECEMBER_07B_AGENT,
+        agent_attachments: DECEMBER_07B_ATTACHMENTS,
+        project_upload: { page: DECEMBER_07B_PAGE, media: DECEMBER_07B_ATTACHMENTS },
+        agent_settings: DECEMBER_07B_AGENT_SETTINGS
+      }
+    }],
+    ["boq_labs-ai-sandbox-frontend_20261208.18_p0", {
+      projectStore: DECEMBER_08_STORE,
+      snapshot: DECEMBER_07B_SNAPSHOT,
+      voiceConfirmation: DECEMBER_07B_VOICE_CONFIRMATION,
+      characterPreview: DECEMBER_07B_PREVIEW,
+      characterVoice: DECEMBER_07B_VOICE,
+      characterCreate: DECEMBER_07B_CREATE,
+      projectTitle: { saveEmitter: "z7a", stateSignal: "state" },
+      operations: {
+        collection_write: { ...DECEMBER_07B_COLLECTION, tileId: "Fc", tileChange: "Ng" },
+        asset_trash_store: DECEMBER_07B_TRASH,
+        character_bio: { ...DECEMBER_07B_BIO, tileId: "Fc", tileChange: "Ng" },
+        agent_chat: DECEMBER_07B_AGENT,
+        agent_attachments: DECEMBER_07B_ATTACHMENTS,
+        project_upload: { page: DECEMBER_07B_PAGE, media: DECEMBER_07B_ATTACHMENTS },
+        agent_settings: DECEMBER_07B_AGENT_SETTINGS
+      }
+    }]
+  ];
 
   // ts/frontend_builds.ts
   var FRONTEND_OPERATIONS = [
@@ -837,7 +3243,7 @@
     created: ["MF", "II"]
   };
   var LEGACY_PROJECT_TITLE = { saveEmitter: "tJa", stateSignal: "state" };
-  var VERIFIED_BUILDS = /* @__PURE__ */ new Map([
+  var VERIFIED_BUILDS = new Map([
     ["boq_labs-ai-sandbox-frontend_20261117.10_p0", {
       legacy: true,
       projectStore: NOVEMBER_17_STORE,
@@ -942,31 +3348,36 @@
         agent_settings: NOVEMBER_20_AGENT_SETTINGS
       }
     }],
-    ["boq_labs-ai-sandbox-frontend_20261129.06_p0", {
-      projectStore: NOVEMBER_29_STORE,
-      snapshot: NOVEMBER_29_SNAPSHOT,
-      voiceConfirmation: NOVEMBER_29_VOICE_CONFIRMATION,
-      characterPreview: NOVEMBER_29_PREVIEW,
-      characterVoice: NOVEMBER_29_VOICE,
-      characterCreate: NOVEMBER_29_CREATE,
-      projectTitle: { saveEmitter: "cYa", stateSignal: "state" },
-      operations: {
-        collection_write: NOVEMBER_29_COLLECTION,
-        asset_trash_store: NOVEMBER_29_TRASH,
-        character_bio: NOVEMBER_29_BIO,
-        agent_chat: NOVEMBER_29_AGENT,
-        agent_attachments: NOVEMBER_29_ATTACHMENTS,
-        project_upload: { page: NOVEMBER_29_PAGE, media: NOVEMBER_29_ATTACHMENTS },
-        agent_settings: NOVEMBER_29_AGENT_SETTINGS
-      }
-    }]
+    ...RECENT_BUILDS
   ]);
   function readBuildLabel() {
     const label = window.WIZ_global_data?.cfb2h;
     return typeof label === "string" ? label.trim() || null : null;
   }
+  // solas: builds variantes (ex.: 20261207.16_p2) reaproveitam o formato verificado mais próximo
+  // cujo storeClass exista de fato na página.
+  var solasBuildAlias = /* @__PURE__ */ new Map();
+  // solas: formato derivado estruturalmente da página quando o build é novo (ver solasAutoDerive).
+  var solasAutoFormat = /* @__PURE__ */ new Map();
   function frontendBuild(label) {
-    return label === null ? void 0 : VERIFIED_BUILDS.get(label);
+    if (label === null) return void 0;
+    const exact = VERIFIED_BUILDS.get(label);
+    if (exact) return exact;
+    if (solasAutoFormat.has(label)) return solasAutoFormat.get(label);
+    if (solasBuildAlias.has(label)) return solasBuildAlias.get(label);
+    const fe = (() => { try { return window.default_AiSandboxAngularFrontend; } catch { return null; } })();
+    if (!fe) return void 0;
+    const day = (/_(\d{8})\./.exec(label) || [])[1] || "";
+    const keys = [...VERIFIED_BUILDS.keys()].sort().reverse();
+    const ordered = [...keys.filter((k) => day && k.includes("_" + day + ".")), ...keys];
+    let found;
+    for (const k of ordered) {
+      const b = VERIFIED_BUILDS.get(k);
+      const cls = b?.projectStore?.storeClass;
+      if (cls && typeof Object.getOwnPropertyDescriptor(fe, cls)?.value === "function") { found = b; break; }
+    }
+    if (found) solasBuildAlias.set(label, found);
+    return found;
   }
   function activeProjectStoreFormat() {
     return frontendBuild(readBuildLabel())?.projectStore;
@@ -1111,7 +3522,25 @@
     if (mapped) return mapped;
     const kc = asHttpOrDataUrl(readMediaField(source, "kc"));
     if (kc) return kc;
-    return asHttpOrDataUrl(readMediaField(source, "Bd")) || asHttpOrDataUrl(readMediaField(source, "uA")) || asHttpOrDataUrl(readMediaField(source, "Wb")) || asHttpOrDataUrl(readMediaField(source, "fifeUrl")) || asHttpOrDataUrl(readMediaField(source, "imageUrl")) || asHttpOrDataUrl(readMediaField(source, "videoUrl")) || asHttpOrDataUrl(readMediaField(source, "mediaUrl")) || asHttpOrDataUrl(readMediaField(source, "url")) || null;
+    return asHttpOrDataUrl(readMediaField(source, "Bd")) || asHttpOrDataUrl(readMediaField(source, "uA")) || asHttpOrDataUrl(readMediaField(source, "Wb")) || asHttpOrDataUrl(readMediaField(source, "fifeUrl")) || asHttpOrDataUrl(readMediaField(source, "imageUrl")) || asHttpOrDataUrl(readMediaField(source, "videoUrl")) || asHttpOrDataUrl(readMediaField(source, "mediaUrl")) || asHttpOrDataUrl(readMediaField(source, "url")) || solasScanUrl(source);
+  }
+  // solas: nomes minificados mudam a cada build; acha a URL da mídia pela forma do valor.
+  function solasScanUrl(source) {
+    let any = null;
+    try {
+      for (const v of Object.values(source)) {
+        if (typeof v !== "string" || !/^https?:\/\//i.test(v)) continue;
+        if (/flow-content\.google|googleusercontent\.com|storage\.googleapis\.com|\/image\/|\/video\//i.test(v)) return v;
+        any ??= v;
+      }
+    } catch {}
+    return any;
+  }
+  function solasAnyDate(o) {
+    try {
+      for (const v of Object.values(o)) if (v instanceof Date) return v;
+    } catch {}
+    return void 0;
   }
   function isNonAssetTileType(type) {
     if (typeof type !== "string" || !type) return false;
@@ -1157,9 +3586,10 @@
   }
   function legacyMedia(m) {
     if (!m || typeof m !== "object") return m;
-    if (m.Zc !== void 0 && m.tc !== void 0) return m;
-    const raw = m;
     const mediaFmt = snapshotFormat()?.media;
+    const statusKeyIsZc = !mediaFmt || mediaFmt.status === "Zc";
+    if (statusKeyIsZc && m.Zc !== void 0 && m.tc !== void 0) return m;
+    const raw = m;
     const mappedDims = mediaFmt ? readMediaField(m, mediaFmt.dimensions) : void 0;
     const found = mappedDims ?? m.tc ?? m.xc ?? findDimensions(m);
     const dims = hasDimensions(found) ? found : videoDimensions(m.resolution, m.aspectRatio) ?? found;
@@ -1169,18 +3599,30 @@
       mediaFmt ? readMediaField(m, mediaFmt.date) : void 0,
       m.hc,
       m.kc,
-      raw.lc
+      raw.lc,
+      solasAnyDate(m)
     ].find((v) => v instanceof Date);
     const mappedStatus = mediaFmt ? readMediaField(m, mediaFmt.status) : void 0;
     const mappedError = mediaFmt ? readMediaField(m, mediaFmt.error) : void 0;
+    const urlKeyIsTc = mediaFmt?.url === "tc";
+    const size = dims && hasDimensions(dims) ? { width: dims.width, height: dims.height } : {};
     return {
       ...m,
-      Zc: (typeof mappedStatus === "string" ? mappedStatus : void 0) ?? m.Zc ?? m.od ?? findStatus(m),
-      tc: dims,
-      nf: mappedError ?? m.nf ?? m.Bf,
+      ...urlKeyIsTc ? size : {},
+      Zc: (typeof mappedStatus === "string" ? mappedStatus : void 0) ?? (statusKeyIsZc ? m.Zc : void 0) ?? m.od ?? findStatus(m),
+      tc: urlKeyIsTc ? m.tc : dims,
+      nf: solasMediaError(m, mappedError, (typeof mappedStatus === "string" ? mappedStatus : void 0) ?? (statusKeyIsZc ? m.Zc : void 0) ?? m.od ?? findStatus(m)),
       Lf: m.Lf ?? duration,
       hc: m.hc ?? created
     };
+  }
+  function solasMediaError(m, mappedError, status) {
+    const err = mappedError ?? m.nf ?? m.Bf;
+    if (err == null || err === "") return void 0;
+    const st = typeof status === "string" ? status.toLowerCase() : "";
+    // em builds novos o campo antigo de erro pode ser outro dado (ex.: nível de "thinking")
+    if (st && st !== "failed" && st !== "canceled") return void 0;
+    return err;
   }
   function isMediaObject(v) {
     return Boolean(v && typeof v === "object" && !Array.isArray(v) && !(v instanceof Map) && !(v instanceof Date));
@@ -1219,7 +3661,7 @@
   }
   function createdIso(source) {
     const mapped = snapshotFormat()?.media.date;
-    const candidates = [mapped ? readMediaField(source, mapped) : void 0, readMediaField(source, "hc")];
+    const candidates = [mapped ? readMediaField(source, mapped) : void 0, readMediaField(source, "hc"), source && typeof source === "object" ? solasAnyDate(source) : void 0];
     for (const value of candidates) {
       if (value instanceof Date) return value.toISOString();
     }
@@ -2090,13 +4532,14 @@
   var boundStore = null;
   var boundHandle = null;
   var mutationChain = Promise.resolve();
+  var mutationGates = /* @__PURE__ */ new WeakMap();
   function projectInRoute() {
     return /\/project\/([^/?#]+)/.exec(location.pathname)?.[1] ?? null;
   }
   function isCurrent({ projectId, service: service2, format }) {
     const currentProject = readOwn(service2, format.projectId);
     const lifecycle = readOwn(service2, format.lifecycle);
-    return projectInRoute() === projectId && Boolean(lifecycle) && !readOwn(lifecycle, format.destroyed) && typeof currentProject === "function" && currentProject.call(service2) === projectId;
+    return projectInRoute() === projectId && (!format.lifecycle || Boolean(lifecycle) && !readOwn(lifecycle, format.destroyed)) && typeof currentProject === "function" && currentProject.call(service2) === projectId;
   }
   function clearProjectStore() {
     boundStore = null;
@@ -2156,7 +4599,17 @@
     return tiles;
   }
   function tileMap(data, field2) {
-    return indexTileRows(readOwn(data, field2));
+    const direct = indexTileRows(readOwn(data, field2));
+    if (direct && direct.size) return direct;
+    if (data && typeof data === "object") {
+      for (const v of Object.values(data)) {
+        if (Array.isArray(v) && v.length && typeof v[0]?.id === "string" && typeof v[0]?.type === "string") {
+          const m = indexTileRows(v);
+          if (m) return m;
+        }
+      }
+    }
+    return direct;
   }
   function readProjectStore(store) {
     if (!isCurrent(store) || isProjectStorePending(store)) return null;
@@ -2271,8 +4724,12 @@
     throw new Error("store_mutate_missing");
   }
   function mutateStore(store, payload) {
-    const run = mutationChain.then(() => dispatchStoreMutation(store, payload));
-    mutationChain = run.then(() => void 0, () => void 0);
+    const gate = mutationGates.get(payload);
+    mutationGates.delete(payload);
+    const prev = mutationChain;
+    const run = prev.then(() => dispatchStoreMutation(store, payload));
+    const settled = run.then(() => void 0, () => void 0);
+    mutationChain = gate ? prev.then(() => Promise.race([settled, gate])) : settled;
     return run;
   }
   function installProjectStore(store, views) {
@@ -2319,8 +4776,12 @@
     for (const slot of view) {
       consider(slot);
       if (!slot || typeof slot !== "object" || slot instanceof Node) continue;
-      for (const key of format.componentSlots) {
-        consider(Object.getOwnPropertyDescriptor(slot, key)?.value);
+      const keys = new Set(format.componentSlots);
+      try { for (const k of Object.keys(slot)) keys.add(k); } catch {}
+      for (const key of keys) {
+        let v;
+        try { v = Object.getOwnPropertyDescriptor(slot, key)?.value; } catch {}
+        consider(v);
       }
     }
     return matches;
@@ -2348,7 +4809,131 @@
     const ready = candidates.filter((store) => Boolean(readProjectStore(store)));
     return ready.length === 1 ? ready[0] : void 0;
   }
+  // solas: o Flow troca os nomes minificados a cada build. Quando o formato conhecido não acha o
+  // store, deriva um novo pela FORMA dos objetos: signal que devolve o projectId, serviço de tiles
+  // com queryKey(["PROJECT_TILES", id]) e queryClient, query de tiles, dispatcher de mutações.
+  function solasAutoDerive(maps, projectId) {
+    const label = readBuildLabel();
+    let fe;
+    try { fe = window.default_AiSandboxAngularFrontend; } catch {}
+    if (!label || !fe || !projectId) return false;
+    const own = (o, k) => { try { return Object.getOwnPropertyDescriptor(o, k)?.value; } catch { return void 0; } };
+    const isSig = (f) => typeof f === "function" && Object.getOwnPropertySymbols(f).length > 0;
+    const call0 = (f) => { try { return f(); } catch { return void 0; } };
+    const looksTiles = (a) => Array.isArray(a) && (a.length === 0 || typeof a[0]?.id === "string" && typeof a[0]?.type === "string");
+    let feKeys;
+    const feKeyOf = (ctor) => {
+      feKeys ??= Object.keys(fe);
+      for (const k of feKeys) if (own(fe, k) === ctor) return k;
+      return null;
+    };
+    const infos = new Map();
+    const seen = new Set();
+    const analyze = (x) => {
+      let pidKey = null, tilesKey = null, qcKey = null;
+      for (const k of Object.keys(x)) {
+        const v = own(x, k);
+        if (!pidKey && isSig(v) && call0(v) === projectId) { pidKey = k; continue; }
+        if (!tilesKey && v && typeof v === "object") {
+          const qk = readOwn(v, "queryKey");
+          if (typeof qk !== "function") continue;
+          let key;
+          try { key = qk.call(v, projectId); } catch {}
+          if (!isProjectKey(key, projectId)) continue;
+          for (const k2 of Object.keys(v)) if (readOwn(own(v, k2), "queryCache")) { qcKey = k2; break; }
+          if (qcKey) tilesKey = k;
+        }
+      }
+      if (!pidKey || !tilesKey) return null;
+      const storeClass = feKeyOf(x.constructor);
+      if (!storeClass) return null;
+      let tileQuery = null, mutations = 0;
+      for (const k of Object.keys(x)) {
+        const v = own(x, k);
+        if (!v || typeof v !== "object") continue;
+        if ("mutate" in v && "reset" in v) mutations++;
+        if (!tileQuery && "isPending" in v && "data" in v) {
+          const d = readOwn(v, "data");
+          if (looksTiles(typeof d === "function" ? call0(() => d.call(v)) : d)) tileQuery = k;
+        }
+      }
+      const tiles = own(x, tilesKey);
+      let dispatcher = null;
+      for (let p = tiles; p && p !== Object.prototype && !dispatcher; p = Object.getPrototypeOf(p)) {
+        for (const n of Object.getOwnPropertyNames(p)) {
+          let f;
+          try { f = Object.getOwnPropertyDescriptor(p, n)?.value; } catch {}
+          if (typeof f === "function" && f.length === 2 && /["']create_collection["']/.test(Function.prototype.toString.call(f))) { dispatcher = n; break; }
+        }
+      }
+      let rows = null;
+      try {
+        const cache = readOwn(own(tiles, qcKey), "queryCache");
+        const q = readOwn(cache, "find").call(cache, { queryKey: tiles.queryKey(projectId), exact: true });
+        const data = q?.state?.data;
+        if (data && typeof data === "object") {
+          const arrs = Object.keys(data).filter((k) => looksTiles(data[k]));
+          rows = arrs.find((k) => data[k].length) ?? arrs[0] ?? null;
+        }
+      } catch {}
+      const score = (tileQuery ? 4 : 0) + (dispatcher ? 3 : 0) + (rows ? 1 : 0) + mutations;
+      return { ctor: x.constructor, storeClass, pidKey, tilesKey, qcKey, tileQuery, dispatcher, rows, score, slots: new Set() };
+    };
+    const consider = (x, slotKey) => {
+      if (!x || typeof x !== "object" || Array.isArray(x) || x instanceof Node || seen.has(x)) return;
+      seen.add(x);
+      let info = infos.get(x.constructor);
+      if (!info) {
+        info = analyze(x);
+        if (!info) return;
+        infos.set(x.constructor, info);
+      }
+      if (slotKey) info.slots.add(slotKey);
+    };
+    for (const map of maps) {
+      if (!isNgLViewMap(map)) continue;
+      let views;
+      try { views = [...Map.prototype.values.call(map)]; } catch { continue; }
+      for (const view of views) {
+        if (!Array.isArray(view)) continue;
+        for (const slot of view) {
+          if (!slot || typeof slot !== "object" || slot instanceof Node) continue;
+          consider(slot, null);
+          let ks = [];
+          try { ks = Object.keys(slot); } catch {}
+          for (const k of ks) consider(own(slot, k), k);
+        }
+      }
+    }
+    const best = [...infos.values()].sort((a, b) => b.score - a.score)[0];
+    if (!best || !best.tileQuery && !best.dispatcher) return false;
+    const base = VERIFIED_BUILDS.get([...VERIFIED_BUILDS.keys()].sort().pop());
+    const projectStore = {
+      ...base.projectStore,
+      storeClass: best.storeClass,
+      projectId: best.pidKey,
+      tilesService: best.tilesKey,
+      queryClient: best.qcKey,
+      tileQuery: best.tileQuery ?? base.projectStore.tileQuery,
+      dispatcher: best.dispatcher ?? base.projectStore.dispatcher,
+      rows: best.rows ?? base.projectStore.rows,
+      mutator: "__solas_none__",
+      lifecycle: null,
+      destroyed: null,
+      componentSlots: [...new Set([...best.slots, ...base.projectStore.componentSlots])],
+      solasAuto: true
+    };
+    solasAutoFormat.set(label, { ...base, projectStore });
+    solasBuildAlias.delete(label);
+    return true;
+  }
   function bindProjectStore(maps, projectId) {
+    const first = bindProjectStoreOnce(maps, projectId);
+    if (first.ok || first.error === "project_changed" || first.error === "store_loading") return first;
+    if (!solasAutoDerive(maps, projectId)) return first;
+    return bindProjectStoreOnce(maps, projectId);
+  }
+  function bindProjectStoreOnce(maps, projectId) {
     const build = readBuildLabel();
     if (!activeProjectStoreFormat()) {
       clearProjectStore();
@@ -2409,10 +4994,31 @@
   }
   var MUTATION_TIMEOUT_MS = 1e4;
   var MUTATION_CHECK_INTERVAL_MS = 250;
+  var activeProjectMutations = /* @__PURE__ */ new Set();
   var projectMutationPending = false;
   var projectsToRefresh = /* @__PURE__ */ new Set();
-  async function mutateAndVerify(store, payload, verified) {
+  function beginProjectMutation() {
+    const token = /* @__PURE__ */ Symbol("project_mutation");
+    activeProjectMutations.add(token);
     projectMutationPending = true;
+    let releaseGate;
+    const gate = new Promise((resolve) => {
+      releaseGate = resolve;
+    });
+    return {
+      finish: () => {
+        if (!activeProjectMutations.delete(token)) return;
+        projectMutationPending = activeProjectMutations.size > 0;
+        releaseGate?.();
+      },
+      attach: (payload) => {
+        mutationGates.set(payload, gate);
+        return payload;
+      }
+    };
+  }
+  async function mutateAndVerify(store, payload, verified) {
+    const mutation = beginProjectMutation();
     projectsToRefresh.add(store.projectId);
     let timer;
     let timedOut = false;
@@ -2439,7 +5045,7 @@
       } catch {
         return null;
       } finally {
-        projectMutationPending = false;
+        mutation.finish();
       }
     })();
     try {
@@ -2448,20 +5054,23 @@
       clearTimeout(timer);
     }
   }
-  async function refreshAfterUnknown(store) {
+  async function fetchProjectStore(store) {
     let timer;
     const timeout = new Promise((resolve) => {
       timer = setTimeout(() => resolve(null), MUTATION_TIMEOUT_MS);
     });
     try {
-      const tiles = await Promise.race([refreshProjectStore(store), timeout]);
-      if (tiles) projectsToRefresh.delete(store.projectId);
-      return tiles;
+      return await Promise.race([refreshProjectStore(store), timeout]);
     } catch {
       return null;
     } finally {
       clearTimeout(timer);
     }
+  }
+  async function refreshAfterUnknown(store) {
+    const tiles = await fetchProjectStore(store);
+    if (tiles) projectsToRefresh.delete(store.projectId);
+    return tiles;
   }
 
   // ts/project_upload.ts
@@ -3334,6 +5943,13 @@
   var COLD_QUERY_TIMEOUT_MS = 5e3;
   var COLD_QUERY_GRACE_MS = 250;
   var COLD_QUERY_POLL_MS = 50;
+  function cachedQueryData(client, key) {
+    const query = client?.queryCache?.find?.({ queryKey: key, exact: true });
+    const data = readOwn(readOwn(query, "state"), "data");
+    if (data !== void 0) return data;
+    const legacy = readOwn(client, "ha");
+    return typeof legacy === "function" ? legacy(key) : void 0;
+  }
   var SettingsInputError = class extends Error {
   };
   var settingsWritePending = false;
@@ -3394,7 +6010,7 @@
     const tierService = service(injector, flow.serviceTier);
     const locale = service(injector, flow.locale);
     const models = service(injector, flow.modelService);
-    const cached = client.ha?.(flow.modelKey);
+    const cached = cachedQueryData(client, flow.modelKey);
     let catalogue = adaptCatalogue ? adaptCatalogue(cached) : cached;
     const loadCatalogue = !isCatalogue(catalogue) && models && typeof models === "object" ? flow.fetchModels(models).catch(() => void 0) : Promise.resolve(catalogue);
     const waitTier = tierService ? waitForQuerySettlement({
@@ -3973,7 +6589,8 @@
     const clear = method(nativeStore, format.methods.clearSession);
     const requests = method(nativeStore, format.methods.permissions);
     const answer = method(questions, format.methods.answer);
-    if (!stop || !remove || !rename2 || !clear || !requests || !answer || !nativeStore || typeof nativeStore.ha !== "function" || typeof transport.la !== "function" || typeof transport.sendMessage !== "function") return;
+    const busy = method(transport, format.methods.busy ?? "la");
+    if (!stop || !remove || !rename2 || !clear || !requests || !answer || !busy || !nativeStore || typeof nativeStore.ha !== "function" || typeof transport.sendMessage !== "function") return;
     return {
       questions: {
         OA: (request) => answer(send({
@@ -3983,7 +6600,7 @@
       },
       transport: {
         ha: transport.ha,
-        la: () => transport.la(),
+        la: () => busy(),
         yL: remove,
         W1: rename2,
         ev: stop,
@@ -4463,6 +7080,23 @@
   function findTextbox(editFlag) {
     const scopedSelector = editFlag ? "flow-edit-video-prompt-box, flow-editor-page, flow-scene-builder" : "flow-prompt-box flow-base-prompt-box, flow-prompt-box";
     return composerTextbox(document.querySelector(scopedSelector), editFlag) || composerTextbox(document, editFlag);
+  }
+  async function ensureEditComposer() {
+    const found = findTextbox(true);
+    if (found) return found;
+    const pill = Array.from(
+      document.querySelectorAll("flow-editor-page button, flow-stage-action-pills button")
+    ).find(
+      (button) => isVisibleEnabled(button) && /^(?:edit\s*)?edit$/i.test(elText(button).trim())
+    );
+    if (!pill) return null;
+    pill.click();
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const textbox = findTextbox(true);
+      if (textbox) return textbox;
+      await delay(100);
+    }
+    return null;
   }
   async function ensureManualComposer() {
     const clicked = /* @__PURE__ */ new WeakSet();
@@ -5372,7 +8006,7 @@
         });
       }
     }
-    const initialTb = onEditPage ? findTextbox(true) : await ensureManualComposer();
+    const initialTb = onEditPage ? await ensureEditComposer() : await ensureManualComposer();
     if (!onEditPage && !initialTb) return { ok: false, error: "manual_prompt_not_ready" };
     if (ingredientTargets.length > 0 && !onEditPage) {
       for (let pass = 0; pass < 4; pass += 1) {
@@ -5406,7 +8040,7 @@
       return document;
     })();
     const readPageItems = (page, ux) => {
-      const raw = page?.Oa?.rc?.all?.() ?? ux?.Oa?.rc?.all?.() ?? page?.Qa?.oc?.all?.() ?? page?.Qa?.kc?.all?.() ?? page?.oc?.all?.() ?? ux?.Qa?.oc?.all?.() ?? ux?.Qa?.kc?.all?.();
+      const raw = page?.Oa?.qc?.all?.() ?? ux?.Oa?.qc?.all?.() ?? page?.Oa?.oc?.all?.() ?? ux?.Oa?.oc?.all?.() ?? page?.Oa?.rc?.all?.() ?? ux?.Oa?.rc?.all?.() ?? page?.Qa?.oc?.all?.() ?? page?.Qa?.kc?.all?.() ?? page?.oc?.all?.() ?? ux?.Qa?.oc?.all?.() ?? ux?.Qa?.kc?.all?.();
       return Array.isArray(raw) ? raw : null;
     };
     if (ingredientTargets.length > 0 && !onEditPage && !(runtimeState.ngLViewMap instanceof Map)) {
@@ -5794,6 +8428,377 @@
     return after ? { ok: true } : { ok: false, error: "outcome_unknown", stage: "set_character_bio", project_id: projectId, id };
   }
 
+  // ts/resolve_video_url.ts
+  function isSparseMap(val) {
+    return val !== null && typeof val === "object" && !Array.isArray(val);
+  }
+  function isJspbMessage(val) {
+    return Array.isArray(val) || isSparseMap(val);
+  }
+  function jspbField(msg, fieldNumber) {
+    if (fieldNumber < 1) return void 0;
+    if (isSparseMap(msg)) {
+      return msg[String(fieldNumber)];
+    }
+    if (!Array.isArray(msg) || msg.length === 0) {
+      return void 0;
+    }
+    const denseIdx = fieldNumber - 1;
+    const lastIdx = msg.length - 1;
+    const tail = msg[lastIdx];
+    if (isSparseMap(tail)) {
+      if (denseIdx < lastIdx && msg[denseIdx] != null) {
+        return msg[denseIdx];
+      }
+      return tail[String(fieldNumber)];
+    }
+    return denseIdx <= lastIdx ? msg[denseIdx] : void 0;
+  }
+  async function resolveVideoUrl(primaryMediaId, timeoutMs, bypassCache) {
+    const signal = timeoutMs == null ? void 0 : AbortSignal.timeout(timeoutMs);
+    const cacheKey = primaryMediaId ? String(primaryMediaId) : "";
+    const wiz = window.WIZ_global_data || {};
+    const at = typeof wiz.SNlM0e === "string" ? wiz.SNlM0e : "";
+    const sid = typeof wiz.FdrFJe === "string" ? wiz.FdrFJe : "";
+    const bl = readBuildLabel() ?? "";
+    if (!cacheKey || !at) {
+      return { ok: false, error: "missing_wiz_or_media_id" };
+    }
+    const cachedInfo = bypassCache ? void 0 : runtimeState.mediaInfoCache.get(cacheKey);
+    if (cachedInfo && typeof cachedInfo.url === "string" && /^https?:\/\//i.test(cachedInfo.url) && Array.isArray(cachedInfo.candidates) && cachedInfo.candidates.length > 0) {
+      return {
+        ok: true,
+        url: cachedInfo.url,
+        download_url: typeof cachedInfo.download_url === "string" && /^https?:\/\//i.test(cachedInfo.download_url) ? cachedInfo.download_url : cachedInfo.url,
+        candidates: cachedInfo.candidates.slice(),
+        ...cachedInfo.media_kind ? { media_kind: cachedInfo.media_kind } : {}
+      };
+    }
+    const { fifeHost, authuser, isSignedCdnHost } = fifeEnv();
+    const asDirectUrl = (rawUrl) => {
+      if (typeof rawUrl !== "string") return null;
+      const trimmed = rawUrl.trim();
+      if (!/^https?:\/\//i.test(trimmed)) return null;
+      try {
+        return new URL(trimmed).toString();
+      } catch {
+        return null;
+      }
+    };
+    const rewriteFifeUrl = (rawUrl, optionsSuffix, proxyActive) => {
+      const direct = asDirectUrl(rawUrl);
+      if (!direct) return null;
+      try {
+        const parsed = new URL(direct);
+        if (isSignedCdnHost(parsed)) {
+          return parsed.toString();
+        }
+        const host = parsed.hostname.toLowerCase();
+        if (host.endsWith(".googleusercontent.com") || host.endsWith(".fife.usercontent.google.com") || host === fifeHost.toLowerCase()) {
+          if (proxyActive) {
+            parsed.hostname = fifeHost;
+          }
+          if (optionsSuffix !== null) {
+            const basePath = parsed.pathname.replace(/=[^/]*$/, "");
+            parsed.pathname = optionsSuffix ? `${basePath}=${optionsSuffix}` : basePath;
+          }
+          if (authuser && parsed.hostname.toLowerCase() === fifeHost.toLowerCase()) {
+            parsed.searchParams.set("authuser", authuser);
+          }
+        }
+        return parsed.toString();
+      } catch {
+        return null;
+      }
+    };
+    const isSignedUrl = (rawUrl) => {
+      try {
+        return isSignedCdnHost(new URL(rawUrl));
+      } catch {
+        return false;
+      }
+    };
+    const pushCandidate = (list, raw) => {
+      const direct = asDirectUrl(raw);
+      if (direct && !list.includes(direct)) {
+        list.push(direct);
+      }
+    };
+    const recordSigned = (state2, direct) => {
+      pushCandidate(state2.signedCandidates, direct);
+      state2.signedDownloadUrl ||= direct;
+      state2.signedStreamUrl ||= direct;
+    };
+    const hasExtractedUrls = (state2) => state2.signedCandidates.length > 0 || state2.unsignedCandidates.length > 0;
+    const extractBranchUrl = (branch) => asDirectUrl(branch) || asDirectUrl(jspbField(branch, 1)) || asDirectUrl(jspbField(jspbField(branch, 1), 1));
+    const extractFromProto = (proto, state2) => {
+      const video = jspbField(proto, 8);
+      if (isJspbMessage(video)) {
+        const v6 = jspbField(video, 6);
+        const rawV6Case1 = jspbField(v6, 1);
+        const v6Case1 = extractBranchUrl(rawV6Case1);
+        const v6Case2 = extractBranchUrl(jspbField(v6, 2));
+        const v6Case3 = extractBranchUrl(jspbField(v6, 3));
+        const proxyActive = Boolean(
+          rawV6Case1 != null && !v6Case2 && !v6Case3 && !(v6Case1 && isSignedUrl(v6Case1))
+        );
+        for (const okDirect of [v6Case2, v6Case3]) {
+          if (!okDirect) continue;
+          if (isSignedUrl(okDirect)) {
+            recordSigned(state2, okDirect);
+          } else {
+            const mm22 = rewriteFifeUrl(okDirect, "mm,22,15", proxyActive);
+            const mm18 = rewriteFifeUrl(okDirect, "mm,18,15", proxyActive);
+            const dUrl = rewriteFifeUrl(okDirect, "d", proxyActive);
+            pushCandidate(state2.unsignedCandidates, mm22);
+            pushCandidate(state2.unsignedCandidates, mm18);
+            pushCandidate(state2.unsignedCandidates, dUrl);
+            state2.unsignedStreamUrl ||= mm22;
+            state2.unsignedDownloadUrl ||= dUrl;
+          }
+        }
+        const v1 = jspbField(video, 1);
+        const v2 = jspbField(video, 2);
+        const v5 = jspbField(video, 5);
+        for (const raw of [
+          jspbField(v1, 9),
+          jspbField(v5, 3),
+          jspbField(v1, 13),
+          jspbField(v1, 12),
+          jspbField(v5, 1),
+          jspbField(v1, 6),
+          jspbField(v2, 4),
+          v6Case1
+        ]) {
+          const direct = asDirectUrl(raw);
+          if (!direct) continue;
+          if (isSignedUrl(direct)) {
+            recordSigned(state2, direct);
+          } else {
+            const dUrl = rewriteFifeUrl(direct, "d", proxyActive);
+            const mm22 = rewriteFifeUrl(direct, "mm,22,15", proxyActive);
+            const mm18 = rewriteFifeUrl(direct, "mm,18,15", proxyActive);
+            const dv = rewriteFifeUrl(direct, "dv", proxyActive);
+            pushCandidate(state2.unsignedCandidates, dUrl);
+            pushCandidate(state2.unsignedCandidates, mm22);
+            pushCandidate(state2.unsignedCandidates, mm18);
+            pushCandidate(state2.unsignedCandidates, dv);
+            state2.unsignedDownloadUrl ||= dUrl;
+            state2.unsignedStreamUrl ||= mm22;
+          }
+        }
+        if (hasExtractedUrls(state2)) {
+          state2.mediaKind ||= "video";
+          return;
+        }
+      }
+      const image = jspbField(proto, 7);
+      if (isJspbMessage(image)) {
+        const i6 = jspbField(image, 6);
+        const rawI6Case1 = jspbField(i6, 1);
+        const i6Case1 = extractBranchUrl(rawI6Case1);
+        const i6Case2 = extractBranchUrl(jspbField(i6, 2));
+        const i6Case3 = extractBranchUrl(jspbField(i6, 3));
+        const proxyActive = Boolean(
+          rawI6Case1 != null && !i6Case2 && !i6Case3 && !(i6Case1 && isSignedUrl(i6Case1))
+        );
+        for (const direct of [i6Case2, i6Case3]) {
+          if (!direct) continue;
+          if (isSignedUrl(direct)) {
+            recordSigned(state2, direct);
+          } else {
+            pushCandidate(state2.unsignedCandidates, direct);
+            state2.unsignedDownloadUrl ||= direct;
+            state2.unsignedStreamUrl ||= direct;
+          }
+        }
+        const i1 = jspbField(image, 1);
+        const i2 = jspbField(image, 2);
+        for (const rawFife of [
+          jspbField(i1, 14),
+          jspbField(i2, 4),
+          i6Case1
+        ]) {
+          const direct = asDirectUrl(rawFife);
+          if (!direct) continue;
+          if (isSignedUrl(direct)) {
+            recordSigned(state2, direct);
+          } else {
+            const dUrl = rewriteFifeUrl(direct, "d", proxyActive);
+            const s0Url = rewriteFifeUrl(direct, "s0", proxyActive);
+            const s1600Url = rewriteFifeUrl(direct, "s1600-rw", proxyActive);
+            pushCandidate(state2.unsignedCandidates, dUrl);
+            pushCandidate(state2.unsignedCandidates, s0Url);
+            pushCandidate(state2.unsignedCandidates, s1600Url);
+            state2.unsignedDownloadUrl ||= dUrl;
+            state2.unsignedStreamUrl ||= s1600Url;
+          }
+        }
+        if (hasExtractedUrls(state2)) {
+          state2.mediaKind ||= "image";
+          return;
+        }
+      }
+      const audio = jspbField(proto, 11);
+      if (isJspbMessage(audio)) {
+        const a6 = jspbField(audio, 6);
+        const rawA6Case1 = jspbField(a6, 1);
+        const a6Case1 = extractBranchUrl(rawA6Case1);
+        const a6Case2 = extractBranchUrl(jspbField(a6, 2));
+        const a6Case3 = extractBranchUrl(jspbField(a6, 3));
+        const proxyActive = Boolean(
+          rawA6Case1 != null && !a6Case2 && !a6Case3 && !(a6Case1 && isSignedUrl(a6Case1))
+        );
+        const a1 = jspbField(audio, 1);
+        const a2 = jspbField(audio, 2);
+        const a5 = jspbField(audio, 5);
+        for (const rawAudio of [
+          a6Case2,
+          a6Case3,
+          extractBranchUrl(jspbField(a5, 2)),
+          extractBranchUrl(jspbField(a5, 3)),
+          jspbField(a1, 4),
+          jspbField(a1, 6),
+          jspbField(a1, 3),
+          jspbField(a1, 5),
+          jspbField(a1, 9),
+          jspbField(a1, 12),
+          jspbField(a1, 13),
+          jspbField(a1, 14),
+          jspbField(a1, 2),
+          jspbField(a1, 1),
+          jspbField(a2, 4),
+          jspbField(a2, 3),
+          jspbField(a2, 1),
+          jspbField(a5, 1),
+          extractBranchUrl(jspbField(audio, 4)),
+          extractBranchUrl(jspbField(audio, 3)),
+          extractBranchUrl(jspbField(audio, 2)),
+          extractBranchUrl(jspbField(audio, 1)),
+          a6Case1
+        ]) {
+          const direct = asDirectUrl(rawAudio);
+          if (!direct) continue;
+          if (isSignedUrl(direct)) {
+            recordSigned(state2, direct);
+          } else {
+            const rewritten = proxyActive ? rewriteFifeUrl(direct, null, true) || direct : direct;
+            pushCandidate(state2.unsignedCandidates, rewritten);
+            if (rewritten !== direct) {
+              pushCandidate(state2.unsignedCandidates, direct);
+            }
+            state2.unsignedDownloadUrl ||= rewritten;
+            state2.unsignedStreamUrl ||= rewritten;
+          }
+        }
+        if (hasExtractedUrls(state2)) {
+          state2.mediaKind ||= "audio";
+        }
+      }
+    };
+    async function fetchAs29s(innerArgsArray, state2) {
+      try {
+        const reqPayload = JSON.stringify([
+          [["as29s", JSON.stringify(innerArgsArray), null, "generic"]]
+        ]);
+        const params = new URLSearchParams({
+          rpcids: "as29s",
+          "source-path": location.pathname || "/",
+          bl,
+          "f.sid": sid,
+          hl: "en",
+          rt: "c"
+        });
+        const body = `f.req=${encodeURIComponent(reqPayload)}&at=${encodeURIComponent(at)}`;
+        const resp = await fetch(
+          `/_/AiSandboxAngularFrontend/data/batchexecute?${params.toString()}`,
+          {
+            method: "POST",
+            credentials: "include",
+            signal,
+            headers: {
+              "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"
+            },
+            body
+          }
+        );
+        if (!resp.ok) {
+          return `http_${resp.status}`;
+        }
+        const text = await resp.text();
+        const lines = text.split(/\r?\n/);
+        let matchedRpc = false;
+        for (const line of lines) {
+          if (!line.startsWith("[")) continue;
+          let entries;
+          try {
+            entries = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (!Array.isArray(entries)) continue;
+          for (const entry of entries) {
+            if (!Array.isArray(entry) || entry[0] !== "wrb.fr" || entry[1] !== "as29s" || typeof entry[2] !== "string") {
+              continue;
+            }
+            matchedRpc = true;
+            let proto;
+            try {
+              proto = JSON.parse(entry[2]);
+            } catch {
+              continue;
+            }
+            extractFromProto(proto, state2);
+          }
+        }
+        return matchedRpc ? null : "no_video_url_in_proto";
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err);
+      }
+    }
+    const state = {
+      signedStreamUrl: null,
+      signedDownloadUrl: null,
+      signedCandidates: [],
+      unsignedStreamUrl: null,
+      unsignedDownloadUrl: null,
+      unsignedCandidates: [],
+      mediaKind: null
+    };
+    let lastErr = await fetchAs29s([cacheKey, null, [1]], state);
+    if (!signal?.aborted && state.signedCandidates.length === 0 && state.unsignedCandidates.length === 0) {
+      const fallbackErr = await fetchAs29s([cacheKey], state);
+      if (fallbackErr && !lastErr) {
+        lastErr = fallbackErr;
+      }
+    }
+    const candidates = [];
+    for (const cand of state.signedCandidates) {
+      pushCandidate(candidates, cand);
+    }
+    for (const cand of state.unsignedCandidates) {
+      pushCandidate(candidates, cand);
+    }
+    if (candidates.length === 0) {
+      return { ok: false, error: lastErr || "no_video_url_in_proto" };
+    }
+    const finalDl = state.signedDownloadUrl || state.signedCandidates[0] || state.unsignedDownloadUrl || candidates[0];
+    const finalUrl = state.signedStreamUrl || state.signedDownloadUrl || state.signedCandidates[0] || state.unsignedStreamUrl || finalDl;
+    runtimeState.mediaInfoCache.set(cacheKey, {
+      url: finalUrl,
+      download_url: finalDl,
+      candidates: candidates.slice(),
+      ...state.mediaKind ? { media_kind: state.mediaKind } : {}
+    });
+    return {
+      ok: true,
+      url: finalUrl,
+      download_url: finalDl,
+      candidates: candidates.slice(),
+      ...state.mediaKind ? { media_kind: state.mediaKind } : {}
+    };
+  }
+
   // ts/voice_confirmation.ts
   function findComponent(host, matches) {
     const view = resolveLView(host);
@@ -5877,28 +8882,119 @@
   }
 
   // ts/character_extra.ts
-  var VOICE_ICON_WORDS = /* @__PURE__ */ new Set([
-    "voice_selection",
-    "settings_2",
-    "play_arrow"
-  ]);
+  var VOICE_ICON_WORDS = /* @__PURE__ */ new Set(["voice_selection", "settings_2", "play_arrow", "favorite", "Favorited"]);
+  var UUID_VOICE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  var PLACEHOLDER_SAMPLE_RE = /\/(?:voices\/)?samples\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.wav(?:[?#]|$)/i;
+  var STATIC_SAMPLE_RE = /\/(?:voices\/)?samples\/([^/?#]+)\.wav(?:[?#]|$)/i;
   var DEFAULT_VOICE_PERFORMANCE = "Read naturally in the selected voice.";
   var VOICE_SAVE_TIMEOUT_MS = 1e5;
-  function voicePane() {
-    return Array.from(
-      document.querySelectorAll(".cdk-overlay-pane, [role='dialog']")
-    ).find((p) => {
-      if (p.querySelector(
-        "mat-tooltip-component, .mdc-tooltip, flow-media-picker-dialog"
-      )) {
-        return false;
+  var SLOT_CLEAR_TIMEOUT_MS = 2e4;
+  function readStr(obj, key) {
+    const val = readOwn(obj, key);
+    return typeof val === "string" ? val.trim() : typeof val === "number" ? String(val) : "";
+  }
+  function parseVoiceMeta(raw, mapKey) {
+    if (!raw || typeof raw !== "object") return null;
+    const keyStr = typeof mapKey === "string" ? mapKey.trim() : "";
+    const objId = readStr(raw, "id");
+    const rawId = /^voices\//i.test(keyStr) && !/^voices\//i.test(objId) ? keyStr : objId || keyStr;
+    const bareId = rawId.replace(/^voices\//i, "");
+    const mediaId = readStr(raw, "mediaId") || readStr(raw, "primaryMediaId") || null;
+    const workflowId = readStr(raw, "workflowId") || null;
+    const name = readStr(raw, "title") || readStr(raw, "displayName") || readStr(raw, "name") || bareId;
+    if (!name && !rawId) return null;
+    const description = readStr(raw, "description") || null;
+    const custom = readOwn(raw, "isCustom") === true || readOwn(raw, "custom") === true || UUID_VOICE_RE.test(bareId);
+    const id = custom ? bareId || (mediaId ?? workflowId ?? name).replace(/^voices\//i, "") : /^voices\//i.test(rawId) ? rawId : `voices/${bareId || name}`;
+    return { id, name: name || id, description, custom, mediaId, workflowId };
+  }
+  function readVoiceCatalog(pane) {
+    const entries = [];
+    const byObject = /* @__PURE__ */ new Map();
+    const merge = (meta, raw) => {
+      const existing = entries.find(
+        (e) => e.id.replace(/^voices\//i, "").toLowerCase() === meta.id.replace(/^voices\//i, "").toLowerCase() || !e.custom && !meta.custom && e.name.toLowerCase() === meta.name.toLowerCase()
+      );
+      if (existing) {
+        if (meta.custom) {
+          existing.custom = true;
+          existing.id = meta.id.replace(/^voices\//i, "");
+        } else if (/^voices\//i.test(meta.id)) {
+          existing.id = meta.id;
+        }
+        existing.description ??= meta.description;
+        existing.mediaId ??= meta.mediaId;
+        existing.workflowId ??= meta.workflowId;
+        if (raw && typeof raw === "object") byObject.set(raw, existing);
+        return;
       }
+      entries.push(meta);
+      if (raw && typeof raw === "object") byObject.set(raw, meta);
+    };
+    const formHost = document.querySelector("flow-character-form");
+    const { voiceMap: voiceMapKey } = characterVoiceFormat();
+    const form = formHost ? findComponent(formHost, (v) => typeof readOwn(v, voiceMapKey) === "function") : void 0;
+    const mapFn = readOwn(form, voiceMapKey);
+    const rawMap = typeof mapFn === "function" ? mapFn.call(form) : null;
+    if (rawMap instanceof Map) {
+      for (const [k, v] of rawMap.entries()) {
+        const meta = parseVoiceMeta(v, k);
+        if (meta) merge(meta, v);
+      }
+    }
+    const pickerHost = pane.querySelector("flow-add-menu-popover-content") ?? pane;
+    const { pickerAssets } = characterPreviewFormat();
+    const menu = findComponent(pickerHost, (v) => typeof readOwn(v, pickerAssets) === "function");
+    const listFn = readOwn(menu, pickerAssets);
+    const rawList = typeof listFn === "function" ? listFn.call(menu) : null;
+    if (Array.isArray(rawList)) {
+      for (const item of rawList) {
+        const meta = parseVoiceMeta(item);
+        if (meta) merge(meta, item);
+      }
+    }
+    return { entries, byObject };
+  }
+  function rowObjectMeta(el, byObject) {
+    const itemEl = el.closest("flow-add-menu-asset-item") ?? el.querySelector("flow-add-menu-asset-item") ?? el;
+    const views = [];
+    for (const host of [itemEl, el]) {
+      const direct = resolveLView(host);
+      if (direct && !views.includes(direct)) views.push(direct);
+      for (const cand of runtimeState.ngLViewMap?.values() ?? []) {
+        if (isLiveLView(cand) && cand[0] === host && !views.includes(cand)) views.push(cand);
+      }
+    }
+    for (const lv of views) {
+      for (const slot of lv) {
+        if (!slot || typeof slot !== "object" || slot instanceof Node) continue;
+        const directHit = byObject.get(slot);
+        if (directHit) return directHit;
+        const assetProp = readOwn(slot, "asset");
+        const inner = typeof assetProp === "function" ? assetProp.call(slot) : assetProp;
+        if (inner && typeof inner === "object") {
+          const innerHit = byObject.get(inner) ?? parseVoiceMeta(inner) ?? void 0;
+          if (innerHit) return innerHit;
+        }
+      }
+    }
+    return void 0;
+  }
+  function isRowActive(el) {
+    const item = el.closest("flow-add-menu-asset-item, [role='option']");
+    return el.classList.contains("asset-item-active") || el.getAttribute("aria-selected") === "true" || Boolean(item?.classList.contains("asset-item-active")) || item?.getAttribute("aria-selected") === "true" || Boolean((item ?? el).querySelector('.asset-item-active, [aria-selected="true"]'));
+  }
+  function rowMatchesQuery(row, want) {
+    const bareId = row.id.replace(/^voices\//i, "");
+    return [row.name, `voices/${row.name}`, row.id, bareId, `voices/${bareId}`, row.mediaId, row.workflowId].some((v) => typeof v === "string" && v.trim().toLowerCase() === want);
+  }
+  function voicePane() {
+    return Array.from(document.querySelectorAll(".cdk-overlay-pane, [role='dialog']")).find((p) => {
+      if (p.querySelector("mat-tooltip-component, .mdc-tooltip, flow-media-picker-dialog")) return false;
       if (/select a voice/i.test(elText(p))) {
-        return p.matches("[role='dialog']") || Boolean(
-          p.querySelector(
-            "[role='dialog'], button, [role='option'], [role='menuitem'], flow-voice-preview-pane, flow-add-menu-popover-content, flow-add-menu-asset-item, .asset-title, .voice-card-name"
-          )
-        );
+        return p.matches("[role='dialog']") || Boolean(p.querySelector(
+          "[role='dialog'], button, [role='option'], [role='menuitem'], flow-voice-preview-pane, flow-add-menu-popover-content, flow-add-menu-asset-item, .asset-title, .voice-card-name"
+        ));
       }
       return Boolean(
         p.querySelector("flow-voice-preview-pane, .voice-card-name") || !/add from project/i.test(elText(p)) && p.querySelector("flow-add-menu-asset-item")
@@ -5906,17 +9002,33 @@
     }) || null;
   }
   function renderedRows(pane) {
+    const { entries, byObject } = readVoiceCatalog(pane);
+    const used = /* @__PURE__ */ new Set();
     const rows = [];
     for (const b of Array.from(pane.querySelectorAll("button"))) {
+      const title = elText(b.querySelector(".asset-title"));
+      const desc = elText(b.querySelector(".asset-description"));
       const text = b.innerText || "";
-      if (!/voice_selection/.test(text)) continue;
+      if (!title && !/voice_selection/.test(text)) continue;
       const lines = text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
       const words = lines.filter((l) => !VOICE_ICON_WORDS.has(l));
-      if (!words.length) continue;
+      const name = title || words[0] || "";
+      if (!name) continue;
+      const domDesc = title ? desc || null : words.slice(1).join(" ") || null;
+      const domCustom = lines.includes("settings_2");
+      const low = name.toLowerCase();
+      const meta = rowObjectMeta(b, byObject) ?? entries.find((m) => !used.has(m) && m.name.toLowerCase() === low && m.custom === domCustom) ?? entries.find((m) => !used.has(m) && m.name.toLowerCase() === low) ?? entries.find((m) => m.name.toLowerCase() === low && m.custom === domCustom) ?? entries.find((m) => m.name.toLowerCase() === low);
+      if (meta) used.add(meta);
+      const custom = meta ? meta.custom || domCustom : domCustom;
+      const rawMetaId = meta?.id || "";
+      const id = custom ? (rawMetaId || name).replace(/^voices\//i, "") : /^voices\//i.test(rawMetaId) ? rawMetaId : `voices/${rawMetaId || name}`;
       rows.push({
-        name: words[0],
-        description: words.slice(1).join(" ") || null,
-        custom: lines.includes("settings_2"),
+        id,
+        name: title || meta?.name || name,
+        description: domDesc ?? meta?.description ?? null,
+        custom,
+        mediaId: meta?.mediaId ?? null,
+        workflowId: meta?.workflowId ?? null,
         el: b
       });
     }
@@ -5924,30 +9036,46 @@
   }
   function listScroller(pane) {
     return Array.from(pane.querySelectorAll("*")).find(
-      (e) => e.scrollHeight > e.clientHeight + 50 && /voice_selection/.test(e.innerText || "")
+      (e) => e.scrollHeight > e.clientHeight + 50 && (/voice_selection/.test(e.innerText || "") || Boolean(e.querySelector(".asset-title, flow-add-menu-asset-item")))
     ) || null;
   }
   async function openDialog() {
     const existing = voicePane();
-    if (existing) return existing;
-    const btn = document.querySelector(
-      "flow-character-voice-button button"
-    );
-    if (!btn) return null;
-    btn.click();
-    for (let i = 0; i < 50; i++) {
-      await delay(100);
-      const pane = voicePane();
-      if (pane && renderedRows(pane).length > 0) return pane;
+    if (existing) {
+      if (!(runtimeState.ngLViewMap instanceof Map)) {
+        await withLViewMapCapture(
+          () => hoverProbe([existing, ...Array.from(existing.querySelectorAll("button")).slice(0, 3)])
+        );
+      }
+      return existing;
     }
-    return null;
+    let btn = null;
+    for (let i = 0; i < 40 && !btn; i++) {
+      btn = document.querySelector(
+        'flow-character-voice-button .voice-selector-empty-btn, flow-character-voice-button .voice-card-start-btn, flow-character-voice-button button:not([aria-label="Play preview"])'
+      ) ?? document.querySelector("flow-character-voice-button button");
+      if (!btn) await delay(100);
+    }
+    if (!btn) return null;
+    const trigger = btn;
+    return withLViewMapCapture(async () => {
+      trigger.click();
+      for (let i = 0; i < 50; i++) {
+        await delay(100);
+        const pane = voicePane();
+        if (pane && renderedRows(pane).length > 0) return pane;
+      }
+      return voicePane();
+    });
   }
   async function collectAllRows(pane) {
+    for (let i = 0; i < 25 && renderedRows(pane).length === 0; i++) await delay(300);
     const sc = listScroller(pane);
-    const byName = /* @__PURE__ */ new Map();
+    const byKey = /* @__PURE__ */ new Map();
     const take = () => {
       for (const r of renderedRows(pane)) {
-        if (!byName.has(r.name)) byName.set(r.name, r);
+        const key = (r.id || r.name).toLowerCase();
+        if (!byKey.has(key)) byKey.set(key, r);
       }
     };
     if (sc) sc.scrollTop = 0;
@@ -5960,45 +9088,44 @@
       take();
       if (sc.scrollTop === before) break;
     }
-    return Array.from(byName.values());
+    return Array.from(byKey.values());
   }
-  async function selectRow(pane, name) {
-    const want = name.trim().toLowerCase();
-    const sc = listScroller(pane);
+  async function selectRow(pane, query) {
+    const want = query.trim().toLowerCase();
+    if (!want) return null;
+    let sc = listScroller(pane);
     if (sc) sc.scrollTop = 0;
     await delay(200);
     for (let i = 0; i < 60; i++) {
-      const rows = renderedRows(pane);
-      const row = rows.find((r) => r.name.toLowerCase() === want);
+      const curPane = voicePane() ?? pane;
+      const rows = renderedRows(curPane);
+      const row = rows.find((r) => rowMatchesQuery(r, want));
       if (row) {
         row.el.scrollIntoView({ block: "center" });
-        row.el.click();
-        await delay(700);
-        return true;
+        if (!isRowActive(row.el)) {
+          row.el.click();
+          await delay(700);
+        }
+        return row;
       }
       if (!rows.length && i < 25) {
         await delay(300);
         continue;
       }
+      sc ??= listScroller(curPane);
       if (!sc) break;
       const before = sc.scrollTop;
       sc.scrollTop = before + Math.max(120, sc.clientHeight - 60);
       await delay(200);
       if (sc.scrollTop === before) break;
     }
-    return false;
+    return null;
   }
   function field(pane, test) {
-    return Array.from(
-      pane.querySelectorAll(
-        "textarea, input"
-      )
-    ).find((f) => test.test(f.getAttribute("placeholder") || "")) || null;
+    return Array.from(pane.querySelectorAll("textarea, input")).find((f) => test.test(f.getAttribute("placeholder") || "")) || null;
   }
   function paneButton(pane, re) {
-    return Array.from(pane.querySelectorAll("button")).find(
-      (b) => isVisibleEnabled(b) && !/voice_selection/.test(b.innerText || "") && re.test(b.innerText || "")
-    ) || null;
+    return Array.from(pane.querySelectorAll("button")).find((b) => isVisibleEnabled(b) && !/voice_selection/.test(b.innerText || "") && re.test(b.innerText || "")) || null;
   }
   async function saveCustomVoice(pane, { sample, performance: performance2, name, deadline }, format) {
     const sampleEl = field(pane, /hi there/i);
@@ -6023,7 +9150,9 @@
     if (!save) return { error: "save_new_voice_button_not_found" };
     const saveError = /failed to save voice|preview generation failed|failed to load audio preview/i;
     const priorError = findSnackbarMatch(saveError);
-    const oldRows = new Set(renderedRows(voicePane() ?? pane).filter((row) => row.custom && row.name === savedName).map((row) => row.el));
+    const oldRows = new Set(
+      renderedRows(voicePane() ?? pane).filter((row) => row.custom && row.name === savedName).map((row) => row.el)
+    );
     const receipt = format && bindCustomVoiceReceipt(voicePane() ?? pane, format);
     try {
       save.click();
@@ -6052,8 +9181,8 @@
           const saved = renderedRows(current).find((row) => row.custom && row.name === savedName && !oldRows.has(row.el));
           const saving = /\bsaving\b/i.test(elText(current.querySelector("button.voice-save-button")));
           if (saved && !saving) {
-            saved.el.click();
-            return { name: savedName };
+            if (!isRowActive(saved.el)) saved.el.click();
+            return { name: savedName, id: saved.id };
           }
         }
       }
@@ -6078,27 +9207,26 @@
     const performance2 = String(req.performance || "").trim();
     const name = String(req.voice_name || "").trim();
     const custom = Boolean(sample || performance2);
-    if (custom && sample.length > 120)
-      return { ok: false, error: "voice_sample_over_120_characters" };
+    if (custom && sample.length > 120) return { ok: false, error: "voice_sample_over_120_characters" };
     const format = frontendBuild(readBuildLabel())?.voiceConfirmation;
-    let pane = format ? await withLViewMapCapture(openDialog) : await openDialog();
+    let pane = await openDialog();
     if (!pane) return { ok: false, error: "voice_dialog_not_available" };
     const confirm = format && bindVoiceConfirmation(format);
     if (format && !confirm) {
       await dismissOverlay();
       return { ok: false, error: "voice_confirmation_unavailable" };
     }
-    if (base && !await selectRow(pane, base)) {
-      const available2 = (await collectAllRows(pane)).map((r) => r.name);
-      await dismissOverlay();
-      return {
-        ok: false,
-        error: `voice_not_found:${base}`,
-        available_voices: available2
-      };
+    let row = null;
+    if (base) {
+      row = await selectRow(pane, base);
+      if (!row) {
+        const available2 = (await collectAllRows(voicePane() ?? pane)).map((r) => r.name);
+        await dismissOverlay();
+        return { ok: false, error: `voice_not_found:${base}`, available_voices: available2 };
+      }
     }
-    let expected = base;
-    let expectedId;
+    let expected = row?.name ?? base;
+    let expectedId = row?.id;
     if (custom) {
       const result = await saveCustomVoice(voicePane() ?? pane, { sample, performance: performance2, name, deadline }, format);
       if ("error" in result) {
@@ -6111,11 +9239,8 @@
     }
     pane = voicePane() ?? pane;
     const add = paneButton(pane, /add to character/i);
-    if (add) {
-      add.click();
-    } else {
-      clickButtonByRegex(/^(?:add to character|done|apply|select)$/i, pane);
-    }
+    if (add) add.click();
+    else clickButtonByRegex(/^(?:add to character|done|apply|select)$/i, pane);
     await delay(1500);
     if (voicePane()) await dismissOverlay();
     const shown = voiceButtonText();
@@ -6128,29 +9253,106 @@
     }
     return { ok: true, applied: [custom ? "custom_voice" : "voice"], shown };
   }
-  async function audioResult(src) {
+  function isPlaceholderVoiceSampleUrl(url) {
+    return PLACEHOLDER_SAMPLE_RE.test(url);
+  }
+  async function audioResult(src, fallbacks = []) {
     for (const a of Array.from(document.querySelectorAll("audio"))) a.pause();
-    const res = await fetch(src);
-    if (!res.ok)
-      return { ok: false, error: `voice_preview_fetch_failed:${res.status}` };
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    let bin = "";
-    for (let i = 0; i < bytes.length; i += 32768) {
-      bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
+    let lastStatus = 0;
+    for (const url of new Set([src, ...fallbacks].filter(Boolean))) {
+      const res = await fetch(url);
+      if (!res.ok) {
+        lastStatus = res.status;
+        continue;
+      }
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
+      return { ok: true, mime: res.headers.get("content-type") || "audio/wav", data: btoa(bin), voice: voiceButtonText() };
     }
-    return {
-      ok: true,
-      mime: res.headers.get("content-type") || "audio/wav",
-      data: btoa(bin),
-      voice: voiceButtonText()
-    };
+    return { ok: false, error: `voice_preview_fetch_failed:${lastStatus}` };
+  }
+  function audioElementUrl(a) {
+    const rawAttr = a.getAttribute("src")?.trim() || "";
+    const url = (a.currentSrc || (rawAttr ? a.src : "")).trim();
+    if (!/^(?:https?:|blob:)/i.test(url) || url === location.href || url === document.baseURI) return "";
+    return isPlaceholderVoiceSampleUrl(url) ? "" : url;
   }
   function knownAudioUrls() {
-    const fromEls = Array.from(document.querySelectorAll("audio")).map(
-      (a) => a.currentSrc || a.src
+    const fromEls = Array.from(document.querySelectorAll("audio")).map(audioElementUrl).filter(Boolean);
+    const fromNet = performance.getEntriesByType("resource").filter((e) => e.initiatorType === "audio" || /flow-content\.google\/audio\/|\/(?:voices\/)?samples\/[^/?#]+\.wav/i.test(e.name)).map((e) => e.name);
+    return [...fromEls, ...fromNet].filter(
+      (s) => /^(?:https?:|blob:)/i.test(s) && s !== location.href && !isPlaceholderVoiceSampleUrl(s)
     );
-    const fromNet = performance.getEntriesByType("resource").map((e) => e.name).filter((u) => /flow-content\.google\/audio\//.test(u));
-    return [...fromEls, ...fromNet].filter((s) => /^(?:https?:|blob:)/.test(s));
+  }
+  function previewPaneAudioUrl(pane) {
+    const activePane = voicePane() ?? pane;
+    const scope = activePane.querySelector("flow-voice-preview-pane") ?? activePane;
+    return Array.from(scope.querySelectorAll("audio")).map(audioElementUrl).find(Boolean) || "";
+  }
+  async function resolveCustomAudioCandidates(ids) {
+    const seen = /* @__PURE__ */ new Set();
+    for (const raw of ids) {
+      const clean = typeof raw === "string" ? raw.trim().replace(/^voices\//i, "") : "";
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      const r = await resolveVideoUrl(clean, 1e4);
+      if (r.ok) return Array.from(new Set([r.download_url, r.url, ...r.candidates].filter(Boolean)));
+    }
+    return [];
+  }
+  async function resolveCharacterCustomVoiceUrls() {
+    const formHost = document.querySelector("flow-character-form");
+    if (formHost && !(runtimeState.ngLViewMap instanceof Map)) {
+      await withLViewMapCapture(
+        () => hoverProbe([formHost, ...Array.from(formHost.querySelectorAll("button")).slice(0, 3)])
+      );
+    }
+    const directUrls = [];
+    const candidates = [];
+    const pushRecord = (obj) => {
+      if (!obj || typeof obj !== "object") return;
+      for (const k of ["audioUrl", "sampleUrl", "previewUrl", "fifeUrl", "url"]) {
+        const u = readStr(obj, k);
+        if (/^(?:https?:|blob:)/i.test(u) && !isPlaceholderVoiceSampleUrl(u)) directUrls.push(u);
+      }
+      candidates.push(readStr(obj, "mediaId"), readStr(obj, "primaryMediaId"), readStr(obj, "id"), readStr(obj, "workflowId"));
+    };
+    for (const a of Array.from(document.querySelectorAll("audio"))) {
+      const m = PLACEHOLDER_SAMPLE_RE.exec(a.getAttribute("src") || a.currentSrc || "");
+      if (m?.[1]) candidates.push(m[1]);
+    }
+    const fmt = characterVoiceFormat();
+    const form = formHost ? findComponent(
+      formHost,
+      (v) => typeof readOwn(v, fmt.selectedVoice) === "function" || typeof readOwn(v, fmt.voiceMap) === "function"
+    ) : void 0;
+    const recFn = readOwn(form, fmt.selectedRecord);
+    pushRecord(typeof recFn === "function" ? recFn.call(form) : void 0);
+    const selFn = readOwn(form, fmt.selectedVoice);
+    const selVal = typeof selFn === "function" ? selFn.call(form) : void 0;
+    const selId = typeof selVal === "string" ? selVal.trim() : "";
+    const mapFn = readOwn(form, fmt.voiceMap);
+    const vMap = typeof mapFn === "function" ? mapFn.call(form) : null;
+    if (selId && vMap instanceof Map) pushRecord(vMap.get(selId) ?? vMap.get(selId.replace(/^voices\//i, "")));
+    if (selId && !/^voices\//i.test(selId)) candidates.push(selId);
+    if (directUrls.length > 0) return directUrls;
+    const routeChar = /\/character\/([^/?#]+)/.exec(location.pathname || "")?.[1];
+    const tile = routeChar ? runtimeState.store?.getTileMap?.()?.get(routeChar) : void 0;
+    const tileVoice = tile ? characterVoice(tile) : null;
+    if (tileVoice && !/^voices\//i.test(tileVoice)) candidates.push(tileVoice);
+    const direct = await resolveCustomAudioCandidates(candidates);
+    if (direct.length > 0) return direct;
+    if (!candidates.some((c) => typeof c === "string" && UUID_VOICE_RE.test(c.trim()))) return [];
+    const pane = await openDialog();
+    if (!pane) return [];
+    const shown = voiceButtonText().toLowerCase();
+    const rows = renderedRows(pane);
+    const matched = rows.find((r) => isRowActive(r.el) && r.custom) ?? rows.find((r) => candidates.some((c) => Boolean(c && rowMatchesQuery(r, c.toLowerCase())))) ?? (shown ? rows.find((r) => r.name.toLowerCase() === shown) : void 0);
+    const paneSrc = previewPaneAudioUrl(pane);
+    await dismissOverlay();
+    if (paneSrc && !STATIC_SAMPLE_RE.test(paneSrc)) return [paneSrc];
+    return matched ? resolveCustomAudioCandidates([matched.mediaId, matched.id, matched.workflowId]) : [];
   }
   async function previewVoice() {
     let play = null;
@@ -6159,94 +9361,230 @@
       if (!play) await delay(500);
     }
     if (!play) return { ok: false, error: "voice_preview_button_not_found" };
+    const before = new Set(knownAudioUrls());
+    const readPageAudio = () => Array.from(document.querySelectorAll("flow-character-voice-button audio, audio")).map(audioElementUrl).find(Boolean) || knownAudioUrls().find((u) => !before.has(u)) || "";
     play.click();
     let src = "";
+    let fallbacks = [];
     for (let i = 0; i < 120 && !src; i++) {
       await delay(500);
-      src = Array.from(document.querySelectorAll("audio")).map((a) => a.currentSrc || a.src).find((s) => /^(?:https?:|blob:)/.test(s)) || "";
+      src = readPageAudio();
+      if (!src && (i === 5 || i === 15)) {
+        if (isVisibleEnabled(play)) play.click();
+        const resolved = await resolveCharacterCustomVoiceUrls();
+        if (resolved.length > 0) [src, ...fallbacks] = resolved;
+      }
     }
     if (!src) return { ok: false, error: "voice_preview_audio_not_found" };
-    return audioResult(src);
+    return audioResult(src, fallbacks);
+  }
+  function matchesPlainAuditionUrl(url, row, priorPaneSrc, switched) {
+    if (!/^(?:https?:|blob:)/i.test(url) || isPlaceholderVoiceSampleUrl(url)) return false;
+    if (switched && priorPaneSrc && url === priorPaneSrc) return false;
+    const staticMatch = STATIC_SAMPLE_RE.exec(url);
+    if (staticMatch) {
+      const norm = (s) => s.toLowerCase().replace(/[-_\s]+/g, "_");
+      return !row.custom && norm(staticMatch[1]) === norm(row.name);
+    }
+    return true;
   }
   async function auditionVoice(req) {
     const base = String(req.voice || "").trim();
     const sample = String(req.sample || "").trim();
     const performance2 = String(req.performance || "").trim();
     if (!base) return { ok: false, error: "audition_needs_voice" };
-    if (sample.length > 120)
-      return { ok: false, error: "voice_sample_over_120_characters" };
+    if (sample.length > 120) return { ok: false, error: "voice_sample_over_120_characters" };
     const pane = await openDialog();
     if (!pane) return { ok: false, error: "voice_dialog_not_available" };
-    if (voiceButtonText().toLowerCase() === base.toLowerCase()) {
-      const other = renderedRows(pane).find((r) => r.name.toLowerCase() !== base.toLowerCase());
-      if (other && !await selectRow(pane, other.name)) {
-        await dismissOverlay();
-        return { ok: false, error: `voice_not_found:${other.name}` };
-      }
-    }
-    if (!await selectRow(pane, base)) {
+    const activeBefore = renderedRows(pane).find((r) => isRowActive(r.el));
+    const priorPaneSrc = previewPaneAudioUrl(pane);
+    const row = await selectRow(pane, base);
+    if (!row) {
       await dismissOverlay();
       return { ok: false, error: `voice_not_found:${base}` };
     }
-    const sampleEl = field(pane, /hi there/i);
-    const perfEl = field(pane, /performance style/i);
-    if (sample && sampleEl) setNativeValue(sampleEl, sample);
-    if (performance2 && perfEl) setNativeValue(perfEl, performance2);
-    await delay(400);
-    const before = new Set(knownAudioUrls());
-    const play = paneButton(pane, /preview/i);
-    if (!play) {
-      await dismissOverlay();
-      return { ok: false, error: "voice_preview_button_not_found" };
-    }
-    play.click();
-    let src = "";
+    const switched = Boolean(activeBefore && activeBefore.id !== row.id);
     const generated = Boolean(sample || performance2);
-    const sampleSuffix = `/samples/${base.toLowerCase()}.wav`;
-    for (let i = 0; i < 180 && !src; i++) {
-      await delay(500);
-      src = knownAudioUrls().find((u) => !before.has(u)) || "";
-      if (!src && !generated && i >= 6) {
-        src = knownAudioUrls().find((u) => u.toLowerCase().includes(sampleSuffix)) || "";
+    let src = "";
+    let fallbacks = [];
+    if (!generated) {
+      const initialPane = previewPaneAudioUrl(pane);
+      if (matchesPlainAuditionUrl(initialPane, row, priorPaneSrc, switched)) {
+        src = initialPane;
+      } else {
+        const before = new Set(knownAudioUrls());
+        const curPane = voicePane() ?? pane;
+        const play = curPane.querySelector('flow-voice-preview-pane button[aria-label*="Play" i]') ?? paneButton(curPane, /preview/i);
+        if (isVisibleEnabled(play)) play.click();
+        const sampleSuffix = `/samples/${row.name.toLowerCase()}.wav`;
+        for (let i = 0; i < 16 && !src; i++) {
+          await delay(250);
+          const paneUrl = previewPaneAudioUrl(pane);
+          if (matchesPlainAuditionUrl(paneUrl, row, priorPaneSrc, switched)) {
+            src = paneUrl;
+            break;
+          }
+          src = knownAudioUrls().find((u) => !before.has(u) && matchesPlainAuditionUrl(u, row, priorPaneSrc, switched)) || "";
+          if (!src && !row.custom && i >= 2) {
+            src = knownAudioUrls().find((u) => u.toLowerCase().includes(sampleSuffix)) || "";
+          }
+          if (!src && i === 6 && (row.mediaId || row.custom)) {
+            const resolved = await resolveCustomAudioCandidates([row.mediaId, row.custom ? row.id : null, row.workflowId]);
+            if (resolved.length > 0) [src, ...fallbacks] = resolved;
+          }
+        }
+      }
+    } else {
+      const curPane = voicePane() ?? pane;
+      const sampleEl = field(curPane, /hi there/i);
+      const perfEl = field(curPane, /performance style/i);
+      if (sample && sampleEl) setNativeValue(sampleEl, sample);
+      if (performance2 && perfEl) setNativeValue(perfEl, performance2);
+      await delay(300);
+      let play = null;
+      for (let i = 0; i < 30 && !play; i++) {
+        play = paneButton(voicePane() ?? pane, /preview/i);
+        if (!play) await delay(100);
+      }
+      if (!play) {
+        await dismissOverlay();
+        return { ok: false, error: "voice_preview_button_not_found" };
+      }
+      const genErrRe = /preview generation failed|failed to load audio preview/i;
+      const priorErr = findSnackbarMatch(genErrRe);
+      const beforePane = previewPaneAudioUrl(pane);
+      const before = new Set(knownAudioUrls());
+      play.click();
+      for (let i = 0; i < 180 && !src; i++) {
+        await delay(500);
+        const err = findSnackbarMatch(genErrRe);
+        if (err && (err.bar !== priorErr?.bar || err.text !== priorErr.text)) {
+          await dismissOverlay();
+          return { ok: false, error: "custom_voice_preview_failed", detail: err.text, voice: row.name };
+        }
+        const paneUrl = previewPaneAudioUrl(pane);
+        if (paneUrl && paneUrl !== beforePane && !before.has(paneUrl) && !STATIC_SAMPLE_RE.test(paneUrl)) {
+          src = paneUrl;
+          break;
+        }
+        src = knownAudioUrls().find((u) => !before.has(u) && !STATIC_SAMPLE_RE.test(u)) || "";
       }
     }
     let result;
     try {
-      result = src ? await audioResult(src) : { ok: false, error: "voice_audition_audio_not_found" };
+      result = src ? await audioResult(src, fallbacks) : { ok: false, error: "voice_audition_audio_not_found" };
     } catch (e) {
-      result = { ok: false, error: `voice_audition_fetch_failed:${String(e)}` };
+      result = { ok: false, error: `voice_audition_fetch_failed:${String(e)}`, url: src };
     }
     await dismissOverlay();
-    return { ...result, voice: base };
+    return { ...result, voice: row.name };
   }
-  async function deletePortrait() {
+  function hasVisibleSoupyOverlay(root) {
+    for (const ov of Array.from(root.querySelectorAll("flow-soupy-overlay"))) {
+      const style = getComputedStyle(ov);
+      if (style.display === "none" || style.visibility === "hidden") continue;
+      if (ov.getClientRects().length > 0 || Array.from(ov.querySelectorAll("*")).some((c) => c.getClientRects().length > 0)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  function isPreviewOverlayBusy(preview) {
+    const root = preview.closest("flow-character-preview-panel") ?? preview;
+    return root.matches('[aria-busy="true"]') || Boolean(root.querySelector('[aria-busy="true"]')) || hasVisibleSoupyOverlay(root);
+  }
+  function dispatchHoverEnter(el) {
+    const r = el.getBoundingClientRect();
+    const init = { clientX: r.left + Math.max(2, r.width / 2), clientY: r.top + Math.max(2, r.height / 2) };
+    el.dispatchEvent(new PointerEvent("pointerenter", { ...init, bubbles: false }));
+    el.dispatchEvent(new PointerEvent("pointermove", { ...init, bubbles: true }));
+    el.dispatchEvent(new MouseEvent("mouseenter", { ...init, bubbles: false }));
+    el.dispatchEvent(new MouseEvent("mouseover", { ...init, bubbles: true }));
+  }
+  async function clearPreviewSlot(slot = "portrait") {
+    const deadline = globalThis.performance.now() + SLOT_CLEAR_TIMEOUT_MS;
+    const labelRe = slot === "body" ? /\bbody\b/i : /\bportrait\b/i;
+    let clickedChip;
+    let missingBodyTicks = 0;
+    let settledTicks = 0;
+    while (globalThis.performance.now() < deadline) {
+      const chipBtns = Array.from(
+        document.querySelectorAll("flow-character-preview-panel flow-slot-chip-button button")
+      ).filter((b) => b.getClientRects().length > 0);
+      const slotBtn = chipBtns.find((b) => labelRe.test(elText(b)));
+      if (slot === "body" && !slotBtn) {
+        missingBodyTicks += 1;
+        if (missingBodyTicks >= 20) return { ok: false, error: "character_body_slot_unavailable" };
+        await delay(100);
+        continue;
+      }
+      if (slotBtn && !slotBtn.classList.contains("chip-button-active")) {
+        if (!isVisibleEnabled(slotBtn)) return { ok: false, error: `character_${slot}_slot_unavailable` };
+        if (slotBtn !== clickedChip) {
+          clickedChip = slotBtn;
+          slotBtn.click();
+        }
+        await delay(200);
+        continue;
+      }
+      const preview2 = document.querySelector("flow-character-image-preview");
+      if (!preview2 || isPreviewOverlayBusy(preview2)) {
+        settledTicks = 0;
+        await delay(100);
+        continue;
+      }
+      if (/add from project/i.test(elText(preview2))) return { ok: true, deleted: false, empty: true };
+      const hasMediaDom = Boolean(
+        preview2.querySelector('img.preview-image[src], .image-frame img[src], button[aria-label="Delete image"]')
+      );
+      settledTicks += 1;
+      if (hasMediaDom || settledTicks >= 8) break;
+      await delay(100);
+    }
     const preview = document.querySelector("flow-character-image-preview");
-    const del = preview?.querySelector(
-      'button[aria-label="Delete image"]'
-    );
-    if (!del) return { ok: true, deleted: false };
+    if (!preview) return { ok: false, error: `character_${slot}_slot_unavailable` };
+    if (slot === "body") {
+      const bodyActive = Array.from(
+        document.querySelectorAll("flow-character-preview-panel flow-slot-chip-button button.chip-button-active")
+      ).some((b) => /\bbody\b/i.test(elText(b)));
+      if (!bodyActive) return { ok: false, error: "character_body_slot_unavailable" };
+    }
+    if (isPreviewOverlayBusy(preview)) return { ok: false, error: "character_preview_busy" };
+    if (/add from project/i.test(elText(preview))) return { ok: true, deleted: false, empty: true };
+    let del = null;
+    for (let i = 0; i < 12; i++) {
+      dispatchHoverEnter(preview.querySelector(".image-frame") ?? preview);
+      await delay(120);
+      const cand = preview.querySelector('button[aria-label="Delete image"]');
+      if (isVisibleEnabled(cand)) {
+        del = cand;
+        break;
+      }
+      if (/add from project/i.test(elText(preview))) return { ok: true, deleted: false, empty: true };
+    }
+    if (!del) return { ok: false, error: "character_slot_not_deletable" };
+    const isSlotCleared = () => {
+      const cur = document.querySelector("flow-character-image-preview");
+      return Boolean(cur && !isPreviewOverlayBusy(cur) && /add from project/i.test(elText(cur)));
+    };
     del.click();
     for (let i = 0; i < 30; i++) {
       await delay(100);
-      const confirm = Array.from(
-        document.querySelectorAll(
-          ".cdk-overlay-pane button, [role='dialog'] button"
-        )
-      ).find((b) => /^delete$/i.test(elText(b).trim()));
+      if (isSlotCleared()) return { ok: true, deleted: true, empty: true };
+      const confirm = Array.from(document.querySelectorAll(".cdk-overlay-pane button, [role='dialog'] button")).find((b) => isVisibleEnabled(b) && /^delete$/i.test(elText(b).trim()));
       if (confirm) {
         confirm.click();
         break;
       }
     }
-    for (let i = 0; i < 50; i++) {
+    for (let i = 0; i < 80; i++) {
       await delay(100);
-      if (/add from project/i.test(
-        elText(document.querySelector("flow-character-image-preview"))
-      )) {
-        return { ok: true, deleted: true };
-      }
+      if (isSlotCleared()) return { ok: true, deleted: true, empty: true };
     }
     return { ok: false, error: "portrait_delete_not_confirmed" };
+  }
+  async function deletePortrait() {
+    return clearPreviewSlot("portrait");
   }
   async function characterExtraOp(req) {
     const action = String(req?.action || "").toLowerCase();
@@ -6261,12 +9599,7 @@
       await dismissOverlay();
       return {
         ok: true,
-        voices: rows.map((r) => ({
-          id: r.name,
-          name: r.name,
-          description: r.description,
-          custom: r.custom
-        }))
+        voices: rows.map((r) => ({ id: r.id, name: r.name, description: r.description, custom: r.custom }))
       };
     }
     return { ok: false, error: `unknown_character_extra_op:${action}` };
@@ -6274,6 +9607,25 @@
 
   // ts/character_media.ts
   var UPLOAD_SLOT_TIMEOUT_MS = 3e4;
+  var NON_SLOT_CONTROL_SELECTOR = "flow-slot-chip-button, flow-character-form, flow-edit-character-footer, flow-character-prompt-box";
+  function findPreviewSlotActionButton(re) {
+    for (const root of document.querySelectorAll("flow-character-preview-panel, flow-character-image-preview")) {
+      const hit = Array.from(root.querySelectorAll('button, flow-button, [role="button"]')).find(
+        (el) => {
+          if (el.closest(NON_SLOT_CONTROL_SELECTOR) || !isVisibleEnabled(el)) return false;
+          const aria = (el.getAttribute("aria-label") || el.getAttribute("title") || "").trim();
+          const raw = elText(el);
+          const tail = raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).pop() || "";
+          return re.test(aria) || re.test(raw) || re.test(tail);
+        }
+      );
+      if (hit) {
+        const inner = hit.tagName === "FLOW-BUTTON" ? hit.querySelector("button") : null;
+        return inner instanceof HTMLElement ? inner : hit;
+      }
+    }
+    return null;
+  }
   async function captureLViewAndClick(fn) {
     if (runtimeState.ngLViewMap instanceof Map) {
       fn();
@@ -6332,9 +9684,15 @@
     const slotMediaId = String(slotMedia?.id || "").trim();
     const compSrc = String(previewComp?.source() || "").trim();
     const imgSrc = (document.querySelector("flow-character-image-preview img.preview-image[src]")?.getAttribute("src") || "").trim();
-    const isAreaBusy = Boolean(
+    const soupyBusy = Array.from(
+      document.querySelectorAll("flow-character-preview-panel flow-soupy-overlay, flow-character-image-preview flow-soupy-overlay")
+    ).some((ov) => {
+      const st = getComputedStyle(ov);
+      return st.display !== "none" && st.visibility !== "hidden" && ov.getClientRects().length > 0;
+    });
+    const isAreaBusy = soupyBusy || Boolean(
       document.querySelector(
-        'flow-character-image-preview .image-area[aria-busy="true"]'
+        'flow-character-preview-panel [aria-busy="true"], flow-character-image-preview [aria-busy="true"]'
       )
     ) || Boolean(previewComp?.busy());
     return { previewComp, slotMedia, slotMediaId, compSrc, imgSrc, isAreaBusy };
@@ -6411,27 +9769,7 @@
       if (!await selectPreviewSlot(wantSlot, deadline)) {
         return { ok: false, error: `character_${wantSlot}_slot_unavailable` };
       }
-      const findPreviewUploadButton = () => {
-        for (const root of document.querySelectorAll(
-          "flow-character-image-preview, flow-character-preview-panel"
-        )) {
-          const hit = Array.from(
-            root.querySelectorAll('button, flow-button, [role="button"]')
-          ).find((el) => {
-            if (el.closest(
-              "flow-slot-chip-button, flow-character-form, flow-edit-character-footer, flow-character-prompt-box"
-            ) || !isVisibleEnabled(el)) {
-              return false;
-            }
-            const aria = (el.getAttribute("aria-label") || el.getAttribute("title") || "").trim();
-            const raw = elText(el);
-            const tail = raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).pop() || "";
-            return /^upload$|\bupload\b/i.test(aria) || /^upload$|\bupload\b/i.test(raw) || /^upload$|\bupload\b/i.test(tail);
-          });
-          if (hit) return hit;
-        }
-        return null;
-      };
+      const findPreviewUploadButton = () => findPreviewSlotActionButton(/^upload$|\bupload\b/i);
       let state = readPreviewSlotState(wantSlot);
       if (!state.previewComp) {
         await probePreviewControls();
@@ -6610,6 +9948,8 @@
             };
           }
         }
+        for (let w = 0; w < 30 && readPreviewSlotState("portrait").isAreaBusy; w++) await delay(100);
+        previewCompBefore = getCharacterPreviewInstance() ?? previewCompBefore;
         const hasSlotMedia = (slot) => {
           if (previewCompBefore) {
             const media = previewCompBefore.media(slot);
@@ -6619,16 +9959,25 @@
         };
         const portraitOccupied = hasSlotMedia("portrait");
         const bodyOccupied = hasSlotMedia("body");
+        const bodyBtn = findPreviewSlotButton("body");
+        const canUseBody = isVisibleEnabled(bodyBtn);
         let wantBodySlot = false;
-        if (portraitOccupied && !bodyOccupied) {
-          const bodyBtn = findPreviewSlotButton("body");
-          if (isVisibleEnabled(bodyBtn)) {
-            wantBodySlot = true;
-            if (!bodyBtn.classList.contains("chip-button-active")) {
-              await captureLViewAndClick(() => bodyBtn.click());
-              await delay(250);
-            }
+        if (portraitOccupied && !bodyOccupied && canUseBody) {
+          wantBodySlot = true;
+          if (!bodyBtn.classList.contains("chip-button-active")) {
+            await captureLViewAndClick(() => bodyBtn.click());
+            await delay(250);
           }
+        } else if (portraitOccupied && (bodyOccupied || !canUseBody)) {
+          const clearSlot = canUseBody && (idx > 0 || req.asset_ids.length === 1) ? "body" : "portrait";
+          wantBodySlot = clearSlot === "body";
+          const cleared = await clearPreviewSlot(clearSlot);
+          if (cleared.ok !== true || cleared.deleted !== true && cleared.empty !== true) {
+            return { ok: false, error: "character_slot_occupied", id: charId, applied, completed_assets: completedAssets };
+          }
+          previewCompBefore = getCharacterPreviewInstance();
+        } else if (!isPreviewSlotSelected("portrait")) {
+          await selectPreviewSlot("portrait", performance.now() + 5e3);
         }
         previewCompBefore ??= getCharacterPreviewInstance();
         const prevSlotMedia = wantBodySlot ? previewCompBefore?.media("body") : previewCompBefore?.media("portrait");
@@ -6637,9 +9986,7 @@
           document.querySelector("flow-character-image-preview img.preview-image[src]")?.getAttribute("src") || previewCompBefore?.source() || ""
         ).trim();
         dismissAllSnackbars();
-        const imageFrame = document.querySelector(
-          "flow-character-image-preview .image-frame"
-        );
+        const imageFrame = document.querySelector("flow-character-image-preview .image-frame");
         if (imageFrame) {
           const fr = imageFrame.getBoundingClientRect();
           imageFrame.dispatchEvent(
@@ -6653,42 +10000,35 @@
         }
         let clickedFromProject = false;
         await captureLViewAndClick(() => {
-          clickedFromProject = clickButtonByRegex(
-            /\badd from project\b/i,
-            document
-          );
+          const btn = findPreviewSlotActionButton(/\badd from project\b/i);
+          if (btn) {
+            btn.click();
+            clickedFromProject = true;
+          }
         });
         if (!clickedFromProject) {
           let openedAdd = false;
           await captureLViewAndClick(() => {
-            openedAdd = clickButtonByRegex(/\badd to character\b/i, document) || (() => {
-              const el = Array.from(
-                document.querySelectorAll("flow-add-menu button")
-              ).find(
-                (btn) => !btn.closest("flow-character-form") && isVisibleEnabled(btn)
-              );
-              if (el) {
-                el.click();
-                return true;
-              }
-              return false;
-            })();
+            const btn = findPreviewSlotActionButton(/\badd to character\b/i) ?? Array.from(
+              document.querySelectorAll(
+                "flow-character-preview-panel flow-add-menu button, flow-character-image-preview flow-add-menu button"
+              )
+            ).find((el) => !el.closest(NON_SLOT_CONTROL_SELECTOR) && isVisibleEnabled(el)) ?? null;
+            if (btn) {
+              btn.click();
+              openedAdd = true;
+            }
           });
           if (!openedAdd) {
-            return {
-              ok: false,
-              error: "add_to_character_button_not_found",
-              id: charId
-            };
+            const err = hasSlotMedia(wantBodySlot ? "body" : "portrait") ? "character_slot_occupied" : "add_to_character_button_not_found";
+            return { ok: false, error: err, id: charId, applied, completed_assets: completedAssets };
           }
           await delay(220);
-          if (!clickButtonByRegex(/\badd from project\b/i, document)) {
+          const directBtn = findPreviewSlotActionButton(/\badd from project\b/i);
+          const clickedMenu = directBtn ? (directBtn.click(), true) : Array.from(document.querySelectorAll('.cdk-overlay-pane, [role="menu"], [role="dialog"]')).filter((p) => !p.closest(NON_SLOT_CONTROL_SELECTOR)).some((p) => clickButtonByRegex(/\badd from project\b/i, p));
+          if (!clickedMenu) {
             await dismissOverlay();
-            return {
-              ok: false,
-              error: "add_from_project_menu_not_found",
-              id: charId
-            };
+            return { ok: false, error: "add_from_project_menu_not_found", id: charId, applied, completed_assets: completedAssets };
           }
         }
         let overlay = null;
@@ -6698,7 +10038,7 @@
               'flow-media-picker-dialog, [role="dialog"], .cdk-overlay-pane, [role="listbox"]'
             )
           ).find(
-            (el) => !el.querySelector(".loading-container") && Boolean(
+            (el) => !el.querySelector(".loading-container, flow-voice-preview-pane") && Boolean(
               el.querySelector(
                 'flow-add-menu-asset-item, flow-grid-tile-container, [role="option"], img[src]'
               )
@@ -8555,69 +11895,131 @@
   }
 
   // ts/fetch_media.ts
-  async function fetchMedia(u, expectedKind) {
-    const kind = expectedKind ? String(expectedKind).toLowerCase() : "";
-    const parsed = (() => {
+  var MEDIA_CHUNK_BYTES = 262144;
+  var MAX_MEDIA_READERS = 2;
+  var MEDIA_IDLE_MS = 3e4;
+  var MEDIA_TOTAL_MS = 12e4;
+  var readers = /* @__PURE__ */ new Map();
+  var openingReaders = 0;
+  function mediaReadCount() {
+    return readers.size + openingReaders;
+  }
+  async function closeMediaRead(id) {
+    const state = readers.get(id);
+    if (!state) return;
+    readers.delete(id);
+    clearTimeout(state.timer);
+    state.controller.abort();
+    try {
+      await state.reader.cancel();
+    } catch {
+    } finally {
+      state.reader.releaseLock();
+    }
+  }
+  function touchMediaRead(id, state) {
+    clearTimeout(state.timer);
+    const remaining = Math.max(0, state.deadline - Date.now());
+    state.timer = setTimeout(() => {
+      void closeMediaRead(id);
+    }, Math.min(MEDIA_IDLE_MS, remaining));
+  }
+  function checkMediaType(contentType, expectedKind) {
+    if (!contentType) return;
+    if (/^\s*(?:text\/|application\/(?:json|xml|dash\+xml|xhtml\+xml|vnd\.apple\.mpegurl|x-mpegurl)|audio\/mpegurl)\b/i.test(contentType)) {
+      throw new Error(`[media_kind_mismatch] Media URL returned non-media content-type: ${contentType}`);
+    }
+    const kind = String(expectedKind).toLowerCase();
+    if (kind === "video" && /^\s*(?:image|audio)\//i.test(contentType) || kind === "audio" && /^\s*(?:image|video)\//i.test(contentType) || (kind === "image" || kind === "character") && /^\s*(?:video|audio)\//i.test(contentType)) {
+      throw new Error(`[media_kind_mismatch] Media URL returned the wrong content-type: ${contentType}`);
+    }
+  }
+  async function openMediaResponse(u, signal) {
+    const parsed = new URL(u, location.href);
+    const isDirectScheme = parsed.protocol === "data:" || parsed.protocol === "blob:";
+    const isSignedCdn = fifeEnv().isSignedCdnHost(parsed);
+    const modes = isSignedCdn || isDirectScheme ? ["omit"] : parsed.origin === location.origin ? ["same-origin", "include"] : ["include", "omit"];
+    let lastError = new Error("Media fetch failed");
+    for (const credentials of modes) {
+      signal.throwIfAborted();
       try {
-        return new URL(u, location.href);
-      } catch {
-        return null;
-      }
-    })();
-    const env = fifeEnv();
-    const isDirectScheme = parsed?.protocol === "data:" || parsed?.protocol === "blob:";
-    const isSignedCdn = Boolean(parsed && env.isSignedCdnHost(parsed));
-    const modes = isSignedCdn || isDirectScheme ? ["omit"] : parsed && parsed.origin === location.origin ? ["same-origin", "include"] : ["include", "omit"];
-    let r = null;
-    let lastErr = null;
-    for (const mode of modes) {
-      try {
-        const resp = await fetch(
-          u,
-          isSignedCdn ? { credentials: mode, referrerPolicy: "no-referrer" } : { credentials: mode }
-        );
-        if (resp.ok) {
-          r = resp;
-          break;
-        }
-        lastErr = new Error(`HTTP ${resp.status}`);
-      } catch (err) {
-        lastErr = err;
+        const response = await fetch(u, {
+          credentials,
+          signal,
+          ...isSignedCdn ? { referrerPolicy: "no-referrer" } : {}
+        });
+        if (response.ok) return response;
+        await response.body?.cancel();
+        lastError = new Error(`HTTP ${response.status}`);
+      } catch (error) {
+        lastError = error;
       }
     }
-    if (!r) {
-      throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || "Media fetch failed"));
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  }
+  async function beginMediaRead(u, expectedKind, limit) {
+    if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error("Invalid media byte limit");
+    if (mediaReadCount() >= MAX_MEDIA_READERS) throw new Error("Browser media transfer limit reached");
+    openingReaders++;
+    const controller = new AbortController();
+    const deadline = Date.now() + MEDIA_TOTAL_MS;
+    const timer = setTimeout(() => controller.abort(), MEDIA_IDLE_MS);
+    try {
+      const response = await openMediaResponse(u, controller.signal);
+      const contentType = response.headers.get("content-type");
+      checkMediaType(contentType, expectedKind);
+      const length = Number(response.headers.get("content-length"));
+      if (Number.isFinite(length) && length > limit) throw new Error("[download_limit] Media exceeds the byte limit");
+      if (!response.body) throw new Error("Media response has no body");
+      const id = crypto.randomUUID();
+      const state = {
+        controller,
+        reader: response.body.getReader({ mode: "byob" }),
+        limit,
+        size: 0,
+        deadline,
+        timer,
+        reading: false
+      };
+      readers.set(id, state);
+      touchMediaRead(id, state);
+      return { id, contentType, disposition: response.headers.get("content-disposition") };
+    } catch (error) {
+      clearTimeout(timer);
+      controller.abort();
+      throw error;
+    } finally {
+      openingReaders--;
     }
-    const ct = r.headers.get("content-type") || null;
-    if (ct && /^\s*(?:text\/|application\/(?:json|xml|dash\+xml|xhtml\+xml|vnd\.apple\.mpegurl|x-mpegurl)|audio\/mpegurl)\b/i.test(
-      ct
-    )) {
-      throw new Error(`Media URL returned non-media content-type: ${ct}`);
+  }
+  async function readMediaChunk(id) {
+    const state = readers.get(id);
+    if (!state) throw new Error("Media transfer is closed or expired");
+    if (state.reading) throw new Error("Media transfer already has an active read");
+    state.reading = true;
+    touchMediaRead(id, state);
+    try {
+      state.controller.signal.throwIfAborted();
+      if (Date.now() >= state.deadline) throw new Error("Media transfer exceeded its time limit");
+      const { value, done } = await state.reader.read(new Uint8Array(MEDIA_CHUNK_BYTES));
+      state.controller.signal.throwIfAborted();
+      const bytes = value ?? new Uint8Array();
+      state.size += bytes.byteLength;
+      if (state.size > state.limit) throw new Error("[download_limit] Media exceeds the byte limit");
+      const parts = [];
+      for (let offset = 0; offset < bytes.byteLength; offset += 16384) {
+        parts.push(String.fromCharCode(...bytes.subarray(offset, offset + 16384)));
+      }
+      const result = { b64: btoa(parts.join("")), eof: done, size: state.size };
+      if (done) await closeMediaRead(id);
+      else touchMediaRead(id, state);
+      return result;
+    } catch (error) {
+      await closeMediaRead(id);
+      throw error;
+    } finally {
+      state.reading = false;
     }
-    if (ct && kind === "video" && /^\s*(?:image|audio)\//i.test(ct)) {
-      throw new Error(`Media URL returned non-video content-type: ${ct}`);
-    }
-    if (ct && kind === "audio" && /^\s*(?:image|video)\//i.test(ct)) {
-      throw new Error(`Media URL returned non-audio content-type: ${ct}`);
-    }
-    if (ct && (kind === "image" || kind === "character") && /^\s*(?:video|audio)\//i.test(ct)) {
-      throw new Error(`Media URL returned non-image content-type: ${ct}`);
-    }
-    const buf = await r.arrayBuffer();
-    const bytes = new Uint8Array(buf);
-    if (bytes.length === 0) {
-      throw new Error("Media URL returned empty body");
-    }
-    const chunks = [];
-    const chunk = 16384;
-    for (let i = 0; i < bytes.length; i += chunk) {
-      chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunk)));
-    }
-    return {
-      b64: btoa(chunks.join("")),
-      contentType: ct,
-      disposition: r.headers.get("content-disposition") || null
-    };
   }
 
   // ts/open_edit_asset.ts
@@ -8974,7 +12376,18 @@
   }
 
   // ts/project_nav.ts
+  async function openProjectsTab() {
+    if (document.querySelector('flow-projects-grid, button.projects-grid-new-project-button, a[href*="/project/"]')) return;
+    const pill = Array.from(document.querySelectorAll('button.home-tab-pill, button, a, [role="tab"]')).find(
+      (el) => isVisibleEnabled(el) && /^(?:grid_view\s*)?projects$/i.test(elText(el).replace(/\s+/g, " ").trim())
+    );
+    if (!pill) return;
+    pill.click();
+    for (let i = 0; i < 20 && !document.querySelector('flow-projects-grid, button.projects-grid-new-project-button'); i++)
+      await new Promise((r) => setTimeout(r, 200));
+  }
   async function projectNav(action) {
+    if (action === "enter_existing" || action === "click_new_project") await openProjectsTab();
     if (action === "enter_existing") {
       const links = Array.from(document.querySelectorAll('a[href*="/project/"]'));
       const a = links.find(isVisibleEnabled);
@@ -9516,382 +12929,72 @@
     return { ok: false, error: `unknown_project_action:${action}` };
   }
 
-  // ts/resolve_video_url.ts
-  function isSparseMap(val) {
-    return val !== null && typeof val === "object" && !Array.isArray(val);
-  }
-  function isJspbMessage(val) {
-    return Array.isArray(val) || isSparseMap(val);
-  }
-  function jspbField(msg, fieldNumber) {
-    if (fieldNumber < 1) return void 0;
-    if (isSparseMap(msg)) {
-      return msg[String(fieldNumber)];
-    }
-    if (!Array.isArray(msg) || msg.length === 0) {
-      return void 0;
-    }
-    const denseIdx = fieldNumber - 1;
-    const lastIdx = msg.length - 1;
-    const tail = msg[lastIdx];
-    if (isSparseMap(tail)) {
-      if (denseIdx < lastIdx && msg[denseIdx] != null) {
-        return msg[denseIdx];
-      }
-      return tail[String(fieldNumber)];
-    }
-    return denseIdx <= lastIdx ? msg[denseIdx] : void 0;
-  }
-  async function resolveVideoUrl(primaryMediaId, timeoutMs, bypassCache) {
-    const signal = timeoutMs == null ? void 0 : AbortSignal.timeout(timeoutMs);
-    const cacheKey = primaryMediaId ? String(primaryMediaId) : "";
-    const wiz = window.WIZ_global_data || {};
-    const at = typeof wiz.SNlM0e === "string" ? wiz.SNlM0e : "";
-    const sid = typeof wiz.FdrFJe === "string" ? wiz.FdrFJe : "";
-    const bl = readBuildLabel() ?? "";
-    if (!cacheKey || !at) {
-      return { ok: false, error: "missing_wiz_or_media_id" };
-    }
-    const cachedInfo = bypassCache ? void 0 : runtimeState.mediaInfoCache.get(cacheKey);
-    if (cachedInfo && typeof cachedInfo.url === "string" && /^https?:\/\//i.test(cachedInfo.url) && Array.isArray(cachedInfo.candidates) && cachedInfo.candidates.length > 0) {
-      return {
-        ok: true,
-        url: cachedInfo.url,
-        download_url: typeof cachedInfo.download_url === "string" && /^https?:\/\//i.test(cachedInfo.download_url) ? cachedInfo.download_url : cachedInfo.url,
-        candidates: cachedInfo.candidates.slice(),
-        ...cachedInfo.media_kind ? { media_kind: cachedInfo.media_kind } : {}
-      };
-    }
-    const { fifeHost, authuser, isSignedCdnHost } = fifeEnv();
-    const asDirectUrl = (rawUrl) => {
-      if (typeof rawUrl !== "string") return null;
-      const trimmed = rawUrl.trim();
-      if (!/^https?:\/\//i.test(trimmed)) return null;
-      try {
-        return new URL(trimmed).toString();
-      } catch {
-        return null;
-      }
-    };
-    const rewriteFifeUrl = (rawUrl, optionsSuffix, proxyActive) => {
-      const direct = asDirectUrl(rawUrl);
-      if (!direct) return null;
-      try {
-        const parsed = new URL(direct);
-        if (isSignedCdnHost(parsed)) {
-          return parsed.toString();
-        }
-        const host = parsed.hostname.toLowerCase();
-        if (host.endsWith(".googleusercontent.com") || host.endsWith(".fife.usercontent.google.com") || host === fifeHost.toLowerCase()) {
-          if (proxyActive) {
-            parsed.hostname = fifeHost;
-          }
-          if (optionsSuffix !== null) {
-            const basePath = parsed.pathname.replace(/=[^/]*$/, "");
-            parsed.pathname = optionsSuffix ? `${basePath}=${optionsSuffix}` : basePath;
-          }
-          if (authuser && parsed.hostname.toLowerCase() === fifeHost.toLowerCase()) {
-            parsed.searchParams.set("authuser", authuser);
-          }
-        }
-        return parsed.toString();
-      } catch {
-        return null;
-      }
-    };
-    const isSignedUrl = (rawUrl) => {
-      try {
-        return isSignedCdnHost(new URL(rawUrl));
-      } catch {
-        return false;
-      }
-    };
-    const pushCandidate = (list, raw) => {
-      const direct = asDirectUrl(raw);
-      if (direct && !list.includes(direct)) {
-        list.push(direct);
-      }
-    };
-    const recordSigned = (state2, direct) => {
-      pushCandidate(state2.signedCandidates, direct);
-      state2.signedDownloadUrl ||= direct;
-      state2.signedStreamUrl ||= direct;
-    };
-    const hasExtractedUrls = (state2) => state2.signedCandidates.length > 0 || state2.unsignedCandidates.length > 0;
-    const extractBranchUrl = (branch) => asDirectUrl(branch) || asDirectUrl(jspbField(branch, 1)) || asDirectUrl(jspbField(jspbField(branch, 1), 1));
-    const extractFromProto = (proto, state2) => {
-      const video = jspbField(proto, 8);
-      if (isJspbMessage(video)) {
-        const v6 = jspbField(video, 6);
-        const rawV6Case1 = jspbField(v6, 1);
-        const v6Case1 = extractBranchUrl(rawV6Case1);
-        const v6Case2 = extractBranchUrl(jspbField(v6, 2));
-        const v6Case3 = extractBranchUrl(jspbField(v6, 3));
-        const proxyActive = Boolean(
-          rawV6Case1 != null && !v6Case2 && !v6Case3 && !(v6Case1 && isSignedUrl(v6Case1))
-        );
-        for (const okDirect of [v6Case2, v6Case3]) {
-          if (!okDirect) continue;
-          if (isSignedUrl(okDirect)) {
-            recordSigned(state2, okDirect);
-          } else {
-            const mm22 = rewriteFifeUrl(okDirect, "mm,22,15", proxyActive);
-            const mm18 = rewriteFifeUrl(okDirect, "mm,18,15", proxyActive);
-            const dUrl = rewriteFifeUrl(okDirect, "d", proxyActive);
-            pushCandidate(state2.unsignedCandidates, mm22);
-            pushCandidate(state2.unsignedCandidates, mm18);
-            pushCandidate(state2.unsignedCandidates, dUrl);
-            state2.unsignedStreamUrl ||= mm22;
-            state2.unsignedDownloadUrl ||= dUrl;
-          }
-        }
-        const v1 = jspbField(video, 1);
-        const v2 = jspbField(video, 2);
-        const v5 = jspbField(video, 5);
-        for (const raw of [
-          jspbField(v1, 9),
-          jspbField(v5, 3),
-          jspbField(v1, 13),
-          jspbField(v1, 12),
-          jspbField(v5, 1),
-          jspbField(v1, 6),
-          jspbField(v2, 4),
-          v6Case1
-        ]) {
-          const direct = asDirectUrl(raw);
-          if (!direct) continue;
-          if (isSignedUrl(direct)) {
-            recordSigned(state2, direct);
-          } else {
-            const dUrl = rewriteFifeUrl(direct, "d", proxyActive);
-            const mm22 = rewriteFifeUrl(direct, "mm,22,15", proxyActive);
-            const mm18 = rewriteFifeUrl(direct, "mm,18,15", proxyActive);
-            const dv = rewriteFifeUrl(direct, "dv", proxyActive);
-            pushCandidate(state2.unsignedCandidates, dUrl);
-            pushCandidate(state2.unsignedCandidates, mm22);
-            pushCandidate(state2.unsignedCandidates, mm18);
-            pushCandidate(state2.unsignedCandidates, dv);
-            state2.unsignedDownloadUrl ||= dUrl;
-            state2.unsignedStreamUrl ||= mm22;
-          }
-        }
-        if (hasExtractedUrls(state2)) {
-          state2.mediaKind ||= "video";
-          return;
-        }
-      }
-      const image = jspbField(proto, 7);
-      if (isJspbMessage(image)) {
-        const i6 = jspbField(image, 6);
-        const rawI6Case1 = jspbField(i6, 1);
-        const i6Case1 = extractBranchUrl(rawI6Case1);
-        const i6Case2 = extractBranchUrl(jspbField(i6, 2));
-        const i6Case3 = extractBranchUrl(jspbField(i6, 3));
-        const proxyActive = Boolean(
-          rawI6Case1 != null && !i6Case2 && !i6Case3 && !(i6Case1 && isSignedUrl(i6Case1))
-        );
-        for (const direct of [i6Case2, i6Case3]) {
-          if (!direct) continue;
-          if (isSignedUrl(direct)) {
-            recordSigned(state2, direct);
-          } else {
-            pushCandidate(state2.unsignedCandidates, direct);
-            state2.unsignedDownloadUrl ||= direct;
-            state2.unsignedStreamUrl ||= direct;
-          }
-        }
-        const i1 = jspbField(image, 1);
-        const i2 = jspbField(image, 2);
-        for (const rawFife of [
-          jspbField(i1, 14),
-          jspbField(i2, 4),
-          i6Case1
-        ]) {
-          const direct = asDirectUrl(rawFife);
-          if (!direct) continue;
-          if (isSignedUrl(direct)) {
-            recordSigned(state2, direct);
-          } else {
-            const dUrl = rewriteFifeUrl(direct, "d", proxyActive);
-            const s0Url = rewriteFifeUrl(direct, "s0", proxyActive);
-            const s1600Url = rewriteFifeUrl(direct, "s1600-rw", proxyActive);
-            pushCandidate(state2.unsignedCandidates, dUrl);
-            pushCandidate(state2.unsignedCandidates, s0Url);
-            pushCandidate(state2.unsignedCandidates, s1600Url);
-            state2.unsignedDownloadUrl ||= dUrl;
-            state2.unsignedStreamUrl ||= s1600Url;
-          }
-        }
-        if (hasExtractedUrls(state2)) {
-          state2.mediaKind ||= "image";
-          return;
-        }
-      }
-      const audio = jspbField(proto, 11);
-      if (isJspbMessage(audio)) {
-        const a6 = jspbField(audio, 6);
-        const rawA6Case1 = jspbField(a6, 1);
-        const a6Case1 = extractBranchUrl(rawA6Case1);
-        const a6Case2 = extractBranchUrl(jspbField(a6, 2));
-        const a6Case3 = extractBranchUrl(jspbField(a6, 3));
-        const proxyActive = Boolean(
-          rawA6Case1 != null && !a6Case2 && !a6Case3 && !(a6Case1 && isSignedUrl(a6Case1))
-        );
-        const a1 = jspbField(audio, 1);
-        const a2 = jspbField(audio, 2);
-        const a5 = jspbField(audio, 5);
-        for (const rawAudio of [
-          a6Case2,
-          a6Case3,
-          extractBranchUrl(jspbField(a5, 2)),
-          extractBranchUrl(jspbField(a5, 3)),
-          jspbField(a1, 4),
-          jspbField(a1, 6),
-          jspbField(a1, 3),
-          jspbField(a1, 5),
-          jspbField(a1, 9),
-          jspbField(a1, 12),
-          jspbField(a1, 13),
-          jspbField(a1, 14),
-          jspbField(a1, 2),
-          jspbField(a1, 1),
-          jspbField(a2, 4),
-          jspbField(a2, 3),
-          jspbField(a2, 1),
-          jspbField(a5, 1),
-          extractBranchUrl(jspbField(audio, 4)),
-          extractBranchUrl(jspbField(audio, 3)),
-          extractBranchUrl(jspbField(audio, 2)),
-          extractBranchUrl(jspbField(audio, 1)),
-          a6Case1
-        ]) {
-          const direct = asDirectUrl(rawAudio);
-          if (!direct) continue;
-          if (isSignedUrl(direct)) {
-            recordSigned(state2, direct);
-          } else {
-            const rewritten = proxyActive ? rewriteFifeUrl(direct, null, true) || direct : direct;
-            pushCandidate(state2.unsignedCandidates, rewritten);
-            if (rewritten !== direct) {
-              pushCandidate(state2.unsignedCandidates, direct);
-            }
-            state2.unsignedDownloadUrl ||= rewritten;
-            state2.unsignedStreamUrl ||= rewritten;
-          }
-        }
-        if (hasExtractedUrls(state2)) {
-          state2.mediaKind ||= "audio";
-        }
-      }
-    };
-    async function fetchAs29s(innerArgsArray, state2) {
-      try {
-        const reqPayload = JSON.stringify([
-          [["as29s", JSON.stringify(innerArgsArray), null, "generic"]]
-        ]);
-        const params = new URLSearchParams({
-          rpcids: "as29s",
-          "source-path": location.pathname || "/",
-          bl,
-          "f.sid": sid,
-          hl: "en",
-          rt: "c"
-        });
-        const body = `f.req=${encodeURIComponent(reqPayload)}&at=${encodeURIComponent(at)}`;
-        const resp = await fetch(
-          `/_/AiSandboxAngularFrontend/data/batchexecute?${params.toString()}`,
-          {
-            method: "POST",
-            credentials: "include",
-            signal,
-            headers: {
-              "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"
-            },
-            body
-          }
-        );
-        if (!resp.ok) {
-          return `http_${resp.status}`;
-        }
-        const text = await resp.text();
-        const lines = text.split(/\r?\n/);
-        let matchedRpc = false;
-        for (const line of lines) {
-          if (!line.startsWith("[")) continue;
-          let entries;
-          try {
-            entries = JSON.parse(line);
-          } catch {
-            continue;
-          }
-          if (!Array.isArray(entries)) continue;
-          for (const entry of entries) {
-            if (!Array.isArray(entry) || entry[0] !== "wrb.fr" || entry[1] !== "as29s" || typeof entry[2] !== "string") {
-              continue;
-            }
-            matchedRpc = true;
-            let proto;
-            try {
-              proto = JSON.parse(entry[2]);
-            } catch {
-              continue;
-            }
-            extractFromProto(proto, state2);
-          }
-        }
-        return matchedRpc ? null : "no_video_url_in_proto";
-      } catch (err) {
-        return err instanceof Error ? err.message : String(err);
-      }
-    }
-    const state = {
-      signedStreamUrl: null,
-      signedDownloadUrl: null,
-      signedCandidates: [],
-      unsignedStreamUrl: null,
-      unsignedDownloadUrl: null,
-      unsignedCandidates: [],
-      mediaKind: null
-    };
-    let lastErr = await fetchAs29s([cacheKey, null, [1]], state);
-    if (!signal?.aborted && state.signedCandidates.length === 0 && state.unsignedCandidates.length === 0) {
-      const fallbackErr = await fetchAs29s([cacheKey], state);
-      if (fallbackErr && !lastErr) {
-        lastErr = fallbackErr;
-      }
-    }
-    const candidates = [];
-    for (const cand of state.signedCandidates) {
-      pushCandidate(candidates, cand);
-    }
-    for (const cand of state.unsignedCandidates) {
-      pushCandidate(candidates, cand);
-    }
-    if (candidates.length === 0) {
-      return { ok: false, error: lastErr || "no_video_url_in_proto" };
-    }
-    const finalDl = state.signedDownloadUrl || state.signedCandidates[0] || state.unsignedDownloadUrl || candidates[0];
-    const finalUrl = state.signedStreamUrl || state.signedDownloadUrl || state.signedCandidates[0] || state.unsignedStreamUrl || finalDl;
-    runtimeState.mediaInfoCache.set(cacheKey, {
-      url: finalUrl,
-      download_url: finalDl,
-      candidates: candidates.slice(),
-      ...state.mediaKind ? { media_kind: state.mediaKind } : {}
-    });
-    return {
-      ok: true,
-      url: finalUrl,
-      download_url: finalDl,
-      candidates: candidates.slice(),
-      ...state.mediaKind ? { media_kind: state.mediaKind } : {}
-    };
-  }
-
   // ts/scene_ops.ts
+  var SCENE_CONFIRM_ATTEMPTS = 8;
+  var SCENE_CONFIRM_INTERVAL_MS = 1e3;
+  var SCENE_ADD_CLIPS_TIMEOUT_MS = 45e3;
+  var PRE_SUBMIT_ERRORS = /* @__PURE__ */ new Set([
+    "unsupported_front_end",
+    "project_store_changed",
+    "store_mutate_missing"
+  ]);
+  function readClipIdentity(clip) {
+    const wf = clip?.workflowId;
+    const media = clip?.primaryMediaId;
+    return {
+      workflowId: wf == null || wf === "" ? null : String(wf),
+      primaryMediaId: media == null || media === "" ? null : String(media)
+    };
+  }
+  function sourcePrimaryMediaId(rawTile) {
+    const tile = legacyTile(rawTile);
+    const raw = tile?.primaryMediaId ?? (rawTile ? findMediaContainer(rawTile)?.[1].id : void 0) ?? null;
+    return raw == null || raw === "" ? null : String(raw);
+  }
+  function isInvalidSceneTile(tile) {
+    return Boolean(
+      tile && (isTrashedTile(tile) || tile.isPending === true || typeof tile.type === "string" && tile.type.toUpperCase() !== "SCENE")
+    );
+  }
+  function findLiveSceneTile(tiles, sceneId) {
+    if (!(tiles instanceof Map)) return null;
+    const candidate = tiles.get(sceneId);
+    if (candidate && !isTrashedTile(candidate) && !candidate.isPending && String(candidate.type ?? "SCENE").toUpperCase() === "SCENE") {
+      return candidate;
+    }
+    for (const [id, tile] of tiles.entries()) {
+      if (String(tile?.id ?? id) === sceneId && !isTrashedTile(tile) && !tile?.isPending && String(tile?.type ?? "").toUpperCase() === "SCENE") {
+        return tile;
+      }
+    }
+    return null;
+  }
+  function clipMatchesPrior(actual, prior) {
+    if (prior.workflowId !== null && actual.workflowId !== null) {
+      return actual.workflowId === prior.workflowId;
+    }
+    if (prior.workflowId !== null && actual.workflowId === prior.workflowId) {
+      return true;
+    }
+    return prior.primaryMediaId !== null && actual.primaryMediaId === prior.primaryMediaId;
+  }
+  function clipMatchesExpected(actual, expected) {
+    if (actual.workflowId !== null && (actual.workflowId === expected.workflowId || actual.workflowId === expected.assetId)) {
+      return true;
+    }
+    return expected.primaryMediaId !== null && actual.primaryMediaId === expected.primaryMediaId;
+  }
+  function sceneClipsConfirmed(before, afterScene, expected, position) {
+    const after = sceneContents(afterScene).clips.map(readClipIdentity);
+    if (after.length !== before.length + expected.length) return false;
+    const insertAt = typeof position === "number" && Number.isFinite(position) ? Math.max(0, Math.min(Math.trunc(position), before.length)) : before.length;
+    return before.slice(0, insertAt).every((b, i) => clipMatchesPrior(after[i], b)) && expected.every((exp, i) => clipMatchesExpected(after[insertAt + i], exp)) && before.slice(insertAt).every((b, i) => clipMatchesPrior(after[insertAt + expected.length + i], b));
+  }
   async function sceneOp(req) {
+    const build = readBuildLabel();
     if (!activeProjectStoreFormat()) {
-      clearStore();
-      return { ok: false, error: "unsupported_front_end" };
+      clearProjectStore();
+      return { ok: false, error: "unsupported_front_end", build };
     }
     const helper = runtimeState.store;
     if (!helper || !helper.isCurrent()) {
@@ -9902,13 +13005,25 @@
       return { ok: false, error: "store_loading" };
     }
     const getMap = () => helper.getTileMap();
-    const tileMap2 = getMap();
+    let tileMap2 = getMap();
     if (!(tileMap2 instanceof Map) || !helper.mutate) {
       return { ok: false, error: "store_not_bound" };
     }
     const action = String(req?.action || "").toLowerCase();
-    const resolveWfIds = (ids) => ids.map((id) => String(getMap()?.get(id)?.workflowId || id));
+    const resolveWfIds = (ids) => ids.map((id) => String((tileMap2 ?? getMap())?.get(id)?.workflowId || id));
     if (action === "create") {
+      if (projectMutationPending) {
+        return { ok: false, error: "project_mutation_pending" };
+      }
+      const projectId = helper.projectId;
+      const store = projectId ? currentProjectStore(projectId) : null;
+      if (projectId && projectsToRefresh.has(projectId)) {
+        const refreshed = store ? await refreshAfterUnknown(store) : null;
+        if (!refreshed) {
+          return { ok: false, error: "project_refresh_failed", project_id: projectId };
+        }
+        tileMap2 = refreshed;
+      }
       const assetIds = Array.isArray(req?.asset_ids) ? req.asset_ids.map(String) : [];
       const created = await createScene(helper, getMap, resolveWfIds(assetIds));
       if (!created?.ok || !created.id) {
@@ -9931,48 +13046,239 @@
         name: req?.name ? String(req.name) : null
       };
     }
-    if (action === "add_clips") {
+    if (action === "prepare_add_clips") {
       const sceneId = String(req?.scene_id || "").trim();
-      const assetIds = Array.isArray(req?.asset_ids) ? req.asset_ids.map(String) : [];
+      const assetIds = Array.isArray(req?.asset_ids) ? req.asset_ids.map((id) => String(id).trim()).filter(Boolean) : [];
       if (!sceneId || !assetIds.length) {
         return { ok: false, error: "scene_id_and_asset_ids_required" };
       }
+      if (projectMutationPending) {
+        return { ok: false, error: "project_mutation_pending" };
+      }
+      const projectId = helper.projectId;
+      const store = projectId ? currentProjectStore(projectId) : null;
+      if (projectId && projectsToRefresh.has(projectId)) {
+        const refreshed = store ? await refreshAfterUnknown(store) : null;
+        if (!refreshed) {
+          return { ok: false, error: "project_refresh_failed", project_id: projectId };
+        }
+        tileMap2 = refreshed;
+      }
+      if (isInvalidSceneTile(tileMap2.get(sceneId))) {
+        return { ok: false, error: "scene_not_found", scene_id: sceneId };
+      }
+      return { ok: true, project_id: projectId };
+    }
+    if (action === "add_clips") {
+      const sceneId = String(req?.scene_id || "").trim();
+      const assetIds = Array.isArray(req?.asset_ids) ? req.asset_ids.map((id) => String(id).trim()).filter(Boolean) : [];
+      if (!sceneId || !assetIds.length) {
+        return { ok: false, error: "scene_id_and_asset_ids_required" };
+      }
+      if (projectMutationPending) {
+        return { ok: false, error: "project_mutation_pending" };
+      }
+      const projectId = helper.projectId;
+      const store = projectId ? currentProjectStore(projectId) : null;
+      const mutation = beginProjectMutation();
+      let baseline;
+      let expectedClips;
+      try {
+        if (projectId && projectsToRefresh.has(projectId)) {
+          const refreshed = store ? await refreshAfterUnknown(store) : null;
+          if (!refreshed) {
+            mutation.finish();
+            return { ok: false, error: "project_refresh_failed", project_id: projectId };
+          }
+          tileMap2 = refreshed;
+        }
+        if (isInvalidSceneTile(tileMap2.get(sceneId))) {
+          mutation.finish();
+          return { ok: false, error: "scene_not_found", scene_id: sceneId };
+        }
+        const beforeScene = findLiveSceneTile(tileMap2, sceneId);
+        baseline = beforeScene ? sceneContents(beforeScene).clips.map(readClipIdentity) : null;
+        expectedClips = assetIds.map((assetId) => {
+          const rawSource = tileMap2?.get(assetId);
+          return {
+            assetId,
+            workflowId: String(rawSource?.workflowId || assetId),
+            primaryMediaId: sourcePrimaryMediaId(rawSource)
+          };
+        });
+      } catch (err) {
+        mutation.finish();
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err ?? "project_refresh_failed")
+        };
+      }
+      const workflowIds = expectedClips.map((clip) => clip.workflowId);
       let callbackErr = null;
+      let resolveSettled = () => {
+      };
+      let rejectSettled = () => {
+      };
+      const settledPromise = new Promise((resolve, reject) => {
+        resolveSettled = resolve;
+        rejectSettled = reject;
+      });
       const completion = {
         resolve: () => {
+          if (callbackErr === null) {
+            resolveSettled();
+          }
         },
         reject: (err) => {
           callbackErr ??= err;
+          rejectSettled(callbackErr);
         }
       };
-      const workflowIds = resolveWfIds(assetIds);
+      if (projectId) projectsToRefresh.add(projectId);
+      let mutateSettled = false;
+      let releaseOnMutateSettle = false;
+      let lateError = null;
+      const payload = mutation.attach({
+        type: "add_workflows_to_scene",
+        Lc: sceneId,
+        Ic: sceneId,
+        rg: workflowIds,
+        YWa: workflowIds,
+        position: typeof req.position === "number" ? req.position : void 0,
+        Mh: void 0,
+        Eh: void 0,
+        De: completion,
+        ve: completion
+      });
+      const mutatePromise = Promise.resolve().then(() => helper.mutate(payload));
+      void mutatePromise.then(
+        () => {
+          mutateSettled = true;
+          completion.resolve();
+          if (releaseOnMutateSettle) {
+            mutation.finish();
+          }
+        },
+        (err) => {
+          mutateSettled = true;
+          const message = err instanceof Error ? err.message : String(err ?? "add_workflows_failed");
+          if (message === "mutation_timeout") {
+            rejectSettled(new Error("mutation_timeout"));
+          } else {
+            lateError ??= message;
+            completion.reject(err);
+          }
+          if (releaseOnMutateSettle) {
+            mutation.finish();
+          }
+        }
+      );
+      void settledPromise.then(
+        () => void 0,
+        (err) => {
+          const message = err instanceof Error ? err.message : String(err ?? "add_workflows_failed");
+          if (message !== "mutation_timeout") {
+            lateError ??= message;
+          }
+        }
+      );
       try {
-        await helper.mutate({
-          type: "add_workflows_to_scene",
-          Lc: sceneId,
-          Ic: sceneId,
-          rg: workflowIds,
-          YWa: workflowIds,
-          position: typeof req.position === "number" ? req.position : void 0,
-          Mh: void 0,
-          Eh: void 0,
-          De: completion,
-          ve: completion
+        let timer;
+        const outcome = await Promise.race([
+          settledPromise.then(
+            () => ({ kind: "settled" }),
+            (err) => {
+              const message = err instanceof Error ? err.message : String(err ?? "add_workflows_failed");
+              if (message === "mutation_timeout") {
+                return { kind: "timeout" };
+              }
+              return {
+                kind: "rejected",
+                error: message,
+                preSubmit: PRE_SUBMIT_ERRORS.has(message)
+              };
+            }
+          ),
+          new Promise((resolve) => {
+            timer = setTimeout(() => {
+              resolve({ kind: "timeout" });
+            }, SCENE_ADD_CLIPS_TIMEOUT_MS);
+          })
+        ]).finally(() => {
+          if (timer !== void 0) clearTimeout(timer);
         });
+        if (outcome.kind === "rejected") {
+          if (mutateSettled) {
+            mutation.finish();
+          } else {
+            releaseOnMutateSettle = true;
+          }
+          if (outcome.preSubmit && projectId) {
+            projectsToRefresh.delete(projectId);
+          }
+          return { ok: false, error: outcome.error };
+        }
+        if (outcome.kind === "timeout") {
+          let confirmed = false;
+          for (let attempt = 0; attempt < SCENE_CONFIRM_ATTEMPTS && !confirmed; attempt += 1) {
+            if (attempt > 0) await delay(SCENE_CONFIRM_INTERVAL_MS);
+            const freshTiles = store ? await fetchProjectStore(store) : null;
+            const afterScene = findLiveSceneTile(freshTiles, sceneId);
+            confirmed = baseline !== null && afterScene !== null && sceneClipsConfirmed(baseline, afterScene, expectedClips, req.position);
+            if (lateError !== null) break;
+          }
+          if (confirmed) {
+            mutation.finish();
+            if (projectId) projectsToRefresh.delete(projectId);
+            return {
+              ok: true,
+              scene_id: sceneId,
+              added: assetIds.length,
+              confirmed: true
+            };
+          }
+          if (lateError !== null) {
+            if (mutateSettled) {
+              mutation.finish();
+            } else {
+              releaseOnMutateSettle = true;
+            }
+            return { ok: false, error: lateError };
+          }
+          if (mutateSettled) {
+            mutation.finish();
+          } else {
+            releaseOnMutateSettle = true;
+          }
+          return {
+            ok: false,
+            error: "outcome_unknown",
+            project_id: projectId,
+            stage: "add_clips",
+            scene_id: sceneId,
+            asset_ids: assetIds
+          };
+        }
+        mutation.finish();
+        if (projectId) projectsToRefresh.delete(projectId);
+        await delay(400);
+        return { ok: true, scene_id: sceneId, added: assetIds.length };
       } catch (err) {
+        if (mutateSettled) {
+          mutation.finish();
+        } else {
+          releaseOnMutateSettle = true;
+        }
         return {
           ok: false,
-          error: err instanceof Error ? err.message : String(err ?? "add_workflows_failed")
+          error: "outcome_unknown",
+          detail: err instanceof Error ? err.message : String(err),
+          project_id: projectId,
+          stage: "add_clips",
+          scene_id: sceneId,
+          asset_ids: assetIds
         };
       }
-      if (callbackErr) {
-        return {
-          ok: false,
-          error: callbackErr instanceof Error ? callbackErr.message : String(callbackErr)
-        };
-      }
-      await delay(400);
-      return { ok: true, scene_id: sceneId, added: assetIds.length };
     }
     return { ok: false, error: `unknown_scene_action:${action}` };
   }
@@ -10958,8 +14264,289 @@
   }
 
   // ts/index.ts
+  // solas: fetchMedia
+  async function fetchMedia(u, expectedKind) {
+    const kind = expectedKind ? String(expectedKind).toLowerCase() : "";
+    const parsed = (() => {
+      try {
+        return new URL(u, location.href);
+      } catch {
+        return null;
+      }
+    })();
+    const env = fifeEnv();
+    const isDirectScheme = parsed?.protocol === "data:" || parsed?.protocol === "blob:";
+    const isSignedCdn = Boolean(parsed && env.isSignedCdnHost(parsed));
+    const modes = isSignedCdn || isDirectScheme ? ["omit"] : parsed && parsed.origin === location.origin ? ["same-origin", "include"] : ["include", "omit"];
+    let r = null;
+    let lastErr = null;
+    for (const mode of modes) {
+      try {
+        const resp = await fetch(
+          u,
+          isSignedCdn ? { credentials: mode, referrerPolicy: "no-referrer" } : { credentials: mode }
+        );
+        if (resp.ok) {
+          r = resp;
+          break;
+        }
+        lastErr = new Error(`HTTP ${resp.status}`);
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (!r) {
+      throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || "Media fetch failed"));
+    }
+    const ct = r.headers.get("content-type") || null;
+    if (ct && /^\s*(?:text\/|application\/(?:json|xml|dash\+xml|xhtml\+xml|vnd\.apple\.mpegurl|x-mpegurl)|audio\/mpegurl)\b/i.test(
+      ct
+    )) {
+      throw new Error(`Media URL returned non-media content-type: ${ct}`);
+    }
+    if (ct && kind === "video" && /^\s*(?:image|audio)\//i.test(ct)) {
+      throw new Error(`Media URL returned non-video content-type: ${ct}`);
+    }
+    if (ct && kind === "audio" && /^\s*(?:image|video)\//i.test(ct)) {
+      throw new Error(`Media URL returned non-audio content-type: ${ct}`);
+    }
+    if (ct && (kind === "image" || kind === "character") && /^\s*(?:video|audio)\//i.test(ct)) {
+      throw new Error(`Media URL returned non-image content-type: ${ct}`);
+    }
+    const buf = await r.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    if (bytes.length === 0) {
+      throw new Error("Media URL returned empty body");
+    }
+    const chunks = [];
+    const chunk = 16384;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunk)));
+    }
+    return {
+      b64: btoa(chunks.join("")),
+      contentType: ct,
+      disposition: r.headers.get("content-disposition") || null
+    };
+  }
+  // ts/solas_configure_composer.ts — configura o compositor pela UI atual (dropdowns/toggles) e lê de volta.
+  async function configureComposer(cfg) {
+    const norm = (s) => String(s || "").normalize("NFKD").toLowerCase().replace(/arrow_drop_down|crop_[a-z0-9_]+/g, " ").replace(/[^a-z0-9.:]+/g, " ").trim();
+    const textOf = (el) => norm((el?.innerText || el?.textContent || "").split("\n").filter((t) => !/^(arrow_drop_down|crop_[\w]+|image|videocam|info|crop_free|chrome_extension)$/.test(t.trim())).join(" "));
+    const visible = (el) => el instanceof HTMLElement && el.getClientRects().length > 0;
+    const settingsEl = () => document.querySelector("flow-prompt-box-settings");
+    const trigger = () => document.querySelector('button[aria-label="Settings trigger"]');
+    const closeMenus = async () => {
+      for (let i = 0; i < 4 && menuItems().length; i += 1) {
+        const bd = Array.from(document.querySelectorAll(".cdk-overlay-backdrop")).pop();
+        if (!bd) break;
+        bd.click();
+        await delay(220);
+      }
+    };
+    const openSettings = async () => {
+      if (settingsEl()) return true;
+      const t = trigger();
+      if (!visible(t)) return false;
+      t.click();
+      for (let i = 0; i < 15 && !settingsEl(); i += 1) await delay(100);
+      return Boolean(settingsEl());
+    };
+    const group = (label) => settingsEl()?.querySelector(`flow-toggles[aria-label="${label}"]`) || null;
+    const groupOptions = (label) => Array.from(group(label)?.querySelectorAll('button[role="radio"]') || []).map((b) => ({ el: b, text: textOf(b), on: b.getAttribute("aria-checked") === "true" }));
+    const groupValue = (label) => groupOptions(label).find((o) => o.on)?.text ?? null;
+    const setGroup = async (label, match) => {
+      const opt = groupOptions(label).find((o) => match(o.text));
+      if (!opt) return false;
+      if (!opt.on) { opt.el.click(); await delay(200); }
+      return true;
+    };
+    const menuItems = () => {
+      const pane = Array.from(document.querySelectorAll(".cdk-overlay-pane")).reverse().find((p) => p.querySelector('[role="menuitem"],[role="menuitemradio"]'));
+      return Array.from(pane?.querySelectorAll('[role="menuitem"],[role="menuitemradio"]') || []).map((el) => ({ el, text: textOf(el), label: (el.innerText || "").split(/\n/).filter((t) => t.trim() && !/^(arrow_drop_down|check)$/.test(t.trim())).join(" ").replace(/^[^\p{L}\p{N}]+/u, "").trim(), on: el.getAttribute("aria-checked") === "true", disabled: el.disabled || el.getAttribute("aria-disabled") === "true" }));
+    };
+    const openMenu = async (btn) => {
+      if (!visible(btn)) return [];
+      btn.click();
+      let items = [];
+      for (let i = 0; i < 15 && !(items = menuItems()).length; i += 1) await delay(80);
+      return items;
+    };
+    const ratioOf = (t) => (/(\d+:\d+)/.exec(t) || [])[1] || null;
+    const aspectBtn = () => settingsEl()?.querySelector('button[aria-label^="Aspect ratio"]') || null;
+    const modelBtn = () => settingsEl()?.querySelector('button[aria-label="Select model family"]') || null;
+    const readState = () => {
+      const s = settingsEl();
+      if (!s) return null;
+      const mode = groupValue("Mode");
+      const ab = aspectBtn();
+      const aspect = ab ? ratioOf(ab.getAttribute("aria-label") || ab.innerText) : ratioOf(groupValue("Aspect ratio") || "");
+      const mb = modelBtn();
+      const len = s.querySelector('input[aria-label="Length"]');
+      return {
+        mode: mode ? (/video/.test(mode) ? "video" : "image") : null,
+        aspect,
+        model: mb ? (mb.innerText || "").split("\n").filter((t) => t.trim() && t.trim() !== "arrow_drop_down").join(" ").replace(/^[^\p{L}\p{N}]+/u, "").trim() : null,
+        count: (/(\d+)/.exec(groupValue("Output count") || "") || [])[1] ? Number(/(\d+)/.exec(groupValue("Output count"))[1]) : null,
+        resolution: groupValue("Video resolution"),
+        video_type: groupValue("Video type"),
+        duration: len ? String(len.value || "").trim() || null : null
+      };
+    };
+    const QUALIFIERS = new Set(["lite", "flash", "fast", "fastest", "quality", "pro", "ultra", "preview", "mini"]);
+    const pickModel = (items, wanted) => {
+      const w = norm(wanted).replace(/\s*-\s*/g, " ");
+      const exact = items.filter((i) => i.text === w);
+      if (exact.length === 1) return exact[0];
+      const wt = w.split(" ");
+      const sup = items.filter((i) => {
+        const it = i.text.split(" ");
+        return wt.every((t) => it.includes(t)) && it.filter((t) => !wt.includes(t)).every((t) => !QUALIFIERS.has(t));
+      });
+      return sup.length === 1 ? sup[0] : null;
+    };
+    const ASPECT_ALIAS = { landscape: "16:9", widescreen: "16:9", portrait: "9:16", vertical: "9:16", square: "1:1" };
+    const wantMode = String(cfg.mode || "image").toLowerCase() === "video" ? "video" : "image";
+    const wantAspect = cfg.aspect ? (ASPECT_ALIAS[String(cfg.aspect).toLowerCase().trim()] || String(cfg.aspect).trim()) : null;
+    const notes = [];
+    const avail = { models: null, aspects: null };
+    try {
+      for (let i = 0; i < 4 && !settingsEl(); i += 1) {
+        const bd = Array.from(document.querySelectorAll(".cdk-overlay-backdrop")).pop();
+        if (!bd) break;
+        bd.click();
+        await delay(220);
+      }
+      if (!(await openSettings())) {
+        const lang = document.documentElement.lang || "?";
+        return { ok: false, error: `settings_not_found (lang=${lang})`, requested: cfg, found: null, available: avail };
+      }
+      await closeMenus();
+      if (!(await setGroup("Mode", (t) => (wantMode === "video" ? /video/ : /image/).test(t)))) notes.push("mode_group_missing");
+      await delay(250);
+      if (wantMode === "video" && cfg.video_type) {
+        const vt = /ingredient/i.test(cfg.video_type) ? /ingredient/ : /frame/;
+        await setGroup("Video type", (t) => vt.test(t));
+      }
+      if (cfg.model) {
+        const items = await openMenu(modelBtn());
+        avail.models = items.map((i) => i.label);
+        const hit = pickModel(items, cfg.model);
+        if (hit && !hit.disabled) { hit.el.click(); await delay(300); }
+        await closeMenus();
+      }
+      if (wantAspect) {
+        if (aspectBtn()) {
+          const items = await openMenu(aspectBtn());
+          avail.aspects = items.map((i) => ratioOf(i.text)).filter(Boolean);
+          const hit = items.find((i) => ratioOf(i.text) === wantAspect);
+          if (hit && !hit.disabled) { hit.el.click(); await delay(250); }
+          await closeMenus();
+        } else {
+          avail.aspects = groupOptions("Aspect ratio").map((o) => ratioOf(o.text)).filter(Boolean);
+          await setGroup("Aspect ratio", (t) => ratioOf(t) === wantAspect);
+        }
+      }
+      if (wantMode === "video" && cfg.resolution) {
+        const r = norm(cfg.resolution);
+        await setGroup("Video resolution", (t) => t.split(" ")[0] === r);
+      }
+      if (wantMode === "video" && cfg.duration) {
+        const secs = Number.parseInt(String(cfg.duration).replace(/s$/i, ""), 10);
+        if (Number.isFinite(secs)) { try { await setLengthSlider(secs, settingsEl()); await delay(200); } catch { notes.push("duration_failed"); } }
+      }
+      if (cfg.count != null) await setGroup("Output count", (t) => t === `x${Number(cfg.count)}`);
+      await delay(250);
+      const found = readState();
+      if (!avail.models && found) {
+        const items = await openMenu(modelBtn());
+        avail.models = items.map((i) => i.label);
+        await closeMenus();
+      }
+      if (cfg.list && found && !avail.aspects) {
+        if (aspectBtn()) {
+          avail.aspects = (await openMenu(aspectBtn())).map((i) => ratioOf(i.text)).filter(Boolean);
+          await closeMenus();
+        } else avail.aspects = groupOptions("Aspect ratio").map((o) => ratioOf(o.text)).filter(Boolean);
+      }
+      const mism = [];
+      if (!found) mism.push("settings_closed");
+      else {
+        if (found.mode !== wantMode) mism.push("mode");
+        if (wantAspect && found.aspect !== wantAspect) mism.push("aspect");
+        if (cfg.model) {
+          const fm = norm(found.model);
+          const wm = pickModel([{ text: fm }], cfg.model);
+          if (!wm) mism.push("model");
+        }
+        if (cfg.count != null && found.count !== Number(cfg.count)) mism.push("count");
+        if (wantMode === "video" && cfg.resolution && !(found.resolution || "").startsWith(norm(cfg.resolution))) mism.push("resolution");
+        if (wantMode === "video" && cfg.duration && found.duration && String(Number.parseInt(cfg.duration, 10)) !== String(Number.parseInt(found.duration, 10))) mism.push("duration");
+      }
+      return { ok: mism.length === 0, mismatch: mism, requested: { mode: wantMode, model: cfg.model || null, aspect: wantAspect, count: cfg.count ?? null, resolution: cfg.resolution || null, duration: cfg.duration || null }, found, available: avail, notes };
+    } finally {
+      await closeMenus();
+      if (settingsEl()) {
+        try { await closeSettingsAndMenus(); } catch { }
+        if (settingsEl()) { const t = trigger(); if (visible(t)) { t.click(); await delay(150); } }
+      }
+    }
+  }
+  /** Resumo do botão de configurações do compositor (ex.: "Nano Banana 3 · 16:9 · x1"). */
+  function composerSummary() {
+    const t = document.querySelector('button[aria-label="Settings trigger"]');
+    return t ? (t.innerText || "").replace(/\s*\n\s*/g, " · ") : null;
+  }
+  /** Varre o tile do store atrás do nome do modelo usado (metadados do Flow). */
+  function tileModel(id, dump) {
+    const t = runtimeState.store?.getTileMap?.()?.get(String(id));
+    if (!t) return { ok: false, error: "tile_not_found" };
+    const re = /(nano[\s_-]*banana[\w\s.\-]*|veo[\s_-]*\d[\w\s.\-]*|omni[\s_-]*\d[\w\s.\-]*|imagen[\s_-]*\d[\w\s.\-]*|gem_pix[\w.\-]*|gemini[\w\s.\-]*image[\w.\-]*)/i;
+    const seen = new Set();
+    const hits = [];
+    const walk = (o, d) => {
+      if (!o || d > 6 || seen.has(o) || hits.length > 8) return;
+      if (typeof o === "string") { const m = re.exec(o); if (m && o.length < 120) hits.push(o); return; }
+      if (typeof o !== "object" || o instanceof Node) return;
+      seen.add(o);
+      for (const k of Object.keys(o).slice(0, 60)) { try { walk(o[k], d + 1); } catch { } }
+    };
+    walk(t, 0);
+    const media = findMediaContainer(t)?.[1] || t.Vb || t.Fb || t.fb || null;
+    const codes = [];
+    let refs = 0;
+    const seen3 = new Set();
+    const w3 = (o, d) => {
+      if (o == null || d > 4) return;
+      if (typeof o === "string") {
+        if (o === "REFERENCE") refs += 1;
+        else if (/^[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+$/.test(o) && !/^(?:IMAGE|VIDEO|AUDIO|MEDIA|ASPECT|TILE)_/.test(o)) codes.push(o);
+        return;
+      }
+      if (typeof o !== "object" || o instanceof Node || seen3.has(o)) return;
+      seen3.add(o);
+      for (const k of Object.keys(o).slice(0, 60)) { try { w3(o[k], d + 1); } catch { } }
+    };
+    w3(media, 0);
+    const ar = typeof media?.aspectRatio === "number" ? media.aspectRatio : null;
+    if (dump) {
+      const out = [];
+      const seen2 = new Set();
+      const w2 = (o, d, p) => {
+        if (o == null || d > 6 || out.length > 300) return;
+        if (typeof o === "string" || typeof o === "number") { if (String(o).length < 80) out.push(p + "=" + o); return; }
+        if (typeof o !== "object" || o instanceof Node || seen2.has(o)) return;
+        seen2.add(o);
+        for (const k of Object.keys(o).slice(0, 60)) { try { w2(o[k], d + 1, p + "." + k); } catch { } }
+      };
+      w2(t, 0, "t");
+      return { ok: true, models: [...new Set(hits)], codes: [...new Set(codes)], aspect_ratio: ar, references: refs, dump: out };
+    }
+    return { ok: true, models: [...new Set(hits)], codes: [...new Set(codes)], aspect_ratio: ar, references: refs };
+  }
   if (!window.__flowMcp) {
     window.__flowMcp = {
+      fetchMedia,
       checkAuth,
       buildLabel: readBuildLabel,
       probeBuild,
@@ -10985,9 +14572,14 @@
       collectionOps,
       bindProjectStore,
       projectStoreStatus,
-      fetchMedia,
+      beginMediaRead,
+      readMediaChunk,
+      closeMediaRead,
       resolveVideoUrl,
       setupGeneration,
+      configureComposer,
+      composerSummary,
+      tileModel,
       attachIngredients,
       uploadUiAction,
       openEditAsset,

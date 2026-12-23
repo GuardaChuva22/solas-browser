@@ -1,0 +1,88 @@
+/* Solas — moldura do WhatsApp Web na gaveta (ver ui/wa-web.js) e botão da lateral. */
+
+#b-whatsapp {
+  position: relative;
+  width: 36px; height: 36px;
+  border-radius: 11px;
+  color: var(--text2);
+  transition: background-color .16s var(--ease), color .16s var(--ease), transform .15s var(--spring), border-radius .2s var(--ease), box-shadow .22s var(--ease);
+}
+#b-whatsapp svg { width: 19px; height: 19px; fill: currentColor; stroke: none; }
+#b-whatsapp::before {
+  content: ""; position: absolute; left: -8px; top: 50%; width: 4px; height: 0;
+  border-radius: 0 3px 3px 0; background: #25d366;
+  transform: translateY(-50%); transition: height .22s var(--spring);
+  box-shadow: 0 0 10px rgba(37, 211, 102, .65);
+}
+#b-whatsapp:hover {
+  background: color-mix(in srgb, #25d366 16%, var(--hover));
+  color: #34e073;
+  border-radius: 13px;
+}
+.light #b-whatsapp:hover { color: #15803d; }
+#b-whatsapp.open {
+  background: #22c55e;
+  color: #052010;
+  border-radius: 13px;
+  box-shadow: 0 6px 20px -6px rgba(37, 211, 102, .65), inset 0 1px 0 rgba(255, 255, 255, .28);
+}
+#b-whatsapp.open::before { height: 22px; }
+#b-whatsapp:active { transform: scale(.92); }
+
+#b-whatsapp .wa-rail-dot {
+  position: absolute; left: 3px; bottom: 3px; width: 7px; height: 7px; border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--bg);
+  opacity: 0; transform: scale(0); transition: opacity .2s, transform .22s var(--spring), background-color .2s;
+}
+#b-whatsapp.connecting .wa-rail-dot { opacity: 1; transform: scale(1); background: #f0b232; animation: wa-pulse 1.2s ease-in-out infinite; }
+#b-whatsapp.open .wa-rail-dot { box-shadow: 0 0 0 2px #22c55e; background: #052010; }
+
+#b-whatsapp .wa-rail-badge {
+  position: absolute; right: -2px; top: -2px; min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: 8px; background: #25d366; color: #052010;
+  font: 700 9.5px/16px var(--font); text-align: center;
+  box-shadow: 0 0 0 2px var(--bg), 0 2px 6px rgba(37, 211, 102, .45);
+  transform: scale(0); transition: transform .24s var(--spring);
+  pointer-events: none;
+}
+#b-whatsapp .wa-rail-badge.show { transform: scale(1); }
+
+@keyframes wa-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+
+#wa-scrim {
+  position: fixed; z-index: 24; inset: 0 0 0 var(--rail-w);
+  background: rgba(0, 0, 0, .18); opacity: 0; pointer-events: none; transition: opacity .2s var(--ease);
+}
+#wa-scrim.on { opacity: 1; pointer-events: auto; }
+.light #wa-scrim { background: rgba(0, 0, 0, .06); }
+
+#wa-drawer {
+  position: fixed; z-index: 25; bottom: 8px; display: flex; flex-direction: column;
+  border-radius: 12px; overflow: hidden; color: var(--text); border: 1px solid var(--line);
+  visibility: hidden; opacity: 0; transition: opacity .12s var(--ease);
+}
+#wa-drawer.open { visibility: visible; opacity: 1; }
+/* A página está embaixo da moldura: a gaveta fica transparente para ela aparecer. */
+#wa-drawer.under { background: none; backdrop-filter: none; box-shadow: none; }
+#wa-drawer.under:not(.docked) .wa-hd { background: var(--surface); }
+#stage > section { clip-path: var(--wa-hole, none); }
+.wa-state[hidden] { display: none; }
+#wa-drawer.docked { z-index: 12; box-shadow: none; }
+body.fs #wa-drawer, body.focusmode #wa-drawer { display: none; }
+.wa-hd { display: flex; align-items: center; gap: 4px; height: 38px; padding: 0 6px 0 12px; flex: none; }
+.wa-hd b { font-weight: 600; }
+.wa-sub { flex: 1; color: var(--text2); font-size: 12px; padding-left: 6px; }
+.wa-body { flex: 1; min-height: 0; margin: 0 6px 5px 5px; display: grid; place-items: center; }
+.wa-state { display: grid; gap: 6px; justify-items: center; text-align: center; color: var(--text2); padding: 24px; }
+.wa-state b { color: var(--text); font-size: 14px; }
+.wa-resize { position: absolute; top: 0; right: 0; bottom: 0; width: 6px; cursor: ew-resize; }
+.wa-resize::after {
+  content: ""; position: absolute; right: 1px; top: 50%; width: 3px; height: 42px; border-radius: 3px;
+  background: var(--accent); transform: translateY(-50%); opacity: 0; transition: opacity .15s;
+}
+.wa-resize:hover::after, #wa-drawer.resizing .wa-resize::after { opacity: .85; }
+.wa-ai-text {
+  margin: 10px 0 4px; padding: 10px 12px; border-radius: 10px; background: var(--field);
+  white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; user-select: text;
+}
+.wa-ai-hint { color: var(--text3); display: block; margin: 6px 2px 0; }

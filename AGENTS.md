@@ -23,6 +23,12 @@ Toda interface, página, painel, gaveta ou modal do Solas **DEVE** usar exclusiv
 - `UI.chip(label, onRemove)` / `UI.chips(items)` / `UI.badge(text, tone)` / `UI.kbd(combo)` / `UI.swatch(color, opts)`.
 - `UI.row(label, sub, control)` / `UI.section(title, ...kids)` / `UI.actions(...btns)` / `UI.note(text)` / `UI.empty(text)`.
 
+### Vidro sempre com desfoque
+- Painel flutuante translúcido **DEVE** usar a classe `.glass` ou `backdrop-filter: blur(...)` na própria regra CSS. Nunca só fundo translúcido.
+- Não registre o painel em lista nenhuma: o `BlurSync` (`ui/app.js`) acha tudo que tem desfoque no CSS e repete na GPU sobre a página ao vivo e o WhatsApp.
+- `cargo test painel_de_vidro` reprova vidro sem desfoque. Exceção só com `/* sem-blur: motivo */` dentro da regra.
+- Webview nova na composição (`src/comp.rs`) fica **abaixo** do `blur_slot` sempre que um painel puder passar por cima dela.
+
 ### Checklist antes de concluir qualquer mudança de UI
 1. Verificar que não há nenhum `<select>`, `type="time"`, `type="date"`, `type="datetime-local"` ou `window.confirm`/`prompt` no código adicionado.
 2. Garantir que modais chamem `UI.closeDropdown(true)` ao fechar.

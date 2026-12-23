@@ -202,6 +202,9 @@ pub struct AiAgent {
     pub updated_at: u64,
     #[serde(default)]
     pub last_active_at: u64,
+    /// Mensagens que o agente mandou por conta própria e o usuário ainda não abriu.
+    #[serde(default)]
+    pub dm_unread: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -422,11 +425,14 @@ pub fn add_memory_entry(
     .to_string();
     let clean_content = content.trim().to_string();
 
-    // Evita duplicata exata (atualiza importância/timestamp se já existir)
+    // Mesma informação com outras palavras: fica uma só, na versão mais completa
     if let Some(existing) = list
         .iter_mut()
-        .find(|m| m.content.eq_ignore_ascii_case(&clean_content))
+        .find(|m| same_memory(&m.content, &clean_content))
     {
+        if !existing.pinned && clean_content.chars().count() > existing.content.chars().count() {
+            existing.content = clean_content;
+        }
         existing.importance = existing.importance.max(importance.clamp(1, 5));
         existing.pinned = existing.pinned || pinned;
         existing.updated_at = now;
@@ -474,18 +480,62 @@ pub fn add_memory_entry(
     entry
 }
 
+/// Palavras que carregam sentido, sem acento e sem plural.
+fn terms(s: &str) -> Vec<String> {
+    super::autonomy::fold(s)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() > 1 && !matches!(*w, "de" | "do" | "da" | "dos" | "das" | "que" | "em" | "no" | "na" | "os" | "as" | "um" | "uma" | "para" | "pra" | "com" | "por" | "se" | "ao"))
+        .map(|w| if w.len() > 4 { w.trim_end_matches('s').to_string() } else { w.to_string() })
+        .collect()
+}
+
+fn same_memory(a: &str, b: &str) -> bool {
+    let set = |s: &str| terms(s).into_iter().collect::<std::collections::HashSet<_>>();
+    let (x, y) = (set(a), set(b));
+    // Número ou negação diferente muda o sentido: não junta.
+    let key = |s: &std::collections::HashSet<String>| {
+        let mut k: Vec<String> = s.iter().filter(|w| w.chars().any(|c| c.is_ascii_digit()) || matches!(w.as_str(), "nao" | "nunca" | "sem")).cloned().collect();
+        k.sort();
+        k
+    };
+    let both = x.intersection(&y).count();
+    a.eq_ignore_ascii_case(b) || (key(&x) == key(&y) && x.len().min(y.len()) >= 4 && both * 100 >= x.union(&y).count() * 82)
+}
+
+/// Procura nas conversas do próprio agente gravadas em disco.
+fn search_history(base_dir: &Path, agent_id: &str, query: &str, conv_id: &str, limit: usize) -> String {
+    let q = terms(query);
+    let mut hits: Vec<(usize, u64, String)> = Vec::new();
+    for f in std::fs::read_dir(base_dir.join("convs")).into_iter().flatten().flatten() {
+        let Ok(raw) = std::fs::read_to_string(f.path()) else { continue };
+        if !raw.contains(agent_id) { continue; }
+        let Ok(c) = serde_json::from_str::<super::AiConversation>(&raw) else { continue };
+        if c.agent_id != agent_id || (!conv_id.is_empty() && c.id != conv_id) { continue; }
+        for m in c.messages.iter().filter(|m| !m.content.trim().is_empty()) {
+            let hay = super::autonomy::fold(&m.content);
+            let n = q.iter().filter(|t| hay.contains(t.as_str())).count();
+            if !q.is_empty() && n == 0 { continue; }
+            // Mostra o trecho em volta do termo, não só o começo.
+            let at = q.iter().filter_map(|t| hay.find(t.as_str())).min().map_or(0, |b| hay[..b].chars().count()).saturating_sub(120);
+            let cut: String = m.content.chars().skip(at).collect();
+            hits.push((n, m.ts, format!("- {} · {} · {} (`{}`): {}", super::scheduler::format_local_short(m.ts),
+                if m.role == "user" { "usuário" } else { "você" }, c.title, c.id, super::truncate_str(cut.trim(), 500))));
+        }
+    }
+    hits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    hits.truncate(limit);
+    if q.is_empty() { hits.sort_by_key(|h| h.1); }
+    if hits.is_empty() { return "Nada encontrado nas suas conversas.".into(); }
+    hits.into_iter().map(|h| h.2).collect::<Vec<_>>().join("\n")
+}
+
 pub fn search_memory_entries(
     entries: &[MemoryEntry],
     query: &str,
     category: Option<&str>,
     limit: usize,
 ) -> Vec<MemoryEntry> {
-    let q_terms: Vec<String> = query
-        .to_ascii_lowercase()
-        .split_whitespace()
-        .filter(|t| !t.is_empty())
-        .map(|s| s.to_string())
-        .collect();
+    let q_terms = terms(query);
     let cat_filter = category.map(|c| c.trim().to_ascii_lowercase()).filter(|c| !c.is_empty());
 
     let mut scored: Vec<(i64, &MemoryEntry)> = entries
@@ -503,7 +553,7 @@ pub fn search_memory_entries(
                 let s = (if m.pinned { 1000 } else { 0 }) + (m.importance as i64) * 100 + (m.updated_at as i64 / 100_000);
                 return Some((s, m));
             }
-            let hay = format!("{} {} {}", m.content, m.tags.join(" "), m.category).to_ascii_lowercase();
+            let hay = super::autonomy::fold(&format!("{} {} {}", m.content, m.tags.join(" "), m.category));
             let mut hits = 0i64;
             for t in &q_terms {
                 if hay.contains(t) {
@@ -548,7 +598,7 @@ pub fn build_agent_system_prompt(
     }
 
     out.push_str(&format!(
-        "Você está em sua **DM privada** com o usuário. Seu cérebro configurado agora é `{}` ({}, esforço `{}`).\n",
+        "Você conversa em particular com o usuário. Seu cérebro configurado agora é `{}` ({}, esforço `{}`).\n",
         if agent.model.is_empty() { "padrão" } else { &agent.model },
         if agent.provider.is_empty() { "padrão" } else { &agent.provider },
         agent.effort
@@ -687,6 +737,8 @@ pub fn build_agent_system_prompt(
     if agent.capabilities.can_consult_team {
         out.push_str("- `agent_team_list` / `agent_consult`: inspecione a equipe (e projetos/modelos) e envie recados ou briefings estruturados para outros agentes.\n");
     }
+    out.push_str("- `agent_watch_manage`: seu radar. Vigia **qualquer app conectado** ou assunto na internet sem gastar tokens e te acorda quando chega novidade. Use quando pedirem \"fica de olho\" ou \"me avisa quando\".\n");
+    out.push_str("- `agent_history_search`: lê e busca nas suas conversas passadas com o usuário, inclusive as paralelas.\n");
     out.push_str("- `agent_schedule_manage`: você pode **criar, listar, editar, pausar/ativar e excluir agendamentos (automações)** nativos do Solas (`action`: `list`, `create`, `update`, `toggle`, `delete`). Suporta `interval`, `daily`, `weekly`, `monthly`, `once` (ou `inMinutes` para daqui a X minutos) e `cron`. Tudo criado aqui aparece imediatamente na aba **Agendados** do Solas!\n");
     if agent.is_right_hand || agent.capabilities.can_manage_team {
         out.push_str("- `agent_team_manage`: **PODER DE GESTÃO DE EQUIPE ATIVO**. Quando o usuário pedir, você pode CRIAR novos agentes especializados (`action: \"create\"`), dar nome, cargo, SOUL detalhado, escolher cérebro/modelo, vincular projetos, definir permissões, editar agentes existentes (`action: \"update\"`) ou removê-los (`action: \"delete\"`). Antes de criar, consulte `agent_team_list` se precisar ver os projetos e modelos conectados!\n");
@@ -714,7 +766,17 @@ pub fn mcp_agent_tools_for(base_dir: &Path, agent_id: &str) -> Vec<Value> {
     let Some(agent) = agents.iter().find(|a| a.id == agent_id) else {
         return Vec::new();
     };
-    let mut tools = Vec::new();
+    let mut tools = vec![super::radar::tool_def(), json!({
+        "name": "agent_history_search",
+        "title": "Search Past Conversations",
+        "description": "Search or read your own past conversations with the user (main chat, parallel chats and automatic runs). Give `query` to search, or `convId` alone to read the latest messages of one conversation.",
+        "annotations": { "readOnlyHint": true },
+        "inputSchema": { "type": "object", "properties": {
+            "query": { "type": "string" },
+            "convId": { "type": "string", "description": "Restrict to one conversation" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 40 }
+        } }
+    })];
 
     if agent.memory_enabled {
         tools.push(json!({
@@ -1112,6 +1174,12 @@ pub fn handle_mcp_agent_tool(
     };
 
     match tool_name {
+        "agent_watch_manage" => Some(super::radar::tool(base_dir, agent_id, args)),
+
+        "agent_history_search" => Some((search_history(
+            base_dir, agent_id, args["query"].as_str().unwrap_or(""), args["convId"].as_str().unwrap_or(""),
+            args["limit"].as_u64().unwrap_or(12).clamp(1, 40) as usize), false)),
+
         "agent_memory_save" => {
             if !agents[idx].memory_enabled {
                 return Some(("A memória está desativada para este agente.".into(), true));
@@ -1539,6 +1607,7 @@ pub fn handle_mcp_agent_tool(
                         created_at: now,
                         updated_at: now,
                         last_active_at: now,
+                        dm_unread: 0,
                     };
                     let new_id_s = new_agent.id.clone();
                     sync_agent_markdown_files(base_dir, &new_agent);
@@ -1680,12 +1749,13 @@ pub fn handle_mcp_agent_tool(
                     };
                     let accounts = load_accounts_json(base_dir);
                     let projects = load_projects_json(base_dir);
+                    // Vazio = usa sempre o cérebro atual do agente dono
                     let (acc_id, model) = if args.get("model").is_some() || args.get("accountId").is_some() {
                         resolve_model_from_accounts(&accounts, args["accountId"].as_str(), args["model"].as_str())
                             .map(|(a, _, m)| (a, m))
-                            .unwrap_or_else(|| (actor.account_id.clone(), actor.model.clone()))
+                            .unwrap_or_default()
                     } else {
-                        (actor.account_id.clone(), actor.model.clone())
+                        Default::default()
                     };
                     let project_id = args["projectId"]
                         .as_str()
@@ -1703,6 +1773,7 @@ pub fn handle_mcp_agent_tool(
                         prompt,
                         enabled,
                         schedule: spec,
+                        agent_id: actor.id.clone(),
                         account_id: acc_id,
                         model: model.clone(),
                         effort: args["effort"].as_str().unwrap_or(&actor.effort).trim().to_string(),
@@ -1729,7 +1800,7 @@ pub fn handle_mcp_agent_tool(
                     tasks.insert(0, task);
                     super::scheduler::save_schedules(base_dir, &tasks);
                     write_sync_signal(base_dir, agent_id, "schedule_create", &format!("{} criou o agendamento \"{}\"", actor.name, name));
-                    Some((format!("Agendamento **{}** (`{}`) criado em **Agendados**! Próxima execução: {} · modelo `{}`.", name, tid, next_lbl, model), false))
+                    Some((format!("Agendamento **{}** (`{}`) criado em **Agendados**! Próxima execução: {} · modelo `{}`.", name, tid, next_lbl, if model.is_empty() { &actor.model } else { &model }), false))
                 }
                 "update" => {
                     let q = args["scheduleId"].as_str().unwrap_or("").trim();
@@ -1786,5 +1857,21 @@ pub fn handle_mcp_agent_tool(
         }
 
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    #[test]
+    fn accents_plural_and_near_duplicates() {
+        let mut l = Vec::new();
+        let mut add = |t: &str| { add_memory_entry(&mut l, "fact", t, vec![], 3, false, "x", "x", 10); };
+        add("Caio fecha o relatório semanal na sexta");
+        add("O Caio fecha o relatorio semanal na sexta.");
+        add("Caio não fecha o relatório semanal na sexta");
+        assert_eq!(l.len(), 2);
+        assert_eq!(search_memory_entries(&l, "relatorios", None, 5).len(), 2);
     }
 }

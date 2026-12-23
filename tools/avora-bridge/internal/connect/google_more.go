@@ -54,6 +54,8 @@ func explainGoogle(tool string, err error) error {
 	switch {
 	case strings.Contains(api.Body, "SERVICE_DISABLED") || strings.Contains(api.Body, "has not been used") || strings.Contains(api.Body, "is disabled"):
 		return fmt.Errorf("a %s está desligada no projeto do Google Cloud do dono: ele ativa em console.cloud.google.com → APIs e serviços → Biblioteca → %s → Ativar, e tenta de novo em 1 minuto", name, name)
+	case strings.Contains(api.Body, "insufficientFilePermissions") || strings.Contains(api.Body, "cannotTrash") || strings.Contains(api.Body, "cannotDelete"):
+		return errors.New("o arquivo não é desta conta (foi compartilhado por outra pessoa ou está num Drive compartilhado sem permissão de organizador): só o dono pode mandar para a lixeira; tente com a conta dona ou peça ao dono")
 	case strings.Contains(api.Body, "insufficient") || strings.Contains(api.Body, "INSUFFICIENT") || strings.Contains(api.Body, "PERMISSION_DENIED") && strings.Contains(api.Body, "scope"):
 		return errors.New("o Google ainda não deu ao Avora a permissão para isso (a conexão é anterior a ela, ou a caixa ficou desmarcada); o dono reconecta o Google em Plugins e marca todas as caixas")
 	}

@@ -405,6 +405,14 @@ func (m *MCPApp) token(ctx context.Context, env *Env, force bool) (string, error
 		mcp.Registration{ClientID: c.Extra["client_id"], ClientSecret: c.Extra["client_secret"]}, env.now())
 	var g *mcp.GrantError
 	if errors.As(err, &g) {
+		if m.Kind == "elevenlabs" {
+			switch g.Code {
+			case "invalid_grant", "invalid_client", "unauthorized_client":
+				return "", &AuthError{Msg: "A ElevenLabs recusou a renovação. Reconecte a conta em Conexões."}
+			default:
+				return "", errors.New("A ElevenLabs não renovou o acesso agora. Tente novamente em instantes.")
+			}
+		}
 		return "", &AuthError{Msg: "o " + m.Name + " não renovou o acesso do Avora; reconecte em Plugins"}
 	}
 	if err != nil {
@@ -619,7 +627,24 @@ func (m *MCPApp) BeginAuth(ctx context.Context, redirect, state, verifier string
 		return "", nil, fmt.Errorf("o %s não oferece login de um clique para apps como o Avora", m.Name)
 	}
 	if m.Scope != "" {
-		md.Scope = m.Scope
+		advertised := md.Scope
+		if m.Kind == "elevenlabs" {
+			var all []string
+			seen := map[string]bool{}
+			for _, s := range append(strings.Fields(advertised), md.SupportedScopes...) {
+				if s != "" && !seen[s] {
+					seen[s] = true
+					all = append(all, s)
+				}
+			}
+			if len(all) > 0 {
+				md.Scope = strings.Join(all, " ")
+			} else {
+				md.Scope = m.Scope
+			}
+		} else {
+			md.Scope = m.Scope
+		}
 	}
 	reg, err := mcp.Register(ctx, m.HTTP, md, redirect)
 	if err != nil {

@@ -14,7 +14,7 @@ const AiUI = (() => {
     shellBuilt: false,
     sideCollapsed: false,
     searchOpen: false,
-    view: 'chat', // 'chat' | 'schedules' | 'connections' | 'settings'
+    view: 'chat', // 'chat' | 'schedules' | 'skills' | 'connections' | 'settings'
 
     accounts: [],
     projects: [],
@@ -28,6 +28,16 @@ const AiUI = (() => {
     schedExpandedRuns: new Set(),
     schedModal: null,
     schedConfirmDel: '',
+    skills: [],
+    externalSkills: [],
+    skillsScanning: false,
+    skillsMigratingPath: '',
+    skillsMigratingAll: false,
+    skillQuery: '',
+    skillFilter: 'all',
+    skillExtFilter: 'all',
+    skillModal: null,
+    skillConfirmDel: '',
     activeAgentId: '',
     agentModal: null,
     agentBrain: null,
@@ -51,6 +61,12 @@ const AiUI = (() => {
     ultraEfficient: false,
 
     runningConvs: new Set(),
+    questions: new Map(), // id da solicitação → pergunta e rascunho enquanto a IA aguarda
+    ctxCompacting: new Set(),
+    rotationDisabled: new Set(),
+    projectSkills: [],
+    projectSkillsKey: '',
+    projectSkillsReq: { key: '', at: 0 },
     expandedShowAll: new Set(),
     searchQuery: '',
     atBottom: true,
@@ -72,10 +88,14 @@ const AiUI = (() => {
 
     popoverEl: null,
     popoverKind: null, // 'model' | 'quota' | 'perm' | 'effort'
+    mention: null, // { el, trigger, query, anchorNode, startOffset, endOffset, items, activeIdx }
     modalEl: null,
     ctxEl: null,
 
     pendingAttachments: [],
+    draftAttachments: new Map(),
+    savedDrafts: new Map(),
+    queues: new Map(),
     dragDepth: 0,
     lightbox: null,
     loadedImgUrls: new Set(),
@@ -88,8 +108,10 @@ const AiUI = (() => {
   let quotaTimer = 0;
   let schedTickTimer = 0;
   let streamRaf = 0;
+  let streamTimer = 0;
+  let lastStreamFlush = 0;
   let dirtyMsgIds = new Set();
-  let beamRaf = 0, beamDist = 0, beamVel = 0, beamLastTs = 0, beamFocused = false;
+  let beamAnims = [], beamSize = '', beamFocused = false;
 
   const PERM_MODES = [
     { id: 'agent', label: 'Agente', desc: 'Executa comandos e manipula arquivos no PC', icon: ICONS.terminal },
@@ -127,8 +149,8 @@ const AiUI = (() => {
   }
 
   function aiSend(op, extra = {}) { send({ t: 'ai', op, ...extra }); }
-  function providerIcon(p) { return p === 'codex' ? ICONS.codex : p === 'antigravity' ? ICONS.antigravity : ICONS.claude; }
-  function providerTitle(p) { return p === 'codex' ? 'OpenAI Codex' : p === 'antigravity' ? 'Antigravity' : 'Claude Code'; }
+  function providerIcon(p) { if (p === 'lmstudio') return ICONS.cpu; return p === 'codex' ? ICONS.codex : p === 'antigravity' ? ICONS.antigravity : ICONS.claude; }
+  function providerTitle(p) { if (p === 'lmstudio') return 'LM Studio'; return p === 'codex' ? 'OpenAI Codex' : p === 'antigravity' ? 'Antigravity' : 'Claude Code'; }
 
   function quotaColor(pct) {
     if (pct == null || Number.isNaN(pct)) return 'var(--ai-text3)';
@@ -233,17 +255,16 @@ const AiUI = (() => {
     return /^data:image\//i.test(String(s || '').trim());
   }
 
-  function resolveImageTarget(rawTarget) {
+  function resolveMediaTarget(rawTarget) {
     const t = String(rawTarget || '').trim().replace(/^<|>$/g, '').trim();
     if (!t) return null;
     if (isRemoteUrl(t)) return { source: 'url', src: t, url: t };
-    if (isDataImageUri(t)) return { source: 'data', src: t, url: t };
+    if (isDataImageUri(t) || /^data:(audio|video)\//i.test(t)) return { source: 'data', src: t, url: t };
     const norm = normalizeLocalPath(t);
     if (isAbsoluteWinPath(norm)) {
       return { source: 'local', src: norm, url: aiMediaUrl(norm) };
     }
-    // Caminho relativo resolvido pela pasta da conversa
-    if (!t.startsWith('#') && !t.includes('://') && /\.(png|jpe?g|jfif|webp|gif|bmp|svg|avif|ico|tiff?)$/i.test(t.split(/[?#]/)[0])) {
+    if (!t.startsWith('#') && !t.includes('://') && /\.(png|jpe?g|jfif|webp|gif|bmp|svg|avif|ico|tiff?|mp3|wav|ogg|opus|m4a|aac|flac|weba|mp4|m4v|webm|mov|ogv|glb|gltf|obj|stl|ply|csv|tsv)$/i.test(t.split(/[?#]/)[0])) {
       const base = (effectiveCwd() || '').replace(/[\\/]+$/, '');
       if (base) {
         const joined = `${base}\\${t.replace(/^\.[\\/]/, '').replace(/\//g, '\\')}`;
@@ -253,8 +274,14 @@ const AiUI = (() => {
     return null;
   }
 
+  function resolveImageTarget(rawTarget) {
+    return resolveMediaTarget(rawTarget);
+  }
+
   function aiMediaUrl(localPath) {
-    return `/__ai-media/${encodeBase64UrlUtf8(normalizeLocalPath(localPath))}`;
+    // ?v= muda a cada turno: arquivo sobrescrito (mesmo caminho) não reaproveita a prévia antiga do cache.
+    const v = AI.activeConv?.messages?.length || 0;
+    return `/__ai-media/${encodeBase64UrlUtf8(normalizeLocalPath(localPath))}?v=${v}`;
   }
 
   function mediaDedupeKey(source, src) {
@@ -357,6 +384,7 @@ const AiUI = (() => {
   function openLightbox(items, startIdx = 0) {
     if (!lightboxEl || !items || !items.length) return;
     closePopover();
+    closeMentionMenu();
     closeCtx();
     AI.lightbox = {
       items,
@@ -565,7 +593,28 @@ const AiUI = (() => {
     return (acc.models || []).find((m) => m.id === modelId) || (acc.models || [])[0] || null;
   }
 
+  function localStatus(acc) {
+    if (acc.status === 'checking') return '…';
+    if (acc.status === 'empty') return 'Vazio';
+    if (acc.status !== 'connected') return acc.statusDetail?.includes('protegido') ? 'Token' : 'Off';
+    if (acc.models.some(m => m.local?.loaded)) return 'Pronto';
+    return acc.models.some(m => m.badge === 'Disponível') ? 'Online' : 'Ocioso';
+  }
+
+  function unavailableLocal() {
+    const a = findAccount(AI.selectedAccountId);
+    if (!a && AI.selectedAccountId?.startsWith('lmstudio-')) return true;
+    return a?.provider === 'lmstudio' && (a.status !== 'connected' || !a.models.some(m => m.id === AI.selectedModel));
+  }
+
   function ensureSelection() {
+    // Uma queda do servidor local nunca deve redirecionar o rascunho para a nuvem.
+    const local = findAccount(AI.selectedAccountId);
+    if (!local && AI.selectedAccountId?.startsWith('lmstudio-')) return;
+    if (local?.provider === 'lmstudio') {
+      if (!AI.selectedModel && local.models.length) AI.selectedModel = local.models[0].id;
+      return;
+    }
     const conn = connectedAccounts();
     if (!conn.length) { AI.selectedAccountId = ''; AI.selectedModel = ''; return; }
     let acc = conn.find((a) => a.id === AI.selectedAccountId);
@@ -583,7 +632,9 @@ const AiUI = (() => {
     const resolved = resolveEffortForModel(mdl, AI.activeConv?.effort || AI.draftEffort || mdl?.defaultEffort || '');
     const effId = resolved.current ? resolved.current.id : '';
     if (effId) AI.draftEffort = effId;
-    if (saveDefault) {
+    // Dentro de uma conversa, a troca vale só para ela (não sobrescreve o padrão das novas conversas).
+    if (!AI.activeConv) rememberSel();
+    if (saveDefault && !AI.activeConv) {
       settings.aiLastAccount = AI.selectedAccountId;
       settings.aiLastModel = AI.selectedModel;
       if (effId) settings.aiLastEffort = effId;
@@ -642,7 +693,14 @@ const AiUI = (() => {
     drawerEl.classList.toggle('docked', isDocked());
     drawerEl.classList.toggle('narrow', w < 800);
     drawerEl.classList.toggle('tiny', w < 600);
-    drawerEl.classList.toggle('side-collapsed', AI.sideCollapsed || (w < 600 && !AI._tinySideOpen));
+    drawerEl.classList.toggle('side-collapsed', w < 600 ? !AI._tinySideOpen : AI.sideCollapsed);
+    const collapsed = drawerEl.classList.contains('side-collapsed');
+    if (refs.side) refs.side.inert = collapsed;
+    if (refs.toggleSideBtn) {
+      refs.toggleSideBtn.title = collapsed ? 'Mostrar barra lateral' : 'Ocultar barra lateral';
+      refs.toggleSideBtn.setAttribute('aria-expanded', String(!collapsed));
+    }
+    if (typeof AiReader !== 'undefined' && AiReader.isOpen()) AiReader.syncLayout();
   }
 
   function ensureDom() {
@@ -691,59 +749,59 @@ const AiUI = (() => {
     const btn = $('#b-ai');
     if (!btn) return;
     const isBusy = AI.runningConvs.size > 0 || AI.runningScheduleIds.size > 0 || !!AI.authLive || !!AI.connAuthLive;
+    const hasConn = connectedAccounts().length > 0 || (!AI.booted && !!BOOT.aiHasAccounts);
     btn.classList.toggle('open', AI.open);
-    btn.classList.toggle('connected', connectedAccounts().length > 0 && !isBusy);
+    btn.classList.toggle('connected', hasConn && !isBusy);
     btn.classList.toggle('busy', isBusy);
+    const awaiting = Array.from(AI.questions.values()).some((q) => !q.thread?.childId);
+    btn.classList.toggle('awaiting', awaiting);
+    btn.setAttribute('aria-label', awaiting ? 'Área de IA · Aguardando sua resposta' : 'Área de IA');
   }
 
   /* ───────────────────────────── animação orbital do outline do composer ───────────────────────────── */
 
   function stopBeamLoop() {
-    if (beamRaf) { cancelAnimationFrame(beamRaf); beamRaf = 0; }
-    beamLastTs = 0;
+    for (const a of beamAnims) a.pause();
+  }
+
+  function beamShouldRun() {
+    return AI.open
+      && !!refs.composer
+      && !refs.questionSlot?.firstElementChild
+      && !document.hidden
+      && !['unfocused', 'intray', 'eco', 'reduce'].some((c) => body.classList.contains(c));
+  }
+
+  // O brilho anda só por transform (WAAPI): roda no compositor e não trava com a UI ocupada.
+  function layoutBeam() {
+    const w = refs.composer.offsetWidth, hh = refs.composer.offsetHeight;
+    if (!w || !hh) return false;
+    const size = `${w}x${hh}`;
+    if (size === beamSize) return true;
+    beamSize = size;
+    // Trechos proporcionais a cada lado: velocidade igual em todo o contorno.
+    const half = w + hh, at = (x, y, offset) => ({ transform: `translate3d(${x}px, ${y}px, 0)`, offset });
+    const frames = [at(0, 0, 0), at(w, 0, w / half / 2), at(w, hh, .5), at(0, hh, .5 + w / half / 2), at(0, 0, 1)];
+    if (beamAnims.length) for (const a of beamAnims) a.effect.setKeyframes(frames);
+    else {
+      beamAnims = [...refs.composer.querySelectorAll('.ai-beam > i')].map((el) => el.animate(frames, { duration: 10500, iterations: Infinity }));
+      new ResizeObserver(() => layoutBeam()).observe(refs.composer);
+    }
+    return true;
   }
 
   function startBeamLoop() {
-    if (beamRaf || !AI.open || !refs.composer) return;
-    beamLastTs = performance.now();
-    const step = (ts) => {
-      beamRaf = 0;
-      if (!AI.open || !refs.composer) return;
-      const dt = Math.min(0.05, Math.max(0.001, (ts - beamLastTs) / 1000));
-      beamLastTs = ts;
-
-      if (body.classList.contains('reduce')) {
-        refs.composer.style.setProperty('--beam-x', '24%');
-        refs.composer.style.setProperty('--beam-y', '0%');
-        return;
-      }
-
-      const w = refs.composer.offsetWidth || 680;
-      const h = refs.composer.offsetHeight || 90;
-      const perim = 2 * (w + h);
-
-      // Velocidade suave ao longo do perímetro: calma em repouso (~10.5s/volta), viva e rápida no foco (~3.4s/volta)
-      const targetVel = perim / (beamFocused ? 3.4 : 10.5);
-      if (!beamVel) beamVel = targetVel;
-      beamVel += (targetVel - beamVel) * Math.min(1, dt * 5.5);
-      beamDist = (beamDist + beamVel * dt) % perim;
-
-      // Caminha a posição exata (x%, y%) nos 4 lados do retângulo — tamanho e velocidade 100% uniformes!
-      let xp = 0, yp = 0;
-      if (beamDist < w) {
-        xp = (beamDist / w) * 100; yp = 0;
-      } else if (beamDist < w + h) {
-        xp = 100; yp = ((beamDist - w) / h) * 100;
-      } else if (beamDist < 2 * w + h) {
-        xp = (1 - (beamDist - w - h) / w) * 100; yp = 100;
-      } else {
-        xp = 0; yp = (1 - (beamDist - 2 * w - h) / h) * 100;
-      }
-      refs.composer.style.setProperty('--beam-x', `${xp.toFixed(2)}%`);
-      refs.composer.style.setProperty('--beam-y', `${yp.toFixed(2)}%`);
-      beamRaf = requestAnimationFrame(step);
-    };
-    beamRaf = requestAnimationFrame(step);
+    if (!beamShouldRun() || !layoutBeam()) { stopBeamLoop(); return; }
+    // Calmo em repouso (~10,5 s por volta), vivo ao digitar ou com a IA respondendo (~3,4 s).
+    const live = beamFocused || AI.runningConvs.size > 0;
+    const rate = live ? 3.1 : 1;
+    // Em degraus de ~60 e ~30 qps: um monitor de 180 Hz faria a GPU recompor a janela 180 vezes por segundo.
+    const easing = live ? 'steps(200)' : 'steps(315)';
+    for (const a of beamAnims) {
+      if (a.effect.getTiming().easing !== easing) a.effect.updateTiming({ easing });
+      if (a.playbackRate !== rate) a.updatePlaybackRate(rate);
+      if (a.playState !== 'running') a.play();
+    }
   }
 
   function syncAiDropRect() {
@@ -773,24 +831,31 @@ const AiUI = (() => {
     BlurSync.kick(320);
     renderRailButton();
     startBeamLoop();
-    requestAnimationFrame(() => { syncAiDropRect(); warmDropRippleCanvas(); });
-    setTimeout(() => { syncAiDropRect(); resizeDropRipple(); }, 280);
+    requestAnimationFrame(() => { syncAiDropRect(); });
+    setTimeout(() => { syncAiDropRect(); }, 280);
+    // Compila o efeito de soltar com a interface parada: no 1º arrasto ele custava ~100 ms.
+    setTimeout(() => requestIdleCallback(() => {
+      if (!AI.open || dropRipple.gl || AI.dragDepth || body.classList.contains('reduce')) return;
+      warmDropRippleCanvas();
+      if (!refs.bodyArea.classList.contains('dragover')) releaseDropRippleFX();
+    }, { timeout: 2000 }), 700);
 
-    if (!AI.booted) { AI.booted = true; aiSend('init'); }
+    if (!AI.booted) { AI.booted = true; aiSend('init'); aiSend('serverGet'); }
     else aiSend('refreshAllQuotas', { force: false });
-    setTimeout(() => refs.input?.focus(), 140);
+    setTimeout(() => (refs.questionSlot?.firstElementChild || refs.input)?.focus(), 140);
   }
 
   function close({ silent = false } = {}) {
     if (!AI.open) return;
     stopBeamLoop();
-    if (dropRipple.raf) { cancelAnimationFrame(dropRipple.raf); dropRipple.raf = 0; }
-    dropRipple.waves = [];
+    releaseDropRippleFX();
     if (schedTickTimer) { clearInterval(schedTickTimer); schedTickTimer = 0; }
     closePopover();
+    closeMentionMenu();
     closeCtx();
     closeModal();
     closeLightbox();
+    if (typeof AiReader !== 'undefined') AiReader.close({ silent: true });
     AI.open = false;
     send({ t: 'aiDropRect', on: false });
     drawerEl?.classList.remove('open');
@@ -815,7 +880,14 @@ const AiUI = (() => {
     Sound.play('toggle');
     requestAnimationFrame(syncAiDropRect);
     setTimeout(syncAiDropRect, 260);
+    if (typeof AiReader !== 'undefined' && AiReader.isOpen()) {
+      requestAnimationFrame(() => AiReader.syncLayout());
+      setTimeout(() => AiReader.syncLayout(), 260);
+    }
   }
+  AI.ensureDocked = () => {
+    if (AI.open && !isDocked()) toggleDock();
+  };
 
   /* ───────────────────────────── SVG Circular Quota Ring ───────────────────────────── */
 
@@ -846,10 +918,7 @@ const AiUI = (() => {
       onclick: () => startNewChat(),
     }, svg(ICONS.penLine), h('span', null, 'Nova conversa'));
 
-    const searchBtn = h('button.ai-mini-ib', {
-      title: 'Buscar conversas (Ctrl+F)',
-      onclick: () => toggleSearch(),
-    }, svg(ICONS.search));
+    const searchBtn = UI.iconButton(ICONS.search, { label: 'Buscar conversas (Ctrl+F)', onClick: () => toggleSearch() });
 
     const sideTop = h('div.ai-side-top', null, composeBtn, searchBtn);
 
@@ -858,16 +927,26 @@ const AiUI = (() => {
       title: 'Tarefas agendadas e automações recorrentes',
       onclick: () => setView(AI.view === 'schedules' ? 'chat' : 'schedules'),
     }, svg(ICONS.calendarClock), h('span', null, 'Agendados'), schedNavBadge);
+    const skillsNavBadge = h('span.ai-nav-badge', { hidden: true }, '0');
+    const skillsNavBtn = h('button.ai-nav-btn', {
+      title: 'Skills universais para todos os agentes e provedores',
+      onclick: () => setView(AI.view === 'skills' ? 'chat' : 'skills'),
+    }, svg(ICONS.sparkles), h('span', null, 'Skills'), skillsNavBadge);
     const connNavBadge = h('span.ai-nav-badge', { hidden: true }, '0');
     const connNavBtn = h('button.ai-nav-btn', {
       title: 'Gerenciar conexões, MCPs e plugins',
       onclick: () => setView(AI.view === 'connections' ? 'chat' : 'connections'),
     }, svg(ICONS.plug), h('span', null, 'Conexões'), connNavBadge);
+    const srvNavDot = h('span.ai-srv-dot', { hidden: true });
+    const srvNavBtn = h('button.ai-nav-btn', {
+      title: 'Servidor próprio / VPS para o Solas AI Hub',
+      onclick: () => setView(AI.view === 'server' ? 'chat' : 'server'),
+    }, svg(ICONS.server), h('span', null, 'Servidor'), srvNavDot);
     const setNavBtn = h('button.ai-nav-btn', {
       title: 'Instruções e configurações dos agentes',
       onclick: () => setView(AI.view === 'settings' ? 'chat' : 'settings'),
     }, svg(ICONS.sliders), h('span', null, 'Configurações'));
-    const sideNav = h('div.ai-side-nav', null, schedNavBtn, connNavBtn, setNavBtn);
+    const sideNav = h('div.ai-side-nav', null, schedNavBtn, skillsNavBtn, connNavBtn, srvNavBtn, setNavBtn);
 
     const refreshBtn = h('button.ai-mini-ib', {
       title: 'Atualizar quotas',
@@ -891,20 +970,57 @@ const AiUI = (() => {
       gaugeStrip,
     );
 
-    const searchInput = h('input', {
-      type: 'text',
+    const searchField = UI.field({
       placeholder: 'Buscar…',
-      spellcheck: 'false',
-      oninput: (e) => { AI.searchQuery = e.target.value; renderConvList(); },
-      onkeydown: (e) => { if (e.key === 'Escape') { toggleSearch(false); e.stopPropagation(); } },
+      onInput: value => {
+        AI.searchQuery = value;
+        convList.scrollTop = 0;
+        renderConvList();
+      },
     });
-    const searchWrap = h('div.ai-search-wrap', { hidden: true },
-      h('div.ai-search', null, svg(ICONS.search), searchInput),
-    );
-
+    const searchInput = searchField.input;
+    searchInput.setAttribute('aria-label', 'Buscar por título, prévia, projeto ou agente');
+    const searchFilter = UI.select([
+      ['all', 'Todas'], ['waiting', 'Aguardando resposta'], ['running', 'Em andamento'],
+      ['queued', 'Com fila'], ['draft', 'Com rascunho'], ['pinned', 'Fixadas'], ['thread', 'Threads'],
+    ], 'all', () => {
+      convList.scrollTop = 0;
+      renderConvList();
+      queueMicrotask(() => searchInput.focus());
+    }, { label: 'Filtrar conversas' });
+    searchFilter.prepend(svg(ICONS.sliders));
+    const searchCount = h('span.ai-search-count', { role: 'status' });
+    const searchWrap = h('div.ai-search-wrap', { hidden: true }, searchField, searchFilter, searchCount);
+    sideTop.insertBefore(searchWrap, searchBtn);
     const convList = h('div.ai-conv-list');
+    const resultSelector = '.ai-conv-row:not(.ai-search-parent), .ai-ag-row';
+    searchInput.addEventListener('keydown', e => {
+      if (e.isComposing) return;
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        toggleSearch(false);
+      } else if (['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) {
+        e.preventDefault();
+        const rows = convList.querySelectorAll(resultSelector);
+        if (e.key === 'Enter') rows[0]?.click();
+        else rows[e.key === 'ArrowDown' ? 0 : rows.length - 1]?.focus();
+      }
+    });
+    convList.addEventListener('keydown', e => {
+      if (!e.target.matches('.ai-conv-row, .ai-ag-row')) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.target.click();
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const rows = [...convList.querySelectorAll('.ai-conv-row, .ai-ag-row')];
+        const next = rows.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1);
+        if (next < 0 && AI.searchOpen) searchInput.focus();
+        else rows[next]?.focus();
+      }
+    });
     const manageCount = null;
-    const side = h('aside.ai-side', null, sideTop, sideNav, quotaDock, searchWrap, convList);
+    const side = h('aside.ai-side', null, sideTop, sideNav, quotaDock, convList);
 
     // ── Área Principal ──
     const topBar = h('header.ai-topbar');
@@ -912,7 +1028,7 @@ const AiUI = (() => {
     const feedInner = h('div.ai-feed-inner');
     const feed = h('div.ai-feed', {
       onscroll: () => {
-        const dist = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
+        const dist = (DM.on() ? DM.bottom() : feed.scrollHeight - feed.clientHeight) - feed.scrollTop;
         AI.atBottom = dist < 64;
         jumpBtn.classList.toggle('show', !AI.atBottom && !!AI.activeConv?.messages?.length);
       },
@@ -925,37 +1041,58 @@ const AiUI = (() => {
 
     const feedWrap = h('div.ai-feed-wrap', null, feed, jumpBtn);
 
-    const textarea = h('textarea.ai-input', {
-      rows: '1',
-      placeholder: 'Escreva uma mensagem…',
-      oninput: () => { autoSizeInput(); updateSendButtonState(); },
-      onfocus: () => { beamFocused = true; composer.classList.add('focused'); },
-      onblur: () => { beamFocused = false; composer.classList.remove('focused'); },
-      onkeydown: (e) => {
-        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSubmit(); }
+    const textarea = h('div.ai-input', {
+      contentEditable: 'true',
+      role: 'textbox',
+      'aria-multiline': 'true',
+      spellcheck: 'true',
+      dataset: { placeholder: 'Escreva uma mensagem… (@ conexões · / skills)' },
+      oninput: () => { syncInputEmptyClass(); updateSendButtonState(); checkMentionTrigger(); saveDraftSoon(); },
+      onkeyup: (e) => {
+        if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) checkMentionTrigger();
       },
+      onclick: () => checkMentionTrigger(),
+      onfocus: () => { beamFocused = true; composer.classList.add('focused'); startBeamLoop(); },
+      onblur: () => { beamFocused = false; composer.classList.remove('focused'); startBeamLoop(); },
+      onkeydown: (e) => handleComposerKeydown(e),
       onpaste: (e) => {
         const items = e.clipboardData?.items;
-        if (!items) return;
         const files = [];
-        for (const it of items) {
-          if (it.kind === 'file') {
-            const f = it.getAsFile();
-            if (f) files.push(f);
+        if (items) {
+          for (const it of items) {
+            if (it.kind === 'file') {
+              const f = it.getAsFile();
+              if (f) files.push(f);
+            }
           }
         }
         if (files.length) {
           e.preventDefault();
           for (const f of files) stageDroppedFile(f);
+          return;
+        }
+        e.preventDefault();
+        const plain = e.clipboardData?.getData('text/plain') || '';
+        if (plain) {
+          insertTextAtCaret(plain);
+          syncInputEmptyClass();
+          updateSendButtonState();
+          checkMentionTrigger();
         }
       },
     });
     const compBar = h('div.ai-comp-bar');
-    const composerInner = h('div.ai-composer-inner', null, textarea, compBar);
-    const composer = h('div.ai-composer', null, composerInner);
+    const voiceBar = h('div.ai-voice', { hidden: true });
+    const composerInner = h('div.ai-composer-inner', null, textarea, compBar, voiceBar);
+    const composer = h('div.ai-composer', null,
+      h('span.ai-beam', { 'aria-hidden': 'true' }, h('i')), composerInner,
+      h('span.ai-beam.ring', { 'aria-hidden': 'true' }, h('i')));
     const attachTray = h('div.ai-attach-tray', { hidden: true });
     const onboardSlot = h('div');
-    const composerWrap = h('div.ai-composer-wrap', null, attachTray, composer, onboardSlot);
+    const questionSlot = h('div.ai-question-slot', { 'aria-live': 'polite' });
+    const queueSlot = h('div.ai-queue', { 'aria-live': 'polite' });
+    const replySlot = h('div.dm-reply-slot');
+    const composerWrap = h('div.ai-composer-wrap', null, questionSlot, queueSlot, attachTray, replySlot, composer, onboardSlot);
 
     const dropOverlay = h('div.ai-drop-overlay', { 'aria-hidden': 'true' },
       h('div.ai-drop-card', null,
@@ -993,6 +1130,12 @@ const AiUI = (() => {
       refs.input?.focus();
     };
     AI._triggerDropFeedback = triggerDropFeedback;
+    AI._nativeDrag = (on) => {
+      if (!on) { clearDragVisual(); return; }
+      bodyArea.classList.add('dragover');
+      composer.classList.add('dragover');
+      warmDropRippleCanvas();
+    };
     const handleDroppedFiles = (e, files) => {
       if (!files.length) return;
       triggerDropFeedback(e.clientX, e.clientY);
@@ -1094,25 +1237,28 @@ const AiUI = (() => {
     );
 
     const schedPage = h('div.ai-conn-page.ai-sched-page', { hidden: true }, h('div.ai-conn-inner'));
+    const skillsPage = h('div.ai-conn-page.ai-skills-page', { hidden: true }, h('div.ai-conn-inner'));
     const setPage = h('div.ai-conn-page', { hidden: true }, h('div.ai-conn-inner'));
-    const main = h('section.ai-main', null, topBar, bodyArea, schedPage, connPage, setPage);
+    const srvPage = h('div.ai-conn-page', { hidden: true }, h('div.ai-conn-inner'));
+    const main = h('section.ai-main', null, topBar, bodyArea, schedPage, skillsPage, connPage, srvPage, setPage);
     const shell = h('div.ai-shell', null, side, main);
 
     drawerEl.append(shell, attachResizeHandle());
 
     refs = {
-      side, schedNavBtn, schedNavBadge, connNavBtn, connNavBadge, searchBtn, searchWrap, searchInput, gaugeStrip, refreshBtn, convList, manageCount,
-      main, topBar, bodyArea, feed, feedInner, jumpBtn, attachTray, dropOverlay, dropRippleCanvas, composer, input: textarea, compBar, onboardSlot,
-      schedPage, connPage, connTopSlot, connSearchInput, connCatsEl, connCatalogEl, connDetectEl, connCustomEl,
-      setPage, setNavBtn,
+      side, schedNavBtn, schedNavBadge, skillsNavBtn, skillsNavBadge, connNavBtn, connNavBadge, searchBtn, searchWrap, searchInput, searchField, searchFilter, searchCount, gaugeStrip, refreshBtn, convList, manageCount,
+      main, topBar, bodyArea, feed, feedInner, jumpBtn, attachTray, dropOverlay, dropRippleCanvas, questionSlot, queueSlot, composer, replySlot, input: textarea, compBar, voiceBar, onboardSlot,
+      schedPage, skillsPage, connPage, connTopSlot, connSearchInput, connCatsEl, connCatalogEl, connDetectEl, connCustomEl,
+      setPage, setNavBtn, srvPage, srvNavBtn, srvNavDot,
     };
 
-    initDropRippleFX(dropRippleCanvas);
+    syncLayoutVars();
+    dropRipple.canvas = dropRippleCanvas;
     if (typeof ResizeObserver !== 'undefined') {
       new ResizeObserver(() => {
         if (AI.open) {
           syncAiDropRect();
-          warmDropRippleCanvas();
+          if (dropRipple.gl) resizeDropRipple();
         }
       }).observe(drawerEl);
     }
@@ -1278,10 +1424,27 @@ void main() {
     if (!canvas._rippleLossHooked) {
       canvas._rippleLossHooked = true;
       canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); dropRipple.gl = null; dropRipple.warmed = false; });
-      canvas.addEventListener('webglcontextrestored', () => initDropRippleFX(canvas));
+      canvas.addEventListener('webglcontextrestored', () => { if (dropRipple.waves.length) initDropRippleFX(canvas); });
     }
     dropRipple.warmed = false;
-    warmDropRippleCanvas();
+  }
+
+  function releaseDropRippleFX(hard = false) {
+    if (dropRipple.raf) { cancelAnimationFrame(dropRipple.raf); dropRipple.raf = 0; }
+    if (dropRipple.idleTimer) { clearTimeout(dropRipple.idleTimer); dropRipple.idleTimer = 0; }
+    dropRipple.waves = [];
+    dropRipple.warmed = false;
+    if (hard && dropRipple.gl) {
+      try { dropRipple.gl.getExtension('WEBGL_lose_context')?.loseContext(); } catch {}
+      dropRipple.gl = null;
+    } else if (dropRipple.gl) {
+      dropRipple.gl.clearColor(0, 0, 0, 0);
+      dropRipple.gl.clear(dropRipple.gl.COLOR_BUFFER_BIT);
+    }
+    if (dropRipple.canvas) {
+      dropRipple.canvas.width = 0;
+      dropRipple.canvas.height = 0;
+    }
   }
 
   function resizeDropRipple() {
@@ -1300,8 +1463,9 @@ void main() {
     return true;
   }
 
-  // Pré-aquece o buffer e o pipeline do shader na GPU ao abrir o painel (zero hitch no 1º drop!)
+  // Pré-aquece o buffer e o pipeline do shader na GPU sob demanda (durante drag/drop)
   function warmDropRippleCanvas() {
+    if (!dropRipple.gl && dropRipple.canvas) initDropRippleFX(dropRipple.canvas);
     const gl = dropRipple.gl;
     if (!gl || !resizeDropRipple() || dropRipple.warmed) return;
     dropRipple.warmed = true;
@@ -1318,6 +1482,10 @@ void main() {
 
   function fireDropRipple(clientX, clientY) {
     if (!refs.bodyArea) return;
+    if (!document.body.classList.contains('reduce') && !dropRipple.gl && dropRipple.canvas) {
+      initDropRippleFX(dropRipple.canvas);
+      resizeDropRipple();
+    }
     const rect = dropRipple.rect || refs.bodyArea.getBoundingClientRect();
     const x = clamp(clientX - rect.left, 0, rect.width || 1);
     const y = clamp(clientY - rect.top, 0, rect.height || 1);
@@ -1329,6 +1497,7 @@ void main() {
       return;
     }
 
+    if (dropRipple.idleTimer) { clearTimeout(dropRipple.idleTimer); dropRipple.idleTimer = 0; }
     const now = performance.now();
     // Inicia com 28ms de avanço para o clarão + anel wobbly já estarem visíveis no Frame 0 instantâneo
     dropRipple.waves.push({ x, y, t: now - 28, seed: 0.7 + Math.random() * 5.2 });
@@ -1357,7 +1526,12 @@ void main() {
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
-    if (!dropRipple.waves.length) return;
+    if (!dropRipple.waves.length) {
+      dropRipple.idleTimer = setTimeout(() => {
+        if (!dropRipple.waves.length && !AI.dragDepth) releaseDropRippleFX();
+      }, 1500);
+      return;
+    }
 
     const u = dropRipple.u;
     gl.uniform2f(u.uRes, dropRipple.canvas.width, dropRipple.canvas.height);
@@ -1374,38 +1548,49 @@ void main() {
   function toggleSearch(force) {
     AI.searchOpen = force !== undefined ? !!force : !AI.searchOpen;
     if (refs.searchWrap) refs.searchWrap.hidden = !AI.searchOpen;
-    refs.searchBtn?.classList.toggle('on', AI.searchOpen);
+    refs.searchBtn.replaceChildren(svg(AI.searchOpen ? ICONS.x : ICONS.search));
+    refs.searchBtn.title = AI.searchOpen ? 'Fechar busca (Esc)' : 'Buscar conversas (Ctrl+F)';
+    refs.searchBtn.setAttribute('aria-label', refs.searchBtn.title);
+    refs.searchBtn?.setAttribute('aria-expanded', String(AI.searchOpen));
     if (AI.searchOpen) {
+      renderConvList();
       refs.searchInput?.focus();
       refs.searchInput?.select();
     } else {
       AI.searchQuery = '';
-      if (refs.searchInput) refs.searchInput.value = '';
+      if (UI._dd?.trig === refs.searchFilter) UI.closeDropdown(true);
+      refs.searchFilter.value = 'all';
+      refs.searchInput.value = '';
+      refs.searchField.classList.remove('filled');
+      refs.searchBtn.focus();
       renderConvList();
     }
   }
 
   function autoSizeInput() {
-    if (!refs.input) return;
-    refs.input.style.height = 'auto';
-    refs.input.style.height = clamp(refs.input.scrollHeight, 44, 200) + 'px';
+    syncInputEmptyClass();
   }
 
   function setView(view) {
-    const next = view === 'connections' || view === 'settings' || view === 'schedules' ? view : 'chat';
+    const next = ['connections', 'settings', 'schedules', 'skills', 'server'].includes(view) ? view : 'chat';
     if (AI.view === next && refs.connPage) {
       if (next === 'connections') renderConnectionsPage();
       else if (next === 'schedules') renderSchedulesPage();
+      else if (next === 'skills') renderSkillsPage();
       return;
     }
-    closePopover(); closeCtx();
+    closePopover(); closeMentionMenu(); closeCtx();
     AI.view = next;
     if (refs.bodyArea) refs.bodyArea.hidden = next !== 'chat';
     if (refs.schedPage) refs.schedPage.hidden = next !== 'schedules';
+    if (refs.skillsPage) refs.skillsPage.hidden = next !== 'skills';
     if (refs.connPage) refs.connPage.hidden = next !== 'connections';
     if (refs.setPage) refs.setPage.hidden = next !== 'settings';
+    if (refs.srvPage) refs.srvPage.hidden = next !== 'server';
     refs.setNavBtn?.classList.toggle('active', next === 'settings');
+    refs.srvNavBtn?.classList.toggle('active', next === 'server');
     renderSchedulesNav();
+    renderSkillsNav();
     renderConnectionsNav();
     renderTopBar();
     if (schedTickTimer) { clearInterval(schedTickTimer); schedTickTimer = 0; }
@@ -1415,6 +1600,16 @@ void main() {
       schedTickTimer = setInterval(() => {
         if (AI.open && AI.view === 'schedules' && !AI.modalEl) renderSchedulesPage();
       }, 30000);
+      if (drawerEl?.classList.contains('tiny')) { AI._tinySideOpen = false; syncLayoutVars(); }
+    } else if (next === 'skills') {
+      AI.skillsScanning = true;
+      aiSend('listSkills');
+      aiSend('detectExternalSkills');
+      renderSkillsPage();
+      if (drawerEl?.classList.contains('tiny')) { AI._tinySideOpen = false; syncLayoutVars(); }
+    } else if (next === 'server') {
+      aiSend('serverGet');
+      renderServerPage();
       if (drawerEl?.classList.contains('tiny')) { AI._tinySideOpen = false; syncLayoutVars(); }
     } else if (next === 'settings') {
       aiSend('getInstructions');
@@ -1429,6 +1624,21 @@ void main() {
       setTimeout(() => refs.input?.focus(), 40);
     }
     Sound.play('click');
+  }
+
+  function renderSkillsNav() {
+    if (!refs.skillsNavBtn || !refs.skillsNavBadge) return;
+    refs.skillsNavBtn.classList.toggle('active', AI.view === 'skills');
+    const activeCount = (AI.skills || []).filter((s) => s.enabled).length;
+    const total = (AI.skills || []).length;
+    if (total > 0) {
+      refs.skillsNavBadge.hidden = false;
+      refs.skillsNavBadge.textContent = String(activeCount || total);
+      refs.skillsNavBadge.classList.toggle('live', activeCount > 0);
+    } else {
+      refs.skillsNavBadge.hidden = true;
+      refs.skillsNavBadge.classList.remove('live');
+    }
   }
 
   function renderSchedulesNav() {
@@ -1471,6 +1681,7 @@ void main() {
     if (!AI.shellBuilt) return;
     ensureSelection();
     renderSchedulesNav();
+    renderSkillsNav();
     renderConnectionsNav();
     renderQuotaDock();
     renderConvList();
@@ -1480,10 +1691,99 @@ void main() {
     renderComposerBar();
     if (AI.view === 'connections') renderConnectionsPage();
     else if (AI.view === 'schedules') renderSchedulesPage();
+    else if (AI.view === 'skills') renderSkillsPage();
     renderRailButton();
   }
 
   /* ───────────────────────────── render: Dock de Quotas ───────────────────────────── */
+
+  function providerGroups(list = AI.accounts) {
+    const poolCounts = new Map();
+    for (const acc of list) {
+      if (acc.poolId) {
+        const k = `${acc.provider || 'claude'}:${acc.poolId}`;
+        poolCounts.set(k, (poolCounts.get(k) || 0) + 1);
+      }
+    }
+    const out = [];
+    const byPool = new Map();
+    for (const acc of list) {
+      const p = acc.provider || 'claude';
+      const pid = acc.poolId || '';
+      const k = pid ? `${p}:${pid}` : '';
+      if (pid && (poolCounts.get(k) || 0) > 1) {
+        let g = byPool.get(k);
+        if (!g) {
+          g = { provider: p, poolId: pid, accounts: [] };
+          byPool.set(k, g);
+          out.push(g);
+        }
+        g.accounts.push(acc);
+      } else {
+        out.push({ provider: p, poolId: '', accounts: [acc] });
+      }
+    }
+    return out;
+  }
+
+  function providerPools(provider, list = AI.accounts) {
+    return providerGroups(list).filter((g) => g.provider === provider && g.poolId && g.accounts.length > 1);
+  }
+
+  function isPoolRotationOn(poolId, provider) {
+    if (!poolId) return false;
+    const conn = AI.accounts.filter((a) => a.provider === provider && a.poolId === poolId && a.status === 'connected');
+    return conn.length > 1 && !AI.rotationDisabled.has(poolId);
+  }
+
+  function poolRemainingPct(accounts) {
+    const conn = accounts.filter((a) => a.status === 'connected');
+    const withQ = conn.filter((a) => a.quota && a.quota.remainingPct != null);
+    if (!withQ.length) return null;
+    const sum = withQ.reduce((acc, a) => acc + clamp(a.quota.remainingPct, 0, 100), 0);
+    return Math.round(sum / withQ.length);
+  }
+
+  function parseResetTsClient(raw) {
+    if (!raw) return null;
+    const s = String(raw).trim();
+    if (!s) return null;
+    if (/^\d+$/.test(s)) {
+      const n = Number(s);
+      return n > 1e10 ? Math.floor(n / 1000) : n;
+    }
+    const ms = Date.parse(s);
+    return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+  }
+
+  function pickBestAccountForPool(provider, poolId) {
+    const conn = AI.accounts.filter((a) => a.provider === provider && a.poolId === poolId && a.status === 'connected');
+    if (!conn.length) return null;
+    const now = Math.floor(Date.now() / 1000);
+    let best = null;
+    let bestScore = -Infinity;
+    for (const acc of conn) {
+      const q = acc.quota;
+      const weeklyRem = q ? clamp(q.secondaryRemaining ?? q.remainingPct ?? 100, 0, 100) : 100;
+      const sessionRem = q ? clamp(q.primaryRemaining ?? 100, 0, 100) : 100;
+      const resetTs = q ? parseResetTsClient(q.secondaryResetsAt) : null;
+      const daysLeft = resetTs && resetTs > now ? clamp((resetTs - now) / 86400, 0.25, 7) : 7;
+      const avail = sessionRem > 3 && weeklyRem > 1;
+      let score;
+      if (avail) {
+        const weeklyPace = weeklyRem / daysLeft;
+        const sessionFactor = sessionRem >= 30 ? 1 : (0.4 + 0.6 * clamp(sessionRem / 30, 0, 1));
+        score = weeklyPace * sessionFactor;
+      } else {
+        score = -1000 + Math.min(weeklyRem, sessionRem);
+      }
+      if (!best || (Math.abs(score - bestScore) < 1.5 ? (acc.lastUsedAt || 0) < (best.lastUsedAt || 0) : score > bestScore)) {
+        best = acc;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
 
   function renderQuotaDock() {
     if (!refs.gaugeStrip) return;
@@ -1494,42 +1794,92 @@ void main() {
       refs.gaugeStrip.append(
         h('button.ai-dock-empty', { onclick: () => openAccountsModal() },
           svg(ICONS.plus),
-          h('span', null, 'Conectar Claude, Codex ou Antigravity'),
+          h('span', null, 'Conectar assinatura ou LM Studio'),
         ),
       );
       return;
     }
 
-    for (const acc of AI.accounts) {
-      const rem = acc.quota ? Math.round(acc.quota.remainingPct) : null;
-      const isSelected = acc.id === AI.selectedAccountId;
-      const isUnknown = rem == null && acc.status === 'connected';
+    for (const grp of providerGroups()) {
+      const { provider, accounts } = grp;
+      if (accounts.length === 1) {
+        const acc = accounts[0];
+        const rem = acc.quota ? Math.round(acc.quota.remainingPct) : null;
+        const isSelected = acc.id === AI.selectedAccountId;
+        const isUnknown = provider !== 'lmstudio' && rem == null && acc.status === 'connected';
+        const cls = [
+          'ai-gauge-item',
+          isSelected ? 'selected' : '',
+          isUnknown ? 'unknown' : '',
+          acc.status === 'needs_auth' || acc.status === 'error' ? 'needs-auth' : '',
+          acc.status === 'authenticating' ? 'auth-busy' : '',
+        ].filter(Boolean).join('.');
+
+        const local = provider === 'lmstudio';
+        const pctLabel = local ? localStatus(acc) : acc.status === 'authenticating'
+          ? '…'
+          : acc.status !== 'connected'
+            ? '!'
+            : (rem != null ? `${rem}%` : '—');
+
+        const tip = local ? `${acc.label} · ${acc.plan} · ${acc.statusDetail}` : acc.status === 'connected'
+          ? `${acc.label}${acc.plan ? ` (${acc.plan})` : ''}${rem != null ? ` · ${rem}% disponível` : ''}`
+          : `${acc.label} · ${acc.statusDetail || 'Precisa reconectar'}`;
+
+        const item = h(`button.${cls}`, {
+          dataset: { provider: acc.provider, id: acc.id },
+          title: tip,
+          onclick: (e) => {
+            e.stopPropagation();
+            if (!local) return openQuotaPopover(acc, item);
+            if (acc.status !== 'connected' || !refs.modelBtn) return openAccountsModal();
+            if (!acc.models.some(m => acc.id === AI.selectedAccountId && m.id === AI.selectedModel))
+              selectAccountAndModel(acc.id, acc.models[0].id);
+            toggleModelPicker(refs.modelBtn);
+          },
+        },
+          h('div.ai-gauge-ring-wrap', null,
+            buildQuotaSvg(local ? (pctLabel === 'Pronto' ? 100 : acc.status === 'connected' || acc.status === 'empty' ? 40 : 10) : acc.status === 'connected' ? rem : 15, 38, 2.4),
+            h('div.ai-gauge-core', null, svg(providerIcon(acc.provider))),
+          ),
+          h('span.ai-gauge-val', null, pctLabel),
+        );
+        refs.gaugeStrip.append(item);
+        continue;
+      }
+
+      const conn = accounts.filter((a) => a.status === 'connected');
+      const anyAuth = accounts.some((a) => a.status === 'authenticating');
+      const rem = poolRemainingPct(accounts);
+      const isSelected = accounts.some((a) => a.id === AI.selectedAccountId);
+      const isUnknown = rem == null && conn.length > 0;
       const cls = [
         'ai-gauge-item',
+        'grouped',
         isSelected ? 'selected' : '',
         isUnknown ? 'unknown' : '',
-        acc.status === 'needs_auth' || acc.status === 'error' ? 'needs-auth' : '',
-        acc.status === 'authenticating' ? 'auth-busy' : '',
+        !conn.length && !anyAuth ? 'needs-auth' : '',
+        anyAuth && !conn.length ? 'auth-busy' : '',
       ].filter(Boolean).join('.');
 
-      const pctLabel = acc.status === 'authenticating'
+      const pctLabel = anyAuth && !conn.length
         ? '…'
-        : acc.status !== 'connected'
+        : !conn.length
           ? '!'
           : (rem != null ? `${rem}%` : '—');
 
-      const tip = acc.status === 'connected'
-        ? `${acc.label}${acc.plan ? ` (${acc.plan})` : ''}${rem != null ? ` · ${rem}% disponível` : ''}`
-        : `${acc.label} · ${acc.statusDetail || 'Precisa reconectar'}`;
+      const rotOn = isPoolRotationOn(grp.poolId, provider);
+      const tip = `${providerTitle(provider)} (${conn.length}/${accounts.length} contas)${rem != null ? ` · ${rem}% pool` : ''}${rotOn ? ' · Rotação automática' : ''}`;
 
       const item = h(`button.${cls}`, {
-        dataset: { provider: acc.provider, id: acc.id },
+        dataset: { provider, group: grp.poolId },
         title: tip,
-        onclick: (e) => { e.stopPropagation(); openQuotaPopover(acc, item); },
+        onclick: (e) => { e.stopPropagation(); openQuotaPopover(grp, item); },
       },
         h('div.ai-gauge-ring-wrap', null,
-          buildQuotaSvg(acc.status === 'connected' ? rem : 15, 38, 2.4),
-          h('div.ai-gauge-core', null, svg(providerIcon(acc.provider))),
+          buildQuotaSvg(conn.length ? rem : 15, 38, 2.4),
+          h('div.ai-gauge-core', null, svg(providerIcon(provider))),
+          h('span.ai-gauge-cnt', null, String(accounts.length)),
         ),
         h('span.ai-gauge-val', null, pctLabel),
       );
@@ -1540,9 +1890,270 @@ void main() {
 
   /* ───────────────────────────── render: Projetos & Conversas ───────────────────────────── */
 
-  function buildConvRow(c) {
+  function questionFor(convId) {
+    for (const q of AI.questions.values()) if (q.convId === convId) return q;
+  }
+
+  function pendingQuestion(convId) {
+    const q = questionFor(convId);
+    return q?.thread?.childId ? undefined : q;
+  }
+
+  function questionDot() {
+    const label = 'Aguardando sua resposta';
+    return h('span.ai-question-dot', { title: label, role: 'img', 'aria-label': label });
+  }
+
+  function questionContent(text) {
+    if (String(text).startsWith('LM Studio · autorizar uma vez?')) return h('pre.ai-lm-approval', null, text);
+    // Também aceita as referências locais que o agente já envia como pílulas.
+    const md = String(text || '').split(/(\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\n]*\x60)/g).map((part, i) =>
+      i % 2 ? part : part.replace(/\["([^"\r\n]+)"\]/g, (token, path) => {
+        if (!isAbsoluteWinPath(path) || !/\.(png|jpe?g|jfif|webp|gif|bmp|svg|avif|ico|mp3|wav|ogg|opus|m4a|aac|flac|weba|mp4|m4v|webm|mov|ogv|glb|gltf|obj|stl|ply)$/i.test(path)) return token;
+        return '![](<'+ path +'>)';
+      })).join('');
+    const root = h('div.ai-md.ai-question-content');
+    root.innerHTML = renderMarkdown(md);
+    root.querySelectorAll('.ai-thread-slot').forEach(el => el.remove());
+    wireMarkdownInteractions(root);
+    return root;
+  }
+
+  function questionHistory(msg) {
+    if (!msg.questions?.length) return null;
+    return h('div.ai-answers', null, msg.questions.map(({ question, answer, childId }) =>
+      h('div.ai-answer', null,
+        questionContent(question),
+        h('strong', null, svg(ICONS.check), h('span', null, answer)),
+        childId && AI.conversations.some((c) => c.id === childId)
+          ? UI.button('Ver thread', { variant: 'ghost', icon: ICONS.thread, size: 'sm', onClick: () => openConversation(childId) })
+          : null,
+      )));
+  }
+
+  // Cada confirmação encerra um trecho. Registros antigos, sem posição,
+  // continuam depois da atividade em vez de inventar uma ordem.
+  function activitySegments(msg) {
+    const text = msg.thinking || '';
+    const tools = msg.tools || [];
+    const items = msg.interjections || [];
+    const parts = [];
+    let start = 0, first = 0;
+    for (let i = 0; i <= items.length; i++) {
+      const item = items[i];
+      const end = Number.isInteger(item?.thinkingAt) ? clamp(item.thinkingAt, start, text.length) : text.length;
+      const last = Number.isInteger(item?.toolCount) ? clamp(item.toolCount, first, tools.length) : tools.length;
+      const actions = tools.slice(first, last);
+      parts.push({
+        item, actions, start, thinking: text.slice(start, end),
+        tools: start ? actions.map((t) => Number.isFinite(t.at) ? { ...t, at: Math.max(0, t.at - start) } : t) : actions,
+        content: item ? '' : msg.content, media: msg.media,
+      });
+      start = end;
+      first = last;
+    }
+    return parts;
+  }
+
+  function syncActivityTimeline(root, msg, streaming) {
+    const parts = activitySegments(msg);
+    while (root.childElementCount > parts.length) root.lastElementChild.remove();
+    let tail = null;
+    parts.forEach((part, index) => {
+      let slot = root.children[index];
+      if (!slot) {
+        slot = h('div.ai-activity-slot');
+        root.append(slot);
+      }
+      const prev = slot._part;
+      const item = part.item;
+      // Fixar os trechos já encerrados preserva imagens, áudio e a expansão
+      // manual. Uma ferramenta em andamento ainda pode receber atualização.
+      if (item && prev?.item === item && prev.thinking === part.thinking && prev.start === part.start && prev.media === part.media
+          && prev.actions.length === part.actions.length && prev.actions.every((t, i) => t === part.actions[i])) return;
+      const old = slot.querySelector(':scope > .ai-activity');
+      const openStepIds = old ? new Set(Array.from(old.querySelectorAll('details.ai-act-step[open]'), (d) => d.dataset.stepKey)) : null;
+      const act = DM.on() ? DM.thought(old, part, streaming && !item, openStepIds) : buildActivityEl(part, streaming && !item, {
+        prevOpen: old?.open ?? null, openStepIds,
+      });
+      if (old !== act) {
+        old?.remove();
+        if (act) slot.prepend(act);
+      }
+      if (!item) tail = act;
+      if (prev?.item !== item) {
+        slot.querySelector(':scope > .ai-interjections')?.remove();
+        if (item) {
+          const el = buildMessageEl({ role: 'user', id: item.id, content: item.text, attachments: item.attachments });
+          el.prepend(h('span.ai-interjection-label', null, 'Você · Enviado durante a tarefa'));
+          slot.append(h('div.ai-interjections', null, el));
+        }
+      }
+      slot._part = part;
+    });
+    return tail;
+  }
+
+  // O backend envia a lista completa. Manter o objeto local preserva o texto,
+  // a seleção e o bloqueio contra duplo envio durante mudanças em outros chats.
+  function syncQuestions(items) {
+    const old = AI.questions;
+    const next = new Map();
+    for (const q of items) {
+      const prev = old.get(q.id);
+      const unchanged = prev && prev.thread?.childId === q.thread?.childId;
+      next.set(q.id, unchanged ? prev : { ...q, options: q.options || [], choice: -1, text: '' });
+      AI.runningConvs.add(q.convId);
+    }
+    AI.questions = next;
+    if (items.some((q) => q.browserWrite == null && !q.thread?.childId && !old.has(q.id))) Sound.play('pop');
+    renderRailButton();
+    renderConvList();
+    renderQuestion();
+  }
+
+  function renderQuestion() {
+    const slot = refs.questionSlot;
+    if (!slot) return;
+    const q = AI.activeConv?.id === AI.activeConvId ? questionFor(AI.activeConvId) : null;
+    if (slot.firstElementChild?.dataset.id === q?.id && slot.firstElementChild?.dataset.child === (q?.thread?.childId || undefined)) return;
+    if (slot.querySelector('[aria-expanded="true"].select')) UI.closeDropdown(true);
+    slot.querySelectorAll('.ai-3d-card').forEach(el => el._dispose3D?.());
+    slot.querySelectorAll('video,audio').forEach(el => el.pause());
+    slot.replaceChildren();
+    const last = AI.activeConv?.messages?.at(-1);
+    if (last?.role === 'assistant') scheduleMessagePatch(last.id, { immediate: true });
+    if (!q) { startBeamLoop(); return; }
+    if (typeof q.browserWrite === 'boolean') {
+      stopBeamLoop();
+      closeMentionMenu();
+      const tabs = browserChoices();
+      let chosen, write = false;
+      const submit = approved => {
+        if (q.busy || pendingQuestion(AI.activeConvId) !== q) return;
+        if (approved && !chosen) return toast('Escolha uma aba');
+        UI.closeDropdown(true);
+        q.busy = true;
+        aiSend('answerQuestion', {
+          id: q.id, convId: q.convId,
+          answer: approved ? (write ? 'Permiti visualizar e interagir' : 'Permiti visualizar') : 'Não permiti',
+          browserChoice: approved ? { id: chosen.id, url: chosen.url, write } : null
+        });
+      };
+      const picker = UI.select(tabs.map(t => [t.id, t.label]), '', id => {
+        chosen = tabs.find(t => t.id === id);
+        address.textContent = chosen?.url.slice(0, 240) || '';
+      }, { label: 'Aba pessoal', placeholder: 'Escolher uma aba carregada' });
+      const address = UI.note('');
+      const card = h('section.ai-question.ai-thread-approval', { dataset: { id: q.id } },
+        h('div.ai-question-head', null, svg(ICONS.ai), 'Compartilhar uma aba com a IA'),
+        UI.note('A IA poderá ler dados da conta exibidos nesta aba, capturar a tela e consultar metadados de rede e console. O acesso termina ao mudar a URL ou concluir a resposta. Revogue pelo menu da aba.'),
+        tabs.length ? picker : UI.empty('Nenhuma aba pessoal carregada e disponível.'),
+        address,
+        tabs.length && q.browserWrite ? UI.row('Permitir interações', 'Inclui cliques, formulários, edições visuais e teste de tamanhos. O acesso e os overrides pessoais expiram neste turno.', UI.toggle(false, v => { write = v; }, { label: 'Permitir interações' })) : null,
+        UI.actions(UI.button('Recusar', { onClick: () => submit(false) }),
+          UI.button('Compartilhar', { variant: 'primary', disabled: !tabs.length, onClick: () => submit(true) })));
+      slot.append(card);
+      scrollBottomIfPinned();
+      return;
+    }
+    if (q.thread) {
+      const childId = q.thread.childId;
+      if (!childId) { stopBeamLoop(); closeMentionMenu(); }
+      const card = childId ? threadLink(q.thread.title, childId, true) : threadApproval(q);
+      card.dataset.id = q.id;
+      if (childId) card.dataset.child = childId;
+      slot.append(card);
+      if (!childId && AI.open && AI.view === 'chat' && (document.activeElement === body || document.activeElement === refs.input)) {
+        card.focus({ preventScroll: true });
+      }
+      scrollBottomIfPinned();
+      return;
+    }
+    stopBeamLoop();
+    closeMentionMenu();
+
+    const { id, convId, options } = q;
+    const custom = () => !options.length || q.choice === options.length;
+    const answer = () => custom() ? q.text.trim() : options[q.choice];
+    const sendAnswer = () => {
+      if (q.busy || !answer() || pendingQuestion(AI.activeConvId) !== q) return;
+      q.busy = true;
+      refresh();
+      aiSend('answerQuestion', { id, convId, answer: answer() });
+    };
+    const submit = UI.button('Responder', { variant: 'primary', icon: ICONS.check, onClick: sendAnswer });
+    const stop = UI.button('Parar tarefa', {
+      variant: 'ghost', icon: ICONS.stopSquare,
+      onClick: () => {
+        if (q.busy || pendingQuestion(AI.activeConvId) !== q) return;
+        q.busy = true;
+        refresh();
+        aiSend('stopTurn', { convId, questionId: id });
+      },
+    });
+    const field = UI.field({
+      placeholder: 'Digite sua resposta…', value: q.text,
+      onInput: (text) => { q.text = text; refresh(); },
+    });
+    field.input.maxLength = 4000;
+    field.input.setAttribute('aria-label', 'Sua resposta');
+    field.input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing && !e.repeat) {
+        e.preventDefault();
+        sendAnswer();
+      }
+    });
+    const labels = options.length ? [...options, 'Outro (digite)'] : [];
+    const choices = labels.map((label, i) => {
+      const btn = UI.button(label, { onClick: () => {
+        q.choice = i;
+        refresh();
+        if (custom()) field.input.focus();
+      } });
+      btn.prepend(UI.kbd(String(i + 1)));
+      btn.append(svg(ICONS.check));
+      return btn;
+    });
+    function refresh() {
+      choices.forEach((btn, i) => {
+        btn.setAttribute('aria-pressed', String(q.choice === i));
+        btn.disabled = !!q.busy;
+      });
+      field.hidden = !custom();
+      field.inert = !!q.busy;
+      stop.disabled = !!q.busy;
+      submit.disabled = !!q.busy || !answer();
+    }
+    const card = h('section.ai-question', { dataset: { id }, tabindex: -1, 'aria-label': 'Pergunta da IA' },
+      h('div.ai-question-body', null,
+        h('div.ai-question-head', null, questionDot(), 'Aguardando sua resposta'),
+        h('div.ai-question-text', null, questionContent(q.question)),
+        choices, field,
+      ),
+      h('div.ai-question-actions', null, stop, submit),
+    );
+    card.addEventListener('keydown', (e) => {
+      if (e.target.closest('.ai-question-content') || e.target === field.input || e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
+      if (/^[1-9]$/.test(e.key) && choices[e.key - 1]) {
+        e.preventDefault();
+        choices[e.key - 1].click();
+        if (!custom()) submit.focus();
+      }
+    });
+    refresh();
+    slot.append(card);
+    if (AI.open && AI.view === 'chat' && !AI.modalEl && !refs.side?.contains(document.activeElement) &&
+        (document.activeElement === body || document.activeElement === refs.input)) {
+      card.focus({ preventScroll: true });
+    }
+    scrollBottomIfPinned();
+  }
+
+  function buildConvRow(c, kids = []) {
     const active = c.id === AI.activeConvId;
     const running = AI.runningConvs.has(c.id);
+    const waiting = pendingQuestion(c.id);
 
     const moreBtn = h('button.ai-mini-ib.ai-conv-more', {
       title: 'Opções',
@@ -1553,35 +2164,217 @@ void main() {
       },
     }, svg(ICONS.ellipsis));
 
-    return h(`div.ai-conv-row${active ? '.active' : ''}`, {
+    const row = h(`div.ai-conv-row${active ? '.active' : ''}${c.parentId ? '.thread' : ''}`, {
+      tabindex: 0, role: 'group', 'aria-current': active ? 'true' : null,
+      'aria-label': [c.title || 'Nova conversa', waiting ? 'Aguardando resposta' : running ? 'Em andamento' : '', c.pinned && 'Fixada'].filter(Boolean).join(', '),
       title: c.title || 'Nova conversa',
       onclick: () => openConversation(c.id),
       oncontextmenu: (e) => { e.preventDefault(); openConvContextMenu(c, e.clientX, e.clientY); },
     },
-      running
+      waiting ? h('span.ai-conv-ico', null, questionDot()) : running
         ? h('span.ai-conv-ico', null, h('span.ai-spinner', { style: 'width:12px;height:12px;border-width:1.6px' }))
         : h(`span.ai-conv-ico.${c.provider || ''}`, null, svg(c.provider ? providerIcon(c.provider) : ICONS.messageSquare)),
       h('span.ai-conv-title', null, c.title || 'Nova conversa'),
       c.pinned ? (() => { const s = svg(ICONS.pin); s.classList.add('ai-conv-pin'); return s; })() : null,
       moreBtn,
     );
+    if (c.parentId) return row;
+    kids.sort((a, b) => a.createdAt - b.createdAt);
+    if (!kids.length) return row;
+    const frag = document.createDocumentFragment();
+    frag.append(row, ...kids.map(child => buildConvRow(child)));
+    return frag;
+  }
+
+  /* ── Threads: sub-conversas aninhadas sob uma conversa-mãe ── */
+  function threadsOf(parentId) {
+    return (AI.conversations || []).filter((t) => t.parentId === parentId).sort((a, b) => a.createdAt - b.createdAt);
+  }
+  function findThread(parentId, title) {
+    return AI.conversations.find((c) => c.parentId === parentId && c.title === title);
+  }
+
+  function threadLink(title, childId, working) {
+    return h('div.ai-thread-card', { tabindex: -1 },
+      h('span.ai-thread-ico', null, working ? h('span.ai-spinner') : svg(ICONS.thread)),
+      h('div.ai-thread-meta', null,
+        h('b', null, title),
+        h('span', null, working ? 'Em execução · O resultado voltará para este chat' : 'Conversa vinculada'),
+      ),
+      UI.button('Ver thread', { icon: ICONS.thread, size: 'sm', onClick: () => openConversation(childId) }),
+    );
+  }
+
+  function threadApproval(q) {
+    const { id, convId, thread } = q;
+    const live = !!id;
+    const accounts = connectedAccounts().filter((a) => a.models?.length);
+    const match = (a, requested) => requested && a.models.find((m) => m.id === requested || m.name === requested);
+    const suggestion = String(thread.model || '').trim();
+    const preferred = accounts.find((a) => a.id === thread.accountId);
+    const suggested = preferred && match(preferred, suggestion) ? preferred : accounts.find((a) => match(a, suggestion));
+    let account = accounts.find((a) => a.id === q.pickedAccount)
+      || suggested
+      || preferred || accounts.find((a) => a.id === AI.selectedAccountId) || accounts[0];
+    const fields = h('div.ai-thread-fields');
+    const card = h('section.ai-question.ai-thread-approval', { tabindex: -1, 'aria-label': 'Aprovar thread' });
+    const sendChoice = (approved) => {
+      if (q.busy || AI.activeConvId !== convId || (live && pendingQuestion(convId) !== q)) return;
+      const model = q.pickedModel || '';
+      const effort = q.pickedEffort || '';
+      const accountId = account?.id || '';
+      if (approved && !connectedAccounts().some((a) => a.id === accountId && a.models?.some((m) => m.id === model))) {
+        toast('Escolha uma assinatura e um modelo disponíveis');
+        return;
+      }
+      if (!live && !approved) {
+        card.replaceWith(UI.button('Rever proposta de thread', {
+          icon: ICONS.thread, size: 'sm', onClick: (e) => e.currentTarget.replaceWith(card),
+        }));
+        return;
+      }
+      q.busy = true;
+      card.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+      if (live) {
+        aiSend('answerThread', { id, convId, approved, accountId, model, effort });
+      } else {
+        aiSend('startThread', { parentId: convId, title: thread.title, prompt: thread.prompt, accountId, model, effort });
+      }
+    };
+    const approve = UI.button(thread.resumeId ? 'Aprovar e enviar' : 'Aprovar e iniciar', { icon: ICONS.thread, variant: 'primary', onClick: () => sendChoice(true) });
+    const decline = UI.button('Recusar', { variant: 'ghost', onClick: () => sendChoice(false) });
+    const renderFields = () => {
+      if (!account) {
+        fields.replaceChildren(UI.button('Conectar assinatura', { onClick: () => openAccountsModal() }));
+      } else {
+        q.pickedAccount = account.id;
+        q.pickedModel = (match(account, q.pickedModel) || match(account, suggestion) || account.models[0]).id;
+        const mdl = match(account, q.pickedModel);
+        const { levels, current } = resolveEffortForModel(mdl, q.pickedEffort || (mdl.id === suggestion && thread.effort) || mdl.defaultEffort);
+        q.pickedEffort = current?.id || '';
+        fields.replaceChildren(
+          UI.select(accounts.map((a) => [a.id, a.label, { icon: providerIcon(a.provider), hint: providerTitle(a.provider) }]),
+            q.pickedAccount, (v) => { account = accounts.find((a) => a.id === v); renderFields(); fields.firstElementChild?.focus(); },
+            { label: 'Assinatura da thread' }),
+          UI.select(account.models.map((m) => [m.id, m.name || m.id]), q.pickedModel, (v) => { q.pickedModel = v; renderFields(); fields.children[1]?.focus(); },
+            { label: 'Modelo da thread' }),
+        );
+        if (levels.length) fields.append(UI.select(
+          levels.map(l => [l.id, 'Raciocínio · ' + (l.label || effortLabelFor(l.id))]),
+          current.id, v => { q.pickedEffort = v; }, { label: 'Raciocínio da thread' }));
+      }
+      approve.disabled = !account;
+      if (q.busy) card.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    };
+    card.append(
+      h('div.ai-question-body', null,
+        h('div.ai-question-head', null, svg(ICONS.thread), thread.resumeId ? 'Continuar thread' : 'Nova thread'),
+        h('div.ai-thread-title', null, thread.title),
+        h('div.ai-thread-prompt', null, thread.prompt),
+        thread.resumeId
+          ? UI.button('Ver histórico', { icon: ICONS.thread, variant: 'ghost', size: 'sm', onClick: () => openConversation(thread.resumeId) })
+          : h('div.ai-thread-hint', null, 'Começa sem o histórico deste chat e devolve o resultado aqui.'),
+        suggestion ? h('div.ai-thread-hint', null, suggested ? 'Modelo sugerido · ' : 'Sugestão indisponível · ', h('b', null, suggestion)) : null,
+        fields,
+      ),
+      h('div.ai-question-actions', null, decline, approve),
+    );
+    renderFields();
+    if (live) card.dataset.id = id;
+    card._refreshThread = (failed) => {
+      if (!live) {
+        const found = findThread(convId, thread.title);
+        if (found) { card.replaceWith(threadLink(thread.title, found.id, false)); return; }
+        if (failed) { q.busy = false; decline.disabled = false; }
+      }
+      if (!q.busy && !card.querySelector('.select[aria-expanded="true"]')) {
+        const fresh = connectedAccounts().filter((a) => a.models?.length);
+        if (JSON.stringify(fresh.map((a) => [a.id, a.label, a.models])) !== JSON.stringify(accounts.map((a) => [a.id, a.label, a.models]))) {
+          card.replaceWith(threadApproval(q));
+        } else if (failed && !live) renderFields();
+      }
+    };
+    return card;
+  }
+
+  function refreshThreadCards(failed = false) {
+    for (const el of drawerEl?.querySelectorAll('.ai-thread-approval') || []) el._refreshThread(failed);
+  }
+
+  // Blocos antigos são só propostas. Renderizar o histórico nunca inicia uma tarefa.
+  function hydrateThreadCards(root) {
+    for (const slot of root.querySelectorAll('.ai-thread-slot')) {
+      let spec;
+      try { spec = JSON.parse(slot.dataset.payload); } catch { slot.remove(); continue; }
+      const convId = AI.activeConv?.id;
+      const prompt = String(spec?.prompt || '').trim();
+      const title = Array.from(String(spec?.title || '').trim() || 'Thread').slice(0, 48).join('');
+      if (!convId || !prompt || AI.activeConv.parentId) {
+        slot.replaceWith(h('div.ai-thread-prompt', null, prompt || title));
+        continue;
+      }
+      const existing = findThread(convId, title);
+      slot.replaceWith(existing ? threadLink(title, existing.id, false)
+        : threadApproval({ convId, thread: { ...spec, title, prompt } }));
+    }
   }
 
   function renderConvList() {
     if (!refs.convList) return;
     refs.convList.replaceChildren();
 
-    const q = AI.searchQuery.trim().toLowerCase();
-    const matchesConv = (c) => !q
-      || (c.title || '').toLowerCase().includes(q)
-      || (c.preview || '').toLowerCase().includes(q);
-
-    const projIds = new Set(AI.projects.map((p) => p.id));
+    const terms = normSearchText(AI.searchQuery).trim().split(/\s+/).filter(Boolean);
+    const filter = refs.searchFilter.value;
+    const q = terms.length > 0 || filter !== 'all';
+    const matches = (...fields) => {
+      if (!terms.length) return true;
+      const text = normSearchText(fields.join(' '));
+      return terms.every(term => text.includes(term));
+    };
+    const projects = new Map(AI.projects.map(p => [p.id, p.name]));
+    const byId = new Map(AI.conversations.map(c => [c.id, c]));
+    const waiting = new Set([...AI.questions.values()].filter(item => !item.thread?.childId).map(item => item.convId));
+    const waitingRoots = new Set([...waiting].map(id => byId.get(id)?.parentId || id));
+    const matchesFilter = id => {
+      const key = 'c:' + id;
+      switch (filter) {
+        case 'waiting': return waiting.has(id);
+        case 'running': return AI.runningConvs.has(id);
+        case 'queued': return !!AI.queues.get(id)?.length;
+        case 'draft': return !!(AI.savedDrafts.get(key)?.length || (key === AI._draftKey
+          ? AI.pendingAttachments.length || getComposerText().trim()
+          : drafts()[key] || AI.draftAttachments.get(key)?.length));
+        case 'pinned': return !!byId.get(id)?.pinned;
+        case 'thread': return !!byId.get(id)?.parentId;
+        default: return true;
+      }
+    };
+    const hits = new Set();
+    const children = new Map();
+    for (const c of AI.conversations) {
+      if (c.agentId) continue;
+      const parent = byId.get(c.parentId);
+      if (q && (!matchesFilter(c.id) || !matches(c.title, c.preview, projects.get(c.projectId || parent?.projectId), parent?.title))) continue;
+      hits.add(c.id);
+      if (parent && !parent.agentId) {
+        if (!children.has(parent.id)) children.set(parent.id, []);
+        children.get(parent.id).push(c);
+      }
+    }
+    // Mantém a conversa-mãe como contexto, sem contá-la como resultado da thread.
+    const rowFor = c => {
+      const row = buildConvRow(c, children.get(c.id));
+      if (!hits.has(c.id)) row.firstChild.classList.add('ai-search-parent');
+      return row;
+    };
+    const keepVisible = c => waitingRoots.has(c.id) || c.id === AI.activeConvId || c.id === byId.get(AI.activeConvId)?.parentId;
     const convsByProj = new Map();
     const looseConvs = [];
     for (const c of AI.conversations) {
       if (c.agentId) continue; // DMs privadas vivem exclusivamente na seção Equipe
-      if (c.projectId && projIds.has(c.projectId)) {
+      if (c.parentId && byId.has(c.parentId) && !byId.get(c.parentId).agentId) continue;
+      if (!hits.has(c.id) && !children.has(c.id)) continue;
+      if (c.projectId && projects.has(c.projectId)) {
         if (!convsByProj.has(c.projectId)) convsByProj.set(c.projectId, []);
         convsByProj.get(c.projectId).push(c);
       } else {
@@ -1590,10 +2383,27 @@ void main() {
     }
 
     // ── Seção 0: Equipe (Agentes Especializados — ANTES de Projetos) ──
-    const filteredAgents = (AI.agents || []).filter((a) => !q
-      || (a.name || '').toLowerCase().includes(q)
-      || (a.role || '').toLowerCase().includes(q)
-      || (a.tagline || '').toLowerCase().includes(q));
+    const filteredAgents = (AI.agents || []).filter(a =>
+      (filter === 'all' || (a.dmConvId && matchesFilter(a.dmConvId))) && matches(a.name, a.role, a.tagline));
+    const visibleProjects = AI.projects.filter(p => !q || convsByProj.has(p.id) || (filter === 'all' && matches(p.name)));
+    const total = hits.size + filteredAgents.length + visibleProjects.filter(p => !convsByProj.has(p.id)).length;
+    refs.searchFilter.classList.toggle('filtered', filter !== 'all');
+    refs.searchFilter.title = filter === 'all' ? 'Filtrar conversas' : 'Filtro ativo · ' + refs.searchFilter.querySelector('.sel-v').textContent;
+    refs.searchFilter.setAttribute('aria-label', refs.searchFilter.title);
+    refs.searchInput.placeholder = filter === 'all' ? 'Buscar…' : refs.searchFilter.querySelector('.sel-v').textContent;
+    refs.searchCount.textContent = AI.searchOpen && q ? String(total) : '';
+    refs.searchCount.setAttribute('aria-label', total === 1 ? '1 resultado' : total + ' resultados');
+    if (q && !total) {
+      refs.convList.append(UI.empty('Nenhum resultado'), UI.button('Limpar filtros', {
+        size: 'sm', variant: 'ghost', onClick: () => {
+          refs.searchFilter.value = 'all';
+          refs.searchInput.value = '';
+          refs.searchInput.dispatchEvent(new Event('input'));
+          refs.searchInput.focus();
+        },
+      }));
+      return;
+    }
 
     if (!q || filteredAgents.length > 0) {
       refs.convList.append(
@@ -1633,11 +2443,12 @@ void main() {
 
           refs.convList.append(
             h(`div.ai-ag-row${isAct ? '.active' : ''}${ag.isRightHand ? '.rh' : ''}`, {
+              tabindex: 0, role: 'group', 'aria-label': ag.name,
               title: `${ag.name}${ag.role ? ' — ' + ag.role : ''}\nModelo: ${ag.model || 'Padrão'}\nMemórias: ${ag.memoryCount || 0}`,
               onclick: () => openAgentDm(ag.id),
               oncontextmenu: (e) => { e.preventDefault(); openAgentContextMenu(ag, e.clientX, e.clientY); },
             },
-              isRun
+              pendingQuestion(ag.dmConvId) ? h('span.ai-ag-av', null, questionDot()) : isRun
                 ? h('span.ai-ag-av.busy', { style: ag.color ? `--ag-c:${ag.color}` : null }, h('span.ai-spinner', { style: 'width:12px;height:12px;border-width:1.6px' }))
                 : makeAgentAvatarEl(ag),
               h('div.ai-ag-meta', null,
@@ -1647,19 +2458,26 @@ void main() {
                 ),
                 h('span.ai-ag-role', null, ag.role || (ag.isRightHand ? 'Braço Direito' : 'Especialista')),
               ),
-              ag.unreadNotes > 0
+              ag.dmUnread > 0
+                ? h('span.ai-ag-unread.dm', { title: `${ag.dmUnread} mensagem(ns) nova(s)` }, String(ag.dmUnread))
+                : ag.unreadNotes > 0
                 ? h('span.ai-ag-unread', { title: `${ag.unreadNotes} briefing(s) da equipe` }, String(ag.unreadNotes))
                 : null,
               h('div.ai-ag-acts', null, moreBtn),
             ),
           );
+          if (isAct || q) for (const c of Radar.sidesOf(ag.id).filter((c) => !q || hits.has(c.id)).slice(0, 8)) {
+            const row = buildConvRow(c);
+            row.classList.add('ai-ag-side');
+            refs.convList.append(row);
+          }
         }
       }
       refs.convList.append(h('div.ai-sec-div'));
     }
 
     // ── Seção 1: Projetos ──
-    refs.convList.append(
+    if (visibleProjects.length || !q) refs.convList.append(
       h('div.ai-sec-hd', null,
         h('span.ai-sec-lbl', null, 'Projetos'),
         h('button.ai-mini-ib', {
@@ -1670,14 +2488,9 @@ void main() {
     );
 
     let renderedProjects = 0;
-    for (const p of AI.projects) {
-      const allConvs = convsByProj.get(p.id) || [];
-      const nameHit = !q || (p.name || '').toLowerCase().includes(q);
-      const matchedConvs = q ? allConvs.filter(matchesConv) : allConvs;
-      if (q && !nameHit && !matchedConvs.length) continue;
-
+    for (const p of visibleProjects) {
+      const visibleConvs = convsByProj.get(p.id) || [];
       renderedProjects++;
-      const visibleConvs = q && !matchedConvs.length && nameHit ? allConvs : matchedConvs;
       const isExpanded = q ? true : !p.collapsed;
       const isActiveProj = (AI.activeConv?.projectId === p.id)
         || (!AI.activeConvId && AI.activeProjectId === p.id);
@@ -1700,12 +2513,17 @@ void main() {
       const projRow = h(`div.ai-proj-row${isActiveProj ? '.active' : ''}`, {
         title: `${p.name}${folderTip}`,
         onclick: () => {
-          if (allConvs.length === 0) {
+          if (visibleConvs.length === 0) {
             if (p.collapsed) {
               p.collapsed = false;
               aiSend('updateProject', { projectId: p.id, collapsed: false });
             }
             startNewChatInProject(p.id);
+            return;
+          }
+          if (q) {
+            const list = block.querySelector('.ai-proj-convs');
+            list.hidden = !list.hidden;
             return;
           }
           p.collapsed = !p.collapsed;
@@ -1716,6 +2534,7 @@ void main() {
       },
         makeProjIconEl(p),
         h('span.ai-proj-name', null, p.name),
+        !isExpanded && visibleConvs.some((c) => waitingRoots.has(c.id)) ? questionDot() : null,
         h('div.ai-proj-acts', null, newChatBtn, moreBtn),
       );
 
@@ -1727,9 +2546,9 @@ void main() {
         } else {
           const LIMIT = 5;
           const showAll = !!q || AI.expandedShowAll.has(p.id);
-          const slice = showAll ? visibleConvs : visibleConvs.slice(0, LIMIT);
-          for (const c of slice) convsEl.append(buildConvRow(c));
-          if (!q && visibleConvs.length > LIMIT) {
+          const slice = showAll ? visibleConvs : visibleConvs.filter((c, i) => i < LIMIT || keepVisible(c));
+          for (const c of slice) convsEl.append(rowFor(c));
+          if (!q && visibleConvs.slice(LIMIT).some((c) => !keepVisible(c))) {
             convsEl.append(
               h('button.ai-proj-more', {
                 onclick: () => {
@@ -1751,28 +2570,19 @@ void main() {
     }
 
     // ── Seção 2: Recentes (chats soltos fora de projetos) ──
-    const filteredLoose = looseConvs.filter(matchesConv);
+    if (q && !looseConvs.length) return;
     refs.convList.append(
       h('div.ai-sec-hd', null, h('span.ai-sec-lbl', null, 'Recentes')),
     );
 
-    if (!filteredLoose.length) {
-      if (!renderedProjects || q) {
-        refs.convList.append(
-          h('div.ai-conv-empty', null, q ? 'Nenhuma conversa encontrada.' : 'Sem conversas ainda.'),
-        );
-      }
-      return;
-    }
-
-    for (const c of filteredLoose) {
-      refs.convList.append(buildConvRow(c));
-    }
+    if (!looseConvs.length && !renderedProjects) refs.convList.append(h('div.ai-conv-empty', null, 'Sem conversas ainda.'));
+    for (const c of looseConvs) refs.convList.append(rowFor(c));
   }
 
   /* ───────────────────────────── render: Barra Superior ───────────────────────────── */
 
   function renderTopBar() {
+    syncDraft();
     if (!refs.topBar) return;
     refs.topBar.replaceChildren();
 
@@ -1781,19 +2591,29 @@ void main() {
     const hasMsgs = !!(AI.activeConv?.messages?.length);
 
     const toggleSideBtn = h('button.ai-ib', {
-      title: AI.sideCollapsed ? 'Mostrar barra lateral' : 'Ocultar barra lateral',
+      title: drawerEl.classList.contains('side-collapsed') ? 'Mostrar barra lateral' : 'Ocultar barra lateral',
       onclick: () => {
         if (drawerEl.classList.contains('tiny')) AI._tinySideOpen = !AI._tinySideOpen;
         else AI.sideCollapsed = !AI.sideCollapsed;
         syncLayoutVars();
       },
     }, svg(ICONS.panelLeft));
+    refs.toggleSideBtn = toggleSideBtn;
+    toggleSideBtn.setAttribute('aria-expanded', String(!refs.side.inert));
 
     const projChip = proj
       ? h('button.ai-top-proj', {
           title: `Projeto: ${proj.name}\nClique para editar`,
           onclick: () => openProjectModal(proj),
         }, makeProjIconEl(proj), h('span.nm', null, proj.name))
+      : null;
+
+    const parentConv = AI.activeConv?.parentId ? (AI.conversations || []).find((c) => c.id === AI.activeConv.parentId) : null;
+    const parentChip = parentConv
+      ? h('button.ai-top-proj.ai-top-parent', {
+          title: `Thread de: ${parentConv.title || 'conversa'}\nClique para voltar`,
+          onclick: () => openConversation(parentConv.id),
+        }, svg(ICONS.thread), h('span.nm', null, parentConv.title || 'Conversa'))
       : null;
 
     const projHasFolders = !!(proj && Array.isArray(proj.folders) && proj.folders.length);
@@ -1851,6 +2671,23 @@ void main() {
       return;
     }
 
+    if (AI.view === 'skills') {
+      const activeN = (AI.skills || []).filter((s) => s.enabled).length;
+      const totalN = (AI.skills || []).length;
+      const sub = activeN
+        ? `Skills · ${activeN} ativa${activeN > 1 ? 's' : ''}${totalN > activeN ? ` de ${totalN}` : ''}`
+        : 'Skills Universais';
+      refs.topBar.append(
+        toggleSideBtn,
+        h('div.ai-top-title', null,
+          h('button.ai-top-proj', { title: 'Voltar para a conversa', onclick: () => setView('chat') },
+            svg(ICONS.arrowLeft), h('span.nm', null, 'Voltar ao chat')),
+          h('span.ai-top-name', { style: 'color:var(--ai-text3);font-weight:400' }, sub)),
+        h('div.ai-top-acts', null, dockBtn, closeBtn),
+      );
+      return;
+    }
+
     if (AI.view === 'connections') {
       const activeN = AI.connections.filter((c) => c.connected && c.enabled).length;
       const backBtn = h('button.ai-top-proj', {
@@ -1884,17 +2721,18 @@ void main() {
       refs.topBar.append(
         toggleSideBtn,
         h('div.ai-top-title.ai-ag-top', null,
-          makeAgentAvatarEl(ag, 'sm'),
+          h('span.dm-pres', null, makeAgentAvatarEl(ag, 'sm'), h('i')),
           h('div.ai-ag-top-txt', null,
             h('div.ai-ag-top-line', null,
               h('span.ai-top-name', null, ag.name),
               ag.isRightHand ? h('span.ai-ag-pill.rh', null, svg(ICONS.crown), h('span', null, 'Braço Direito')) : null,
             ),
-            ag.role ? h('span.ai-ag-top-role', null, ag.role) : null,
+            h('span.ai-ag-top-role', { 'aria-live': 'polite' }, ag.role || ''),
           ),
           projHint,
         ),
         h('div.ai-top-acts', null,
+          ...Radar.topActions(ag),
           h('button.ai-ag-top-btn', {
             title: 'Abrir Cérebro, Memória Avançada, SOUL e Skills',
             onclick: () => openAgentBrainModal(ag.id, 'memory'),
@@ -1906,6 +2744,7 @@ void main() {
           dockBtn, closeBtn,
         ),
       );
+      DM.syncStatus();
       return;
     }
 
@@ -1913,6 +2752,7 @@ void main() {
       toggleSideBtn,
       h('div.ai-top-title', null,
         projChip,
+        parentChip,
         hasMsgs ? h('span.ai-top-name', null, AI.activeConv.title || 'Conversa') : null,
         cwdChip,
       ),
@@ -1922,14 +2762,50 @@ void main() {
 
   /* ───────────────────────────── render: Feed & Estado Vazio ───────────────────────────── */
 
+  function modelDivider(before, after) {
+    // Aviso espontâneo do agente pode vir de outro modelo; não é troca de cérebro.
+    if (!before || !after?.model || !before.model || before.origin || after.origin) return null;
+    const accountChanged = before.accountId && after.accountId && before.accountId !== after.accountId;
+    if (before.model === after.model && !accountChanged && before.provider === after.provider) return null;
+    const name = (msg) => {
+      const account = findAccount(msg.accountId);
+      const model = account?.models?.find((m) => m.id === msg.model)?.name || msg.model;
+      const label = msg.accountLabel || account?.label;
+      return accountChanged && label ? `${model} · ${label}` : model;
+    };
+    const from = name(before);
+    const to = name(after);
+    const label = from === to ? `Nova assinatura · ${to}` : `${from} → ${to}`;
+    return h('div.ai-model-divider', { role: 'separator', title: label, 'aria-label': label },
+      h('span', null, label));
+  }
+
   function renderFeed() {
+    syncDraft();
+    renderQuestion();
     if (!refs.feedInner || !refs.bodyArea) return;
+    for (const c of refs.feedInner.querySelectorAll('.ai-3d-card')) c._dispose3D?.();
+    DM.beginFeed();
     refs.feedInner.replaceChildren();
     refs.onboardSlot?.replaceChildren();
 
+    if (AI.activeConvId && !AI.activeConv && !AI.activeAgentId) {
+      const id = AI.activeConvId;
+      const status = h('div.ai-empty-hero', { role: 'status' }, UI.note('Carregando conversa…'));
+      refs.feedInner.append(status);
+      refs.bodyArea.classList.add('empty');
+      refs.jumpBtn.classList.remove('show');
+      setTimeout(() => {
+        if (!status.isConnected || AI.activeConvId !== id || AI.activeConv) return;
+        status.replaceChildren(UI.note('A conversa ainda não carregou.'),
+          UI.button('Tentar novamente', { size: 'sm', onClick: () => openConversation(id) }));
+      }, 8000);
+      return;
+    }
     const msgs = AI.activeConv?.messages || [];
     const isEmpty = msgs.length === 0;
     refs.bodyArea.classList.toggle('empty', isEmpty);
+    if (isEmpty && DM.renderPending()) return;
 
     if (isEmpty) {
       const conn = connectedAccounts();
@@ -1990,9 +2866,7 @@ void main() {
                     h('button.ai-ag-prompt-chip', {
                       onclick: () => {
                         if (refs.input) {
-                          refs.input.value = qp;
-                          autoSizeInput();
-                          updateSendButtonState();
+                          setComposerText(qp);
                           refs.input.focus();
                         }
                       },
@@ -2022,7 +2896,30 @@ void main() {
       return;
     }
 
-    for (const msg of msgs) refs.feedInner.append(buildMessageEl(msg));
+    let previousTurn;
+    for (let i = 0; i < msgs.length; i++) {
+      const msg = msgs[i];
+      try {
+        if (msg.role === 'user') {
+          const next = msgs[i + 1]?.role === 'assistant' ? msgs[i + 1] : msg;
+          const divider = modelDivider(previousTurn, next);
+          if (divider) refs.feedInner.append(divider);
+        } else if (msg.role === 'assistant') {
+          if (msgs[i - 1]?.role === 'assistant') {
+            const divider = modelDivider(previousTurn, msg);
+            if (divider) refs.feedInner.append(divider);
+          }
+          previousTurn = msg;
+        }
+        const stamp = DM.separator(msgs[i - 1], msg);
+        if (stamp) refs.feedInner.append(stamp);
+        refs.feedInner.append(buildMessageEl(msg));
+      } catch (err) {
+        console.error('ai render msg failed', err);
+        refs.feedInner.append(h('div.ai-err-box', null, 'Não foi possível renderizar esta mensagem.'));
+      }
+    }
+    DM.endFeed();
     scrollBottomIfPinned();
   }
 
@@ -2052,6 +2949,7 @@ void main() {
         makeItem('claude', 'Claude Code', 'Pro / Max', detC),
         makeItem('codex', 'OpenAI Codex', 'Plus / Pro', detX),
         makeItem('antigravity', 'Antigravity', 'Conta Google', detG),
+        UI.button('LM Studio', { icon: ICONS.cpu, onClick: openAccountsModal }),
       ),
     );
   }
@@ -2065,82 +2963,166 @@ void main() {
     return last && last.id === msg.id && msg.role === 'assistant';
   }
 
-  function buildActivityEl(msg, streaming) {
+  // Miniaturas das imagens que a ação abriu/gerou (caminhos locais no resumo/saída + mídia ligada à tool)
+  const TOOL_IMG_RE = /(?:[A-Za-z]:[\\/]|\/)[^\n"'<>|*?]*?\.(?:png|jpe?g|webp|gif|bmp)\b/gi;
+  function buildToolThumbs(t, msg) {
+    const seen = new Set();
+    const items = [];
+    const add = (src) => {
+      const p = String(src || '').trim().replace(/\\\\/g, '\\');
+      const k = p.toLowerCase().replace(/\//g, '\\');
+      if (!p || seen.has(k) || items.length >= 6) return;
+      seen.add(k);
+      items.push({ id: `tt_${items.length}`, source: 'local', src: p, url: aiMediaUrl(p), name: basenameOfPath(p), caption: basenameOfPath(p), origin: '' });
+    };
+    for (const m of (msg.media || [])) if (m.toolId === t.id && m.status === 'ready' && m.source === 'local') add(m.src);
+    for (const txt of [t.summary, t.output]) {
+      for (const m of String(txt || '').matchAll(TOOL_IMG_RE)) add(m[0]);
+    }
+    if (!items.length) return null;
+    const wrap = h('div.ai-act-thumbs');
+    items.forEach((it, i) => {
+      const img = h('img', { src: it.url, alt: it.name, loading: 'lazy', draggable: false });
+      const b = h('button.ai-act-thumb', {
+        type: 'button', title: it.src,
+        onclick: (e) => { e.preventDefault(); e.stopPropagation(); openLightbox(items, i); },
+      }, img);
+      img.onerror = () => b.remove();
+      wrap.append(b);
+    });
+    return wrap;
+  }
+
+  function buildActivityEl(msg, streaming, { prevOpen = null, openStepIds = null } = {}) {
     const tools = msg.tools || [];
     const hasThink = !!(msg.thinking && msg.thinking.trim());
-    if (!tools.length && !hasThink) return null;
+    const waiting = streaming && pendingQuestion(AI.activeConvId);
+    if (!tools.length && !hasThink) {
+      return waiting ? h('div.ai-activity', null, h('span.ai-question-head', null, questionDot(), 'Aguardando sua resposta')) : null;
+    }
 
-    const runningTool = tools.find((t) => t.status === 'running');
-    const errTool = tools.find((t) => t.status === 'error');
-    const isActive = streaming && (!!runningTool || (!msg.content && hasThink));
+    const runningTools = tools.filter((t) => t.status === 'running');
+    const runningTool = runningTools[0] || null;
+    const errTools = tools.filter((t) => t.status === 'error');
+    const errTool = errTools[0] || null;
+    const doneCount = tools.filter((t) => t.status === 'done').length;
+    const isActive = streaming && !waiting && (runningTools.length > 0 || (!msg.content && hasThink));
 
     let label = '';
     let preview = '';
-    if (runningTool) {
-      label = runningTool.name === 'Terminal' ? 'Executando comando…' : `${runningTool.name}…`;
+    if (waiting) {
+      label = 'Aguardando sua resposta';
+    } else if (runningTools.length > 1) {
+      label = `Executando ${runningTools.length} ações em paralelo…`;
+      preview = runningTools.map((t) => t.name || 'Ação').join(' · ');
+    } else if (runningTool) {
+      label = runningTool.name === 'Terminal'
+        ? 'Executando comando…'
+        : (runningTool.name === 'Subagente' ? 'Aguardando subagente…' : `${runningTool.name}…`);
       preview = cleanCmdDisplay(runningTool.summary);
     } else if (isActive && hasThink) {
       label = 'Raciocinando…';
+      preview = String(msg.thinking).trim().split('\n').map((l) => l.trim()).filter(Boolean).pop() || '';
     } else if (tools.length) {
-      label = tools.length === 1
-        ? (tools[0].name === 'Terminal' ? 'Executou 1 comando' : `Usou ${tools[0].name}`)
-        : `${tools.length} ações executadas`;
-      preview = cleanCmdDisplay(tools[tools.length - 1].summary);
+      if (tools.some((t) => t.status === 'interrupted')) {
+        label = 'Retomada em outra conta';
+        preview = 'Uma ação ficou sem confirmação';
+      } else if (errTools.length) {
+        label = errTools.length === 1
+          ? `${errTool.name || 'Ação'} falhou`
+          : `${errTools.length} ações falharam`;
+        const errLine = String(errTool.output || '').split('\n').map((l) => l.trim()).find(Boolean) || '';
+        preview = errLine || cleanCmdDisplay(errTool.summary);
+      } else {
+        label = tools.length === 1
+          ? (tools[0].name === 'Terminal' ? 'Executou 1 comando' : `Usou ${tools[0].name}`)
+          : `${tools.length} ações executadas`;
+        preview = cleanCmdDisplay(tools[tools.length - 1].summary);
+      }
     } else {
       label = 'Raciocínio';
     }
 
     const dotState = isActive ? 'running' : (errTool ? 'error' : 'done');
-    const dot = h(`span.ai-act-dot.${dotState}`);
-    if (dotState === 'done') dot.append(svg(ICONS.check));
-    else if (dotState === 'error') dot.append(svg(ICONS.x));
+    const dot = waiting ? questionDot() : h(`span.ai-act-dot.${dotState}`);
+    if (!waiting && dotState === 'done') dot.append(svg(ICONS.check));
+    else if (!waiting && dotState === 'error') dot.append(svg(ICONS.x));
 
     const chev = svg(ICONS.chevronRight);
     chev.classList.add('chev');
 
+    const countBadge = tools.length > 1 && isActive
+      ? h('span.ai-act-count', null, `${doneCount}/${tools.length}`)
+      : null;
+
     const list = h('div.ai-act-list');
-    if (hasThink) {
-      list.append(h('div.ai-think-text', null, msg.thinking.trim()));
-    }
-    for (const t of tools) {
-      const td = h(`span.ai-act-dot.${t.status || 'done'}`);
-      if (t.status === 'done') td.append(svg(ICONS.check));
-      else if (t.status === 'error') td.append(svg(ICONS.x));
+    const thinkTxt = msg.thinking || '';
+    let pos = 0;
+    const pushThink = (end) => {
+      const seg = thinkTxt.slice(pos, end).trim();
+      pos = Math.max(pos, end);
+      if (seg) list.append(h('div.ai-tl-think', null, seg));
+    };
+    // Ordem real: cada ação carrega `at` (onde ela entrou no raciocínio). Mensagens antigas sem `at`: raciocínio primeiro.
+    const ordered = tools
+      .map((t, i) => ({ t, i, at: Number.isFinite(t.at) ? t.at : Infinity }))
+      .sort((x, y) => (x.at - y.at) || (x.i - y.i));
+    if (!ordered.some((o) => o.at !== Infinity)) pushThink(thinkTxt.length);
+
+    for (const { t, at } of ordered) {
+      if (at !== Infinity) pushThink(Math.min(at, thinkTxt.length));
+      const st = t.status || 'done';
+      const td = h(`span.ai-act-dot.${st}`);
+      if (st === 'done') td.append(svg(ICONS.check));
+      else if (st === 'error') td.append(svg(ICONS.x));
 
       const cmd = cleanCmdDisplay(t.summary);
+      const stepKey = t.id || `${t.name}:${t.summary}`;
+      const isErr = st === 'error';
+      const isRun = st === 'running';
+      const stepOpen = openStepIds ? openStepIds.has(stepKey) : isErr;
+      const hd = (tag) => h(tag, null,
+        td,
+        h('span.ai-act-step-name', null, t.name || 'Ação'),
+        cmd ? h('span.ai-act-step-cmd', { title: cmd }, cmd) : null,
+        isRun ? h('span.ai-act-step-live', null, 'em andamento') : null,
+        st === 'interrupted' ? h('span.ai-act-step-live', null, 'sem confirmação') : null,
+      );
+
+      let stepEl;
       if (t.output) {
-        list.append(
-          h('details.ai-act-step', null,
-            h('summary.ai-act-step-hd', null,
-              td,
-              h('span.ai-act-step-name', null, t.name || 'Ação'),
-              cmd ? h('span.ai-act-step-cmd', { title: cmd }, cmd) : null,
-            ),
-            h('pre.ai-act-out', null, t.output),
-          ),
+        stepEl = h(`details.ai-act-step.${st}`, { dataset: { stepKey } },
+          hd('summary.ai-act-step-hd'),
+          h(`pre.ai-act-out${isErr ? '.err' : ''}`, null, t.output),
         );
+        if (stepOpen) stepEl.open = true;
       } else {
-        list.append(
-          h('div.ai-act-step', null,
-            h('div.ai-act-step-hd', null,
-              td,
-              h('span.ai-act-step-name', null, t.name || 'Ação'),
-              cmd ? h('span.ai-act-step-cmd', { title: cmd }, cmd) : null,
-            ),
-          ),
-        );
+        stepEl = h(`div.ai-act-step.${st}`, { dataset: { stepKey } }, hd('div.ai-act-step-hd'));
       }
+      const thumbs = buildToolThumbs(t, msg);
+      if (thumbs) stepEl.append(thumbs);
+      list.append(stepEl);
+    }
+    pushThink(thinkTxt.length);
+    if (isActive) {
+      const lastThink = list.lastElementChild;
+      if (lastThink && lastThink.classList.contains('ai-tl-think')) requestAnimationFrame(() => { lastThink.scrollTop = lastThink.scrollHeight; });
     }
 
-    return h('details.ai-activity', null,
+    // Aberto automaticamente enquanto está rodando (live feed!) ou se houve erro sem resposta ainda
+    const shouldOpen = prevOpen !== null ? prevOpen : (isActive || (!!errTool && !msg.content));
+    const el = h(`details.ai-activity${isActive ? '.live' : ''}${errTool ? '.has-err' : ''}`, null,
       h('summary', null,
         dot,
-        h('span', null, label),
-        preview ? h('span.ai-act-preview', null, preview) : null,
+        h('span.ai-act-lbl', null, label),
+        countBadge,
+        preview ? h('span.ai-act-preview', { title: preview }, preview) : null,
         chev,
       ),
       list,
     );
+    if (shouldOpen) el.open = true;
+    return el;
   }
 
   /* ───────────────────────────── render: Imagens, Skeleton Aurora & Mensagens ───────────────────────────── */
@@ -2309,13 +3291,19 @@ void main() {
     const allMedia = Array.isArray(msg.media) ? msg.media : [];
     if (!allMedia.length) return null;
 
+    // Fora do raciocínio só aparece mídia final consciente: citada na resposta (sem ser inline) ou,
+    // sem texto nenhum, a que não tem passo de ferramenta onde aparecer. O resto fica nas miniaturas do raciocínio.
     const inlineKeys = extractMarkdownImageKeys(msg.content);
+    const streaming = isMsgStreaming(msg);
+    const content = String(msg.content || '').replace(/\//g, '\\').toLowerCase();
+    const rawLc = String(msg.content || '').toLowerCase();
     const visible = allMedia.filter((m) => {
-      if (m.status === 'generating') return true;
-      if (m.status === 'ready' && m.src) {
-        return !inlineKeys.has(mediaDedupeKey(m.source || 'local', m.src));
-      }
-      return false;
+      if (m.status === 'generating') return streaming && !m.toolId;
+      if (m.status !== 'ready' || !m.src || streaming) return false;
+      const key = mediaDedupeKey(m.source || 'local', m.src);
+      if (inlineKeys.has(key)) return false;
+      if (content && (content.includes(key) || rawLc.includes(key) || content.includes(basenameOfPath(m.src).toLowerCase()))) return true;
+      return !content.trim() && !m.toolId;
     });
     if (!visible.length) return null;
 
@@ -2342,18 +3330,33 @@ void main() {
     return gal;
   }
 
+  function openFileOrExternal(path) {
+    if (!path) return;
+    if (typeof AiReader !== 'undefined' && AiReader.canOpen(path)) {
+      AiReader.open(path);
+      return;
+    }
+    send({ t: 'openPath', path });
+  }
+
   function buildUserDocChip(att) {
     const meta = fileTypeMeta(att);
+    const canRead = att.path && typeof AiReader !== 'undefined' && AiReader.canOpen(att.path);
     return h(`div.ai-doc-pill.${meta.cls}`, {
-      title: `${att.name}\n${att.path}\nClique para abrir`,
-      onclick: () => { if (att.path) send({ t: 'openPath', path: att.path }); },
+      dataset: att.path ? { path: att.path } : undefined,
+      title: `${att.name}\n${att.path}\n${canRead ? 'Clique para abrir no leitor' : 'Clique para abrir'}`,
+      onclick: () => { if (att.path) openFileOrExternal(att.path); },
       oncontextmenu: (e) => {
         if (!att.path) return;
         e.preventDefault();
         closeCtx();
         placeCtx(h('div.ai-ctx', null,
+          canRead
+            ? h('button.ai-ctx-item', { onclick: () => { closeCtx(); AiReader.open(att.path, { reload: true }); } },
+                svg(ICONS.eye), h('span', null, 'Abrir no leitor'))
+            : null,
           h('button.ai-ctx-item', { onclick: () => { closeCtx(); send({ t: 'openPath', path: att.path }); } },
-            svg(ICONS.externalLink), h('span', null, 'Abrir arquivo')),
+            svg(ICONS.externalLink), h('span', null, canRead ? 'Abrir no app padrão' : 'Abrir arquivo')),
           h('button.ai-ctx-item', { onclick: () => { closeCtx(); send({ t: 'revealPath', path: att.path }); } },
             svg(ICONS.folder), h('span', null, 'Mostrar na pasta')),
         ), e.clientX, e.clientY);
@@ -2368,10 +3371,20 @@ void main() {
   }
 
   function buildMessageEl(msg) {
+    if (!msg._dm && DM.on() && !msg.sourceThreadId) return DM.build(msg);
     if (msg.role === 'user') {
+      if (msg.sourceThreadId) {
+        const child = AI.conversations.find((c) => c.id === msg.sourceThreadId);
+        return h('article.ai-msg.ai-thread-return', { dataset: { mid: msg.id } },
+          h('div.ai-question-head', null, svg(ICONS.thread), 'Resultado da thread',
+            child ? UI.button(child.title, { size: 'sm', variant: 'ghost', onClick: () => openConversation(child.id) }) : null),
+          h('div.ai-thread-prompt', null, msg.content),
+        );
+      }
       const atts = Array.isArray(msg.attachments) ? msg.attachments : [];
       const imgAtts = atts.filter((a) => a.kind === 'image' && a.path);
-      const docAtts = atts.filter((a) => a.kind !== 'image');
+      const voiceAtts = atts.filter((a) => a.kind === 'audio' && a.path);
+      const docAtts = atts.filter((a) => a.kind !== 'image' && !(a.kind === 'audio' && a.path));
 
       let imgGrid = null;
       if (imgAtts.length) {
@@ -2394,12 +3407,19 @@ void main() {
         ? h('div.ai-user-files', null, ...docAtts.map(buildUserDocChip))
         : null;
 
-      const bubble = msg.content && msg.content.trim()
-        ? h('div.ai-user-bubble', null, msg.content)
+      let bubble = null;
+      if (msg.content && msg.content.trim()) {
+        bubble = h('div.ai-user-bubble');
+        bubble.innerHTML = renderUserBubbleHtml(msg.content);
+        wireRefPillInteractions(bubble);
+      }
+
+      const voiceRow = voiceAtts.length
+        ? h('div.ai-user-voices', null, ...voiceAtts.map(buildVoiceBubble))
         : null;
 
       return h('article.ai-msg.user', { dataset: { mid: msg.id } },
-        imgGrid, docsRow, bubble,
+        imgGrid, docsRow, voiceRow, bubble,
       );
     }
 
@@ -2413,7 +3433,7 @@ void main() {
       );
     } else {
       const acc = findAccount(msg.accountId);
-      const mdlInfo = findModelInfo(acc, msg.model);
+      const mdlInfo = acc?.models?.find((m) => m.id === msg.model);
       const mdlName = mdlInfo ? mdlInfo.name : (msg.model || providerTitle(msg.provider));
       const effLbl = msg.effort
         ? ((mdlInfo?.effortLevels || []).find((e) => e.id === msg.effort)?.label || effortLabelFor(msg.effort))
@@ -2427,7 +3447,8 @@ void main() {
       );
     }
 
-    const activityEl = buildActivityEl(msg, streaming);
+    const timeline = h('div.ai-turn-timeline');
+    const activityEl = syncActivityTimeline(timeline, msg, streaming);
     const mediaEl = buildMediaGalleryEl(msg);
 
     const mdEl = h('div.ai-md');
@@ -2458,17 +3479,75 @@ void main() {
       : null;
 
     return h('article.ai-msg.assistant', { dataset: { mid: msg.id } },
-      head, activityEl, mdEl, mediaEl, errEl, foot,
+      head, timeline, questionHistory(msg), mdEl, mediaEl, errEl, foot,
     );
   }
 
-  function scheduleMessagePatch(msgId) {
-    dirtyMsgIds.add(msgId);
-    if (streamRaf) return;
-    streamRaf = requestAnimationFrame(() => {
-      streamRaf = 0;
-      if (!AI.activeConv || !refs.feedInner) { dirtyMsgIds.clear(); return; }
-      for (const id of dirtyMsgIds) {
+  // Atualiza o Markdown de uma mensagem preservando cards ricos (3D, áudio, vídeo, planilhas) já montados.
+  // Cards de nível superior ficam PARADOS no DOM e o resto é inserido ao redor deles: um <iframe>
+  // movido no DOM recarrega inteiro, e no streaming isso recriava o contexto WebGL a cada token.
+  function patchMdPreservingRich(oldMd, newHtml) {
+    const liveRich = new Map();
+    for (const rc of oldMd.querySelectorAll('.ai-rich-card[data-rich-key], .ai-sheet-wrap[data-rich-key]')) {
+      if (rc.dataset.richKey && !liveRich.has(rc.dataset.richKey)) liveRich.set(rc.dataset.richKey, rc);
+    }
+    const tmp = document.createElement('div');
+    tmp.innerHTML = newHtml;
+    const newTop = Array.from(tmp.childNodes);
+    const keep = new Map(); // slot novo -> card existente
+    if (liveRich.size) {
+      for (const n of newTop) {
+        if (n.nodeType !== 1 || !n.classList.contains('ai-rich-slot')) continue;
+        const prev = liveRich.get(n.dataset.richKey || '');
+        if (prev && prev.parentNode === oldMd && !Array.from(keep.values()).includes(prev)) keep.set(n, prev);
+      }
+    }
+    const keptCards = Array.from(keep.values());
+    const domOrder = Array.from(oldMd.children).filter((el) => keptCards.includes(el));
+    const sameOrder = domOrder.length === keptCards.length && domOrder.every((el, i) => el === keptCards[i]);
+    if (keep.size && sameOrder) {
+      const keepSet = new Set(keptCards);
+      for (const n of Array.from(oldMd.childNodes)) if (!keepSet.has(n)) n.remove();
+      let ref = oldMd.firstChild;
+      for (const n of newTop) {
+        const prev = keep.get(n);
+        if (prev) {
+          liveRich.delete(n.dataset.richKey || '');
+          ref = prev.nextSibling;
+        } else {
+          oldMd.insertBefore(n, ref);
+        }
+      }
+    } else {
+      oldMd.replaceChildren(...newTop);
+    }
+    // Cards aninhados (ex.: dentro de <p>) ainda precisam ser movidos para o novo slot
+    for (const slot of oldMd.querySelectorAll('.ai-rich-slot[data-rich-key]')) {
+      const prev = liveRich.get(slot.dataset.richKey);
+      if (prev) { slot.replaceWith(prev); liveRich.delete(slot.dataset.richKey); }
+    }
+    for (const stale of liveRich.values()) stale._dispose3D?.();
+  }
+
+  // Conversa com agentes (balões, pensamento, digitando…): ui/ai-dm.js. As conversas normais não passam por lá.
+  const Radar = createAiRadar({ aiSend,
+    AI, activeAgent, connectedAccounts, fmtRelTime, openAgentDm, openConversation, renderTopBar, renderFeed,
+    openBrain: (id, tab) => openAgentBrainModal(id, tab),
+    connIcon: (kind) => h('span.rd-brand', { html: connIconHtmlFor(kind, AI.connections.find((c) => c.kind === kind)?.name) }),
+  });
+
+  const DM = createAiDm({
+    AI, originChip: Radar.originChip, place: Radar.place, refs: () => refs, activeAgent, makeAgentAvatarEl, connectedAccounts, buildMessageEl, buildActivityEl, syncActivityTimeline,
+    buildMediaGalleryEl, questionHistory, renderMarkdown, wireMarkdownInteractions, patchMdPreservingRich, isMsgStreaming,
+    pendingQuestion, scrollBottomIfPinned, closePopover, placePopover, insertTextAtCaret, checkMentionTrigger, placeCaretAtEnd,
+    updateSendButtonState, syncInputEmptyClass, patchSoon: (id) => scheduleMessagePatch(id, { immediate: true }),
+  });
+
+  function flushDirtyMessages() {
+    streamRaf = 0;
+    lastStreamFlush = performance.now();
+    if (!AI.activeConv || !refs.feedInner) { dirtyMsgIds.clear(); return; }
+    for (const id of dirtyMsgIds) {
         const msg = (AI.activeConv.messages || []).find((m) => m.id === id);
         if (!msg) continue;
         const oldEl = refs.feedInner.querySelector(`.ai-msg[data-mid="${CSS.escape(id)}"]`);
@@ -2480,23 +3559,21 @@ void main() {
         }
 
         // Patch cirúrgico sem piscar: preserva skeletons aurora animados e imagens já carregadas!
+        if (DM.on()) { DM.patch(oldEl, msg); continue; }
         const streaming = isMsgStreaming(msg);
-        const oldAct = oldEl.querySelector(':scope > .ai-activity');
-        const wasOpen = !!oldAct?.open;
-        const newAct = buildActivityEl(msg, streaming);
-        if (newAct && wasOpen) newAct.open = true;
-
+        const timeline = oldEl.querySelector(':scope > .ai-turn-timeline');
+        const newAct = syncActivityTimeline(timeline, msg, streaming);
         const oldMd = oldEl.querySelector(':scope > .ai-md');
+        if (msg.questions?.length) {
+          const history = oldEl.querySelector(':scope > .ai-answers');
+          if (history?.childElementCount !== msg.questions.length) {
+            history?.remove();
+            oldMd?.before(questionHistory(msg));
+          }
+        }
         const oldGal = oldEl.querySelector(':scope > .ai-media-gallery');
         const oldErr = oldEl.querySelector(':scope > .ai-err-box');
         const oldFoot = oldEl.querySelector(':scope > .ai-msg-foot');
-
-        if (oldAct && newAct) oldAct.replaceWith(newAct);
-        else if (!oldAct && newAct) {
-          const head = oldEl.querySelector(':scope > .ai-asst-head');
-          if (head) head.after(newAct);
-          else oldEl.prepend(newAct);
-        } else if (oldAct && !newAct) oldAct.remove();
 
         const newGal = buildMediaGalleryEl(msg);
         const newSig = newGal ? (newGal.dataset.sig || '') : '';
@@ -2507,7 +3584,7 @@ void main() {
             const newHtml = renderMarkdown(msg.content);
             if (oldMd.dataset.rawMd !== msg.content || !!oldMd.querySelector('.ai-cursor') !== streaming) {
               oldMd.dataset.rawMd = msg.content;
-              oldMd.innerHTML = newHtml;
+              patchMdPreservingRich(oldMd, newHtml);
               wireMarkdownInteractions(oldMd);
               if (streaming) oldMd.append(h('span.ai-cursor'));
             }
@@ -2567,12 +3644,32 @@ void main() {
       }
       dirtyMsgIds.clear();
       scrollBottomIfPinned();
-    });
+  }
+
+  function scheduleMessagePatch(msgId, { immediate = false } = {}) {
+    dirtyMsgIds.add(msgId);
+    if (immediate) {
+      if (streamTimer) { clearTimeout(streamTimer); streamTimer = 0; }
+      if (!streamRaf) streamRaf = requestAnimationFrame(flushDirtyMessages);
+      return;
+    }
+    if (streamRaf || streamTimer) return;
+    const elapsed = performance.now() - lastStreamFlush;
+    const delay = Math.max(0, 75 - elapsed);
+    if (delay <= 8) {
+      streamRaf = requestAnimationFrame(flushDirtyMessages);
+    } else {
+      streamTimer = setTimeout(() => {
+        streamTimer = 0;
+        if (!streamRaf) streamRaf = requestAnimationFrame(flushDirtyMessages);
+      }, delay);
+    }
   }
 
   function scrollBottomIfPinned() {
     if (!refs.feed || !AI.atBottom) return;
-    refs.feed.scrollTop = refs.feed.scrollHeight;
+    refs.feed.scrollTop = DM.on() ? DM.bottom() : refs.feed.scrollHeight;
+    DM.settle();
   }
 
   /* ───────────────────────────── ⭐ Botão + Painel Elástico de Reasoning ───────────────────────────── */
@@ -2752,13 +3849,13 @@ void main() {
 
   /* ───────────────────────────── render: Bandeja Flutuante de Anexos & Composer Bar ───────────────────────────── */
 
-  function stageDroppedFile(file) {
-    if (!file) return;
+  function stageDroppedFile(file, { kind: forceKind = '', attachments = AI.pendingAttachments } = {}) {
+    if (!file) return '';
     const maxBytes = 45 * 1024 * 1024;
     if (file.size > maxBytes) {
       toast('Arquivo acima de 45 MB — clique no clipe para anexar direto do PC');
       Sound.play('error');
-      return;
+      return '';
     }
     const tempId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const name = file.name || (file.type?.startsWith('image/') ? `imagem-${Date.now()}.png` : 'anexo');
@@ -2766,12 +3863,13 @@ void main() {
     const previewUrl = isImg ? URL.createObjectURL(file) : '';
     const ext = (name.includes('.') ? name.split('.').pop() : '').toLowerCase();
 
-    AI.pendingAttachments.push({
+    attachments.push({
       id: tempId,
       tempId,
       name,
       path: '',
-      kind: isImg ? 'image' : 'file',
+      kind: forceKind || (isImg ? 'image' : 'file'),
+      forceKind,
       mime: file.type || 'application/octet-stream',
       size: file.size || 0,
       ext,
@@ -2803,11 +3901,51 @@ void main() {
       Sound.play('error');
     };
     reader.readAsDataURL(file);
+    return tempId;
+  }
+
+  // A leitura pode terminar depois que o usuário mudou de conversa ou abriu uma edição.
+  // A reserva pertence ao próprio rascunho, inclusive se ele estiver guardado
+  // enquanto o usuário edita uma mensagem da fila.
+  function reserveAttachmentBatch(id, name) {
+    AI.pendingAttachments.push({ id, name: name || 'Arquivos', kind: 'file', uploading: true });
+    renderAttachTray();
+    renderComposerBar();
+  }
+
+  function finishAttachmentBatch({ batch, attachments = [], fromDrop }) {
+    const list = batch && pendingAttachmentList(batch);
+    if (!list) {
+      for (const att of attachments) aiSend('removeStagedAttachment', { path: att.path });
+      return;
+    }
+    const index = list.findIndex((a) => a.id === batch);
+    list.splice(index, 1, ...attachments.map((a) => ({ ...a, uploading: false, previewUrl: '' })));
+    if (list !== AI.pendingAttachments) return;
+    renderAttachTray();
+    renderComposerBar();
+    if (attachments.length && !fromDrop) Sound.play('tick');
+    if (AI.open) refs.input?.focus();
+  }
+
+  function pendingAttachmentList(tempId) {
+    const has = (list) => list.some((a) => a.tempId === tempId || a.id === tempId);
+    if (has(AI.pendingAttachments)) return AI.pendingAttachments;
+    for (const list of AI.draftAttachments.values()) if (has(list)) return list;
+    for (const saved of AI.savedDrafts.values()) {
+      for (const draft of saved) if (has(draft.attachments)) return draft.attachments;
+    }
   }
 
   function removePendingByTempId(tempId, silent = false) {
-    const idx = AI.pendingAttachments.findIndex((a) => a.tempId === tempId || a.id === tempId);
-    if (idx >= 0) removePendingAttachment(idx, { deleteDisk: false, silent });
+    const list = pendingAttachmentList(tempId);
+    if (!list) return;
+    const idx = list.findIndex((a) => a.tempId === tempId || a.id === tempId);
+    if (list === AI.pendingAttachments) removePendingAttachment(idx, { deleteDisk: false, silent });
+    else {
+      const [item] = list.splice(idx, 1);
+      if (item.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(item.previewUrl);
+    }
   }
 
   function removePendingAttachment(idx, { deleteDisk = true, silent = false } = {}) {
@@ -2840,6 +3978,7 @@ void main() {
   }
 
   function renderAttachTray() {
+    if (refs.searchFilter?.value === 'draft') renderConvList();
     if (!refs.attachTray) return;
     refs.attachTray.replaceChildren();
     const list = AI.pendingAttachments;
@@ -2888,7 +4027,7 @@ void main() {
         strip.append(
           h(`div.ai-att-card.doc.${meta.cls}${att.uploading ? '.loading' : ''}`, {
             title: `${att.name}${att.size ? ` · ${fmtBytes(att.size)}` : ''}`,
-            onclick: () => { if (att.path) send({ t: 'openPath', path: att.path }); },
+            onclick: () => { if (att.path) openFileOrExternal(att.path); },
           },
             h(`span.ai-doc-ico.${meta.cls}`, null, att.uploading ? h('span.ai-spinner') : svg(meta.icon)),
             h('div.ai-doc-meta', null,
@@ -2923,29 +4062,39 @@ void main() {
   function contextWindowFor(provider, modelId) {
     const id = String(modelId || '').toLowerCase();
     const p = String(provider || '').toLowerCase();
+    if (p === 'lmstudio') return findAccount(AI.selectedAccountId)?.models.find(m => m.id === modelId)?.local?.context || 0;
     if (id.includes('1m') || p === 'antigravity' || id.includes('gemini')) return 1_000_000;
-    if (p === 'codex' || id.includes('gpt-5') || id.includes('gpt-6') || id.includes('codex')) return 400_000;
+    if (p === 'codex' || id.includes('gpt-5') || id.includes('gpt-6') || id.includes('codex')) return 272_000;
     return 200_000;
   }
 
+  // Teto efetivo: o da assinatura, preso à janela real do modelo quando a CLI já informou.
+  function effectiveCtxLimit(acc, window, windowKnown) {
+    const lim = Number(acc?.ctxLimit) || 0;
+    if (!lim) return window;
+    return windowKnown ? Math.min(lim, window) : lim;
+  }
+
   function buildContextGaugeEl(acc, mdl) {
-    const msgs = AI.activeConv?.messages || [];
-    let lastIn = 0, lastOut = 0, lastModel = AI.selectedModel, lastProv = acc?.provider || AI.activeConv?.provider || '';
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      const m = msgs[i];
-      if (m.role === 'assistant' && ((m.tokensIn || 0) > 0 || (m.tokensOut || 0) > 0)) {
-        lastIn = m.tokensIn || 0;
-        lastOut = m.tokensOut || 0;
-        if (m.model) lastModel = m.model;
-        if (m.provider) lastProv = m.provider;
-        break;
-      }
-    }
-    const used = lastIn + lastOut;
-    const limit = contextWindowFor(lastProv, lastModel || mdl?.id);
-    const pct = clamp((used / limit) * 100, 0, 100);
-    const pctInt = used > 0 && pct < 1 ? '<1%' : `${Math.round(pct)}%`;
-    const color = pct >= 85 ? 'var(--ai-low)' : pct >= 60 ? 'var(--ai-warn)' : (used > 0 ? 'var(--ai-ok)' : 'var(--ai-text3)');
+    const conv = AI.activeConv;
+    const convAcc = (conv?.accountId && findAccount(conv.accountId)) || acc;
+    const prov = convAcc?.provider || conv?.provider || '';
+    const latest = conv?.messages?.findLast((m) => m.role === 'assistant');
+    const changing = !!latest && ((latest.accountId && latest.accountId !== conv.accountId)
+      || (latest.model && latest.model !== conv.model));
+    // Ocupação REAL da janela (última chamada do modelo), medida pelo backend.
+    // Não é a soma de tokens do turno — essa inclui cada chamada de ferramenta e não cabe na janela.
+    const used = changing ? 0 : Number(conv?.ctxUsed) || 0;
+    const windowKnown = !changing && Number(conv?.ctxWindow) > 0;
+    const window = windowKnown ? Number(conv.ctxWindow) : contextWindowFor(prov, conv?.model || AI.selectedModel || mdl?.id);
+    const limit = effectiveCtxLimit(convAcc, window, windowKnown);
+    const userLimit = Number(convAcc?.ctxLimit) || 0;
+    const compacting = !changing && !!(conv && AI.ctxCompacting.has(conv.id));
+    const pct = limit > 0 ? clamp((used / limit) * 100, 0, 100) : 0;
+    const estimated = !windowKnown && !userLimit;
+    const pctInt = used > 0 && pct < 1 ? '<1%' : `${estimated ? '≈' : ''}${Math.round(pct)}%`;
+    const color = compacting ? 'var(--accent)'
+      : pct >= 85 ? 'var(--ai-low)' : pct >= 60 ? 'var(--ai-warn)' : (used > 0 ? 'var(--ai-ok)' : 'var(--ai-text3)');
 
     const size = 16, stroke = 2.1, r = (size - stroke * 2) / 2, c = 2 * Math.PI * r;
     const offset = c * (1 - pct / 100);
@@ -2955,21 +4104,93 @@ void main() {
       <circle class="f" cx="${size / 2}" cy="${size / 2}" r="${r.toFixed(2)}" stroke-width="${stroke}" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}"/>
     </svg>`;
 
-    const tip = used > 0
-      ? `Contexto: ${fmtCompactTokens(used)} / ${fmtCompactTokens(limit)} tokens (${pctInt})\nEntrada: ${lastIn.toLocaleString('pt-BR')} · Saída: ${lastOut.toLocaleString('pt-BR')}\nGerenciado automaticamente pela harness`
-      : `Contexto: 0 / ${fmtCompactTokens(limit)} tokens\nGerenciado automaticamente pela harness`;
+    // Consumo do último turno (todas as chamadas somadas) — informativo, separado do contexto.
+    const turnIn = latest?.tokensIn || 0, turnOut = latest?.tokensOut || 0;
+    const awaiting = !!latest && used === 0;
+    const status = changing ? 'A troca entra em vigor na próxima mensagem.'
+      : AI.runningConvs.has(conv?.id) ? 'Aguardando medição do contexto.' : 'Medição do contexto indisponível.';
+    const lines = [
+      compacting ? 'Compactando o contexto…' : awaiting ? status
+        : `Contexto em uso · ${used.toLocaleString('pt-BR')} / ${limit.toLocaleString('pt-BR')} tokens (${pctInt})`,
+      `Janela do modelo · ${window.toLocaleString('pt-BR')}${windowKnown ? '' : ' (estimada)'}`,
+      userLimit ? `Meta por assinatura · ${userLimit.toLocaleString('pt-BR')} tokens` : 'Usando a janela do modelo',
+      prov === 'antigravity' ? 'A renovação depende da medição do provedor.' : 'A compactação pode ocorrer antes ou depois da meta.',
+    ];
+    if (!changing && (turnIn || turnOut)) lines.push(`Último turno · ${turnIn.toLocaleString('pt-BR')} entrada · ${turnOut.toLocaleString('pt-BR')} saída`);
+    lines.push('Clique para ajustar o limite por assinatura');
 
-    return h(`div.ai-ctx-gauge${used === 0 ? '.idle' : ''}`, { title: tip },
+    const el = UI.button('', { title: lines.join('\n'), onClick: () => openAccountsModal() });
+    el.classList.add('ai-ctx-gauge');
+    el.classList.toggle('compacting', compacting);
+    el.classList.toggle('idle', !used && !compacting);
+    el.setAttribute('aria-label', lines[0]);
+    el.append(
       ringWrap.firstElementChild,
       h('span.ai-ctx-lbl', null,
-        used > 0 ? h('span.ai-ctx-tok', null, `${fmtCompactTokens(used)} · `) : null,
-        h('span.ai-ctx-pct', null, used > 0 ? pctInt : '0%'),
+        compacting ? h('span.ai-ctx-tok', null, 'Compactando…')
+          : used > 0 ? h('span.ai-ctx-tok', null, `${fmtCompactTokens(used)} · `) : null,
+        compacting ? null : h('span.ai-ctx-pct', null, awaiting ? '—' : pctInt),
       ),
     );
+    return el;
+  }
+
+  // Atualiza só o medidor (eventos ao vivo não redesenham a barra inteira).
+  function refreshContextGauge() {
+    if (!refs.ctxGauge || !refs.ctxGauge.isConnected) return;
+    const acc = findAccount(AI.selectedAccountId);
+    const next = buildContextGaugeEl(acc, findModelInfo(acc, AI.selectedModel));
+    refs.ctxGauge.replaceWith(next);
+    refs.ctxGauge = next;
+  }
+
+  const CTX_LIMIT_PRESETS = [64_000, 128_000, 200_000, 256_000, 300_000, 400_000, 500_000, 600_000, 750_000, 1_000_000, 1_500_000, 2_000_000];
+
+  function parseTokenAmount(txt) {
+    const t = String(txt || '').trim().toLowerCase().replace(/\s+/g, '').replace(',', '.');
+    const m = t.match(/^(\d+(?:\.\d+)?)(k|m)?$/);
+    if (!m) return 0;
+    const n = parseFloat(m[1]) * (m[2] === 'm' ? 1_000_000 : m[2] === 'k' ? 1_000 : 1);
+    return Math.round(n);
+  }
+
+  // Controle de teto de contexto de uma assinatura (presets + valor personalizado).
+  function buildCtxLimitControl(acc) {
+    const cur = Number(acc.ctxLimit) || 0;
+    const opts = [[0, 'Janela do modelo', { hint: 'padrão' }]];
+    const values = CTX_LIMIT_PRESETS.includes(cur) || !cur ? CTX_LIMIT_PRESETS : [...CTX_LIMIT_PRESETS, cur].sort((a, b) => a - b);
+    for (const v of values) opts.push([v, `${fmtCompactTokens(v)} tokens`, v === cur && !CTX_LIMIT_PRESETS.includes(v) ? { hint: 'personalizado' } : {}]);
+    opts.push(['custom', 'Personalizado…']);
+    const wrap = h('div.ai-acc-ctx');
+    const save = (v) => {
+      aiSend('setAccountCtxLimit', { accountId: acc.id, ctxLimit: v });
+      acc.ctxLimit = v;
+      toast(v ? `${acc.label}: limite de contexto em ${fmtCompactTokens(v)}` : `${acc.label}: usando a janela do modelo`);
+      refreshContextGauge();
+    };
+    const showCustom = () => {
+      const f = UI.field({
+        placeholder: 'ex.: 350k ou 1.2m',
+        value: cur ? fmtCompactTokens(cur) : '',
+        width: 140,
+        autofocus: true,
+        onEnter: (val) => {
+          const n = parseTokenAmount(val);
+          if (n < 8_000) { toast('Informe um valor a partir de 8k (ex.: 350k, 1m)'); return; }
+          save(Math.min(n, 10_000_000));
+        },
+      });
+      wrap.replaceChildren(h('span.ai-acc-ctx-lbl', null, 'Limite de contexto'), f,
+        UI.button('Cancelar', { variant: 'ghost', size: 'sm', onClick: () => renderAccountsModalBody() }));
+    };
+    const sel = UI.select(opts, cur, (v) => { if (v === 'custom') showCustom(); else save(v); }, { label: 'Limite de contexto', width: 190 });
+    wrap.append(h('span.ai-acc-ctx-lbl', { title: 'Meta para compactar ou renovar o contexto. A medição e o momento da compactação dependem do provedor. O histórico local é preservado.' }, 'Limite de contexto'), sel);
+    return wrap;
   }
 
   function renderComposerBar() {
     if (!refs.compBar) return;
+    renderQueue();
     refs.compBar.replaceChildren();
     ensureSelection();
 
@@ -2977,12 +4198,15 @@ void main() {
     const mdl = findModelInfo(acc, AI.selectedModel);
     const running = AI.activeConvId && AI.runningConvs.has(AI.activeConvId);
     const attCount = AI.pendingAttachments.length;
+    DM.skin();
 
     const attachBtn = h(`button.ai-attach-btn${attCount ? '.has-files' : ''}`, {
       title: 'Anexar fotos ou arquivos (arraste ou cole Ctrl+V)',
       onclick: (e) => {
         e.stopPropagation();
-        aiSend('pickFiles', { current: effectiveCwd() });
+        const batch = 'pick_' + crypto.getRandomValues(new Uint32Array(3)).join('_');
+        reserveAttachmentBatch(batch);
+        aiSend('pickFiles', { current: effectiveCwd(), batch });
         Sound.play('click');
       },
     },
@@ -2992,15 +4216,20 @@ void main() {
 
     let modelBtn;
     if (acc) {
+      const rotOn = isPoolRotationOn(acc.poolId, acc.provider);
+      const isNewDraft = !AI.activeConv || !AI.activeConv.messages?.length;
+      const accSubLabel = acc.provider === 'lmstudio' ? 'LM Studio · ' + (unavailableLocal() && acc.status === 'connected' ? 'Selecione o modelo' : localStatus(acc)) : rotOn && isNewDraft
+        ? `${providerTitle(acc.provider)} · Auto`
+        : acc.label;
       const chev = svg(ICONS.chevronDown); chev.classList.add('ai-model-chev');
       modelBtn = h('button.ai-model-btn', {
-        title: `${mdl ? mdl.name : AI.selectedModel} · ${acc.label}`,
+        title: `${mdl ? mdl.name : AI.selectedModel} · ${accSubLabel}`,
         onclick: (e) => { e.stopPropagation(); toggleModelPicker(modelBtn); },
       },
         h(`span.ai-model-ico.${acc.provider}`, null, svg(providerIcon(acc.provider))),
         h('div.ai-model-labels', null,
           h('span.ai-model-name', null, mdl ? mdl.name : AI.selectedModel),
-          h('span.ai-model-acc', null, acc.label),
+          h('span.ai-model-acc', null, accSubLabel),
         ),
         chev,
       );
@@ -3031,17 +4260,21 @@ void main() {
       onclick: (e) => { e.stopPropagation(); openPermPopover(permBtn); },
     }, svg(curPerm.icon), h('span.ai-pill-lbl', null, curPerm.label));
 
-    const sendBtn = h(`button.ai-send-btn${running ? '.stop' : ''}`, {
-      title: running ? 'Parar' : 'Enviar (Enter)',
-      onclick: () => {
-        if (running) aiSend('stopTurn', { convId: AI.activeConvId });
-        else handleSubmit();
-      },
-    }, svg(running ? ICONS.stopSquare : ICONS.arrowUp));
-
+    const sendBtn = UI.iconButton(ICONS.arrowUp, {
+      label: running ? 'Adicionar à fila (Enter)' : 'Enviar (Enter)', onClick: handleSubmit,
+    });
+    sendBtn.classList.add('ai-send-btn');
+    const stopBtn = running && UI.iconButton(ICONS.stopSquare, {
+      label: 'Parar tarefa', onClick: () => aiSend('stopTurn', { convId: AI.activeConvId }),
+    });
+    if (stopBtn) stopBtn.classList.add('ai-send-btn', 'stop');
+    const micBtn = UI.iconButton(ICONS.mic, { label: 'Ditar mensagem', onClick: startVoice });
+    micBtn.classList.add('ai-mic-btn');
+    micBtn.addEventListener('pointerenter', prewarmDictation);
     const ag = activeAgent();
     if (refs.input) {
-      refs.input.placeholder = ag ? `Mensagem para ${ag.name}…` : 'Escreva uma mensagem…';
+      refs.input.dataset.placeholder = running ? 'Adicionar à fila…' :
+        ag ? `Mensagem para ${ag.name}` : 'Escreva uma mensagem… (@ conexões · / skills)';
     }
 
     const ultraBtn = h(`button.ai-ultra-btn${AI.ultraEfficient ? '.on' : ''}`, {
@@ -3067,21 +4300,24 @@ void main() {
     );
 
     const ctxGauge = buildContextGaugeEl(acc, mdl);
+    refs.ctxGauge = ctxGauge;
 
     refs.attachBtn = attachBtn;
     refs.modelBtn = ag ? null : modelBtn;
     refs.effortBtn = ag ? null : effortBtn;
     refs.sendBtn = sendBtn;
+    refs.micBtn = micBtn;
     if (ag) {
-      refs.compBar.append(
-        attachBtn,
-        h('span.ai-comp-sep'),
+      refs.compBar.append(...[
+        DM.plusButton(attachBtn, ultraBtn),
         ultraBtn,
         ctxGauge,
+        micBtn,
+        stopBtn,
         sendBtn,
-      );
+      ].filter(Boolean));
     } else {
-      refs.compBar.append(
+      refs.compBar.append(...[
         attachBtn,
         h('span.ai-comp-sep'),
         modelBtn,
@@ -3092,20 +4328,522 @@ void main() {
         h('span.ai-comp-sep'),
         ultraBtn,
         ctxGauge,
+        micBtn,
+        stopBtn,
         sendBtn,
-      );
+      ].filter(Boolean));
     }
     updateSendButtonState();
   }
 
+  /* ───────────────────────────── Ditado ao vivo (fala → texto no composer em tempo real) ─────────────────────────────
+     PCM 16 kHz vai direto ao Deepgram (ou à ElevenLabs, de reserva) por WebSocket, com token temporário emitido pelo Rust. Tudo fica em memória:
+     se a conexão cair, reenvia a partir do último trecho confirmado; sem conexão, transcreve o que faltou ao concluir. */
+
+  const DICT_RATE = 16000;
+  const DICT_MODELS = ['scribe_v3_live', 'scribe_v2_realtime'];
+  const dictReqs = new Map();
+  let dictTok = null; // token pré-buscado: { at, promise }
+
+  function dictRequest(op, extra, timeoutMs) {
+    return new Promise((resolve) => {
+      const reqId = `dict_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const done = (d) => { clearTimeout(timer); dictReqs.delete(reqId); resolve(d); };
+      const timer = setTimeout(() => done({ error: 'tempo esgotado' }), timeoutMs);
+      dictReqs.set(reqId, done);
+      aiSend(op, { reqId, ...extra });
+    });
+  }
+  function prewarmDictation() {
+    if (AI.voice || (dictTok && Date.now() - dictTok.at < 540000)) return;
+    dictTok = { at: Date.now(), promise: dictRequest('dictationToken', { skip: [] }, 12000) };
+  }
+  async function takeDictToken(skip) {
+    const cached = dictTok;
+    dictTok = null;
+    if (cached && Date.now() - cached.at < 540000) {
+      const t = await cached.promise;
+      if (t.token && !skip.includes(t.acc)) return t;
+    }
+    return dictRequest('dictationToken', { skip }, 12000);
+  }
+  function dictWait(cond, ms) {
+    return new Promise((resolve) => {
+      const t0 = performance.now();
+      const tick = () => {
+        if (cond()) resolve(true);
+        else if (performance.now() - t0 > ms) resolve(false);
+        else setTimeout(tick, 25);
+      };
+      tick();
+    });
+  }
+  function dictB64(int16) {
+    const u8 = new Uint8Array(int16.buffer, int16.byteOffset, int16.byteLength);
+    let s = '';
+    for (let i = 0; i < u8.length; i += 8192) s += String.fromCharCode.apply(null, u8.subarray(i, i + 8192));
+    return btoa(s);
+  }
+
+  function fmtVoiceDur(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  }
+
+  async function startVoice() {
+    if (AI.voice || AI.voiceStarting) return;
+    const draftKey = draftKeyNow();
+    if (!refs.voiceBar || !navigator.mediaDevices?.getUserMedia) { toast('Microfone indisponível'); return; }
+    AI.voiceStarting = true;
+    prewarmDictation();
+    let stream, actx;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      if (draftKey !== draftKeyNow()) { stream.getTracks().forEach((t) => t.stop()); return; }
+      const v = {
+        stream, chunks: [], base: 0, sent: 0, ws: null, ready: false, offline: false, dead: false, finishing: false,
+        tries: 0, model: 0, skip: [], partial: '', commits: 0, texts: [], error: '',
+        startTs: performance.now(), levels: [], level: 0, peak: 0, raf: 0, lastPush: 0,
+      };
+      actx = v.actx = new AudioContext({ sampleRate: DICT_RATE });
+      const code = `registerProcessor('solas-pcm', class extends AudioWorkletProcessor {
+        constructor() { super(); this.b = new Int16Array(1600); this.n = 0; }
+        process(inp) {
+          const c = inp[0][0];
+          if (c) for (let i = 0; i < c.length; i++) {
+            this.b[this.n++] = Math.max(-1, Math.min(1, c[i])) * 32767;
+            if (this.n === 1600) { this.port.postMessage(this.b, [this.b.buffer]); this.b = new Int16Array(1600); this.n = 0; }
+          }
+          return true;
+        }
+      });`;
+      const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+      try { await actx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+      if (draftKey !== draftKeyNow()) { stream.getTracks().forEach((t) => t.stop()); actx.close().catch(() => {}); return; }
+      const src = actx.createMediaStreamSource(stream);
+      const node = new AudioWorkletNode(actx, 'solas-pcm', { numberOfOutputs: 0 });
+      node.port.onmessage = (e) => { if (!v.dead) { v.chunks.push(e.data); dictFlush(v); } };
+      src.connect(node);
+      v.analyser = actx.createAnalyser();
+      v.analyser.fftSize = 512;
+      v.analyser.smoothingTimeConstant = 0.6;
+      src.connect(v.analyser);
+      v.buf = new Float32Array(v.analyser.fftSize);
+      stream.getAudioTracks()[0].onended = () => { if (AI.voice === v) finishVoice(false); };
+
+      AI.voice = v;
+      closeMentionMenu();
+      dictPlaceAnchor(v);
+      buildVoiceBar(v);
+      refs.composer?.classList.add('recording');
+      Sound.play('click');
+      voiceLoop();
+      dictConnect(v);
+    } catch (_) {
+      stream?.getTracks().forEach((t) => t.stop());
+      actx?.close().catch(() => {});
+      toast(stream ? 'Não foi possível iniciar o ditado' : 'Microfone indisponível ou sem permissão');
+      Sound.play('error');
+    } finally { AI.voiceStarting = false; }
+  }
+
+  async function dictConnect(v) {
+    if (v.dead || v.offline) return;
+    if (v.tries++ >= 5) { v.offline = true; dictHint(v); return; }
+    const t = await takeDictToken(v.skip);
+    if (v.dead) return;
+    if (!t.token) { v.error = t.error || ''; v.offline = true; dictHint(v); return; }
+    const lang = navigator.language || 'pt-BR';
+    const deep = v.deep = t.provider === 'deepgram';
+    const ws = v.ws = deep
+      ? new WebSocket(`wss://api.deepgram.com/v1/listen?model=nova-3&language=${lang}&encoding=linear16&sample_rate=${DICT_RATE}`
+        + '&channels=1&interim_results=true&smart_format=true&endpointing=300', ['bearer', t.token])
+      : new WebSocket(`wss://api.elevenlabs.io/v1/speech-to-text/realtime?model_id=${DICT_MODELS[v.model]}`
+        + `&token=${encodeURIComponent(t.token)}&audio_format=pcm_16000&commit_strategy=vad&language_code=${lang.slice(0, 2)}`);
+    ws.binaryType = 'arraybuffer';
+    const watchdog = setTimeout(() => ws.close(), 6000);
+    let origin = 0;
+    const live = () => {
+      clearTimeout(watchdog);
+      origin = v.sent = v.base;
+      v.ready = true;
+      dictFlush(v);
+    };
+    ws.onopen = () => { if (deep && !v.dead && v.ws === ws) live(); };
+    ws.onmessage = (m) => {
+      let d;
+      try { d = JSON.parse(m.data); } catch (_) { return; }
+      if (v.dead || v.ws !== ws) return;
+      if (deep) {
+        if (d.type !== 'Results') return;
+        v.tries = 0;
+        const text = d.channel?.alternatives?.[0]?.transcript || '';
+        if (!d.is_final) { dictPartial(v, text); return; }
+        // blocos de 100 ms já confirmados: numa queda, reenvia só o que veio depois
+        v.base = Math.min(v.sent, origin + Math.floor(((d.start || 0) + (d.duration || 0)) * 10));
+        dictCommit(v, text);
+        if (d.from_finalize) v.commits++;
+      } else if (d.message_type === 'session_started') live();
+      else if (d.message_type === 'partial_transcript') {
+        v.tries = 0;
+        dictPartial(v, d.text);
+      } else if (d.message_type === 'committed_transcript') {
+        v.tries = 0;
+        v.base = v.sent;
+        dictCommit(v, d.text);
+        v.commits++;
+      } else if (d.error) {
+        v.error = d.error;
+        if (/quota|auth|terms|exhausted/.test(d.message_type)) v.skip.push(t.acc);
+        else if (/invalid_request/.test(d.message_type) && v.model < DICT_MODELS.length - 1) v.model++;
+        ws.close();
+      }
+    };
+    ws.onclose = () => {
+      clearTimeout(watchdog);
+      if (v.ws !== ws) return;
+      if (deep && !v.ready) v.skip.push(t.acc); // recusada na abertura (sem crédito, chave revogada): próxima conta
+      v.ws = null; v.ready = false;
+      if (!v.dead) setTimeout(() => dictConnect(v), Math.min(1500, 150 * v.tries));
+    };
+  }
+
+  function dictFlush(v) {
+    if (!v.ready || v.ws?.readyState !== 1) return;
+    while (v.sent < v.chunks.length) {
+      const c = v.chunks[v.sent++];
+      v.ws.send(v.deep ? c : JSON.stringify({ message_type: 'input_audio_chunk', audio_base_64: dictB64(c), commit: false, sample_rate: DICT_RATE }));
+    }
+  }
+
+  // Âncora no ponto do cursor: o texto confirmado entra antes dela; o provisório vive dentro.
+  function dictPlaceAnchor(v) {
+    const inp = refs.input;
+    v.anchor = h('span.ai-dict', { contentEditable: 'false' });
+    const sel = window.getSelection();
+    const inside = sel?.rangeCount && inp.contains(sel.anchorNode);
+    inp.focus({ preventScroll: true });
+    if (inside && getComposerText().trim()) {
+      const r = sel.getRangeAt(0);
+      r.collapse(false);
+      r.insertNode(v.anchor);
+    } else inp.append(v.anchor);
+    dictCaret(v);
+    dictSync(v);
+  }
+  function dictEnsureAnchor(v) {
+    if (!v.anchor.isConnected || !refs.input.contains(v.anchor)) refs.input.append(v.anchor);
+  }
+  function dictCaret(v) {
+    const sel = window.getSelection();
+    const r = document.createRange();
+    r.setStartAfter(v.anchor);
+    r.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+  function dictLead(v) {
+    const r = document.createRange();
+    r.setStart(refs.input, 0);
+    r.setEndBefore(v.anchor);
+    return /[^\s\u200B]$/.test(r.toString()) || v.anchor.previousSibling?.nodeType === 1 && v.anchor.previousSibling.nodeName !== 'BR' ? ' ' : '';
+  }
+  function dictSync(v) {
+    refs.input.classList.toggle('dict-empty', !getComposerText().trim());
+    if (!v.anchor.nextSibling) refs.input.scrollTop = refs.input.scrollHeight;
+  }
+  // Só as palavras novas animam; as que o modelo corrige trocam no lugar, sem piscar.
+  function dictPartial(v, text) {
+    dictEnsureAnchor(v);
+    v.partial = String(text || '').trim();
+    const words = v.partial ? (dictLead(v) + v.partial).match(/\s*\S+/g) : [];
+    const els = v.anchor.children;
+    while (els.length > words.length) els[els.length - 1].remove();
+    let fresh = 0;
+    words.forEach((w, i) => {
+      if (els[i]) { if (els[i].textContent !== w) els[i].textContent = w; }
+      else v.anchor.append(h('span', { style: `animation-delay:${Math.min(fresh++, 6) * 35}ms` }, w));
+    });
+    dictSync(v);
+  }
+  function dictCommit(v, text) {
+    dictEnsureAnchor(v);
+    const t = String(text || '').trim();
+    v.partial = '';
+    v.anchor.replaceChildren();
+    if (t) {
+      const node = document.createTextNode(dictLead(v) + t);
+      v.anchor.before(node);
+      v.texts.push(node);
+      saveDraftSoon();
+    }
+    dictSync(v);
+  }
+
+  function buildVoiceBar(v) {
+    const bar = refs.voiceBar;
+    v.canvas = h('canvas.ai-voice-wave');
+    v.timer = h('span.ai-voice-time', null, '0:00');
+    v.hint = h('span.ai-voice-hint', { hidden: true });
+    const btn = (cls, title, icon, fn) => h(`button.${cls}`, {
+      type: 'button', title, 'aria-label': title,
+      onmousedown: (e) => e.preventDefault(), // mantém o foco no texto
+      onclick: (e) => { e.stopPropagation(); fn(); },
+    }, svg(icon));
+    bar.replaceChildren(
+      btn('ai-voice-cancel', 'Descartar ditado (Esc)', ICONS.x, cancelVoice),
+      h('span.ai-voice-rec', null, h('i'), v.timer),
+      v.canvas,
+      v.hint,
+      btn('ai-voice-done', 'Concluir e revisar', ICONS.check, () => finishVoice(false)),
+      btn('ai-send-btn.ai-voice-send', 'Enviar (Enter)', ICONS.arrowUp, () => finishVoice(true)),
+    );
+    bar.classList.remove('finishing');
+    bar.hidden = false;
+  }
+  function dictHint(v) {
+    if (!v.hint) return;
+    v.hint.textContent = 'Sem conexão ao vivo: o texto entra ao concluir';
+    v.hint.hidden = false;
+  }
+
+  function voiceLoop() {
+    const v = AI.voice;
+    if (!v || v.finishing) return;
+    const now = performance.now();
+    v.analyser.getFloatTimeDomainData(v.buf);
+    let sum = 0;
+    for (let i = 0; i < v.buf.length; i++) sum += v.buf[i] * v.buf[i];
+    const target = Math.min(1, Math.pow(Math.sqrt(sum / v.buf.length) * 4.2, 0.75));
+    v.level += (target - v.level) * (target > v.level ? 0.55 : 0.18);
+    v.peak = Math.max(v.peak, v.level);
+    if (now - v.lastPush > 55) { v.levels.push(v.level); v.lastPush = now; if (v.levels.length > 400) v.levels.shift(); }
+    v.timer.textContent = fmtVoiceDur((now - v.startTs) / 1000);
+    drawVoiceWave(v, now);
+    v.raf = requestAnimationFrame(voiceLoop);
+  }
+
+  function drawVoiceWave(v, now) {
+    const c = v.canvas;
+    if (!c || !c.isConnected) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = c.clientWidth, hh = c.clientHeight;
+    if (!w || !hh) return;
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(hh * dpr)) {
+      c.width = Math.round(w * dpr); c.height = Math.round(hh * dpr);
+    }
+    const ctx = c.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, hh);
+    if (!v.color) v.color = getComputedStyle(c).color || '#fff';
+    const step = 4, bw = 2.4, mid = hh / 2;
+    const slots = Math.floor(w / step);
+    // deslocamento sub-pixel para rolagem suave entre amostras
+    const frac = Math.min(1, (now - v.lastPush) / 55) * step;
+    const lv = v.levels;
+    for (let i = 0; i < slots; i++) {
+      const idx = lv.length - slots + i;
+      const val = idx >= 0 ? (idx === lv.length - 1 ? Math.max(lv[idx], v.level) : lv[idx]) : 0;
+      const bh = Math.max(2.4, val * (hh - 4));
+      const x = i * step - frac + step;
+      const fade = Math.min(1, (x / w) * 3.2);
+      ctx.globalAlpha = (idx >= 0 ? 0.35 + 0.65 * Math.min(1, val * 2.2) : 0.18) * fade;
+      ctx.fillStyle = v.color;
+      const y = mid - bh / 2;
+      if (ctx.roundRect) { ctx.beginPath(); ctx.roundRect(x, y, bw, bh, bw / 2); ctx.fill(); }
+      else ctx.fillRect(x, y, bw, bh);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function dictStopMic(v) {
+    cancelAnimationFrame(v.raf);
+    const tr = v.stream.getAudioTracks()[0];
+    if (tr) tr.onended = null;
+    v.stream.getTracks().forEach((t) => t.stop());
+    if (v.actx) { v.actx.close().catch(() => {}); v.actx = null; }
+  }
+
+  // Encerra de vez. keep = o texto provisório vira texto normal.
+  function dictEnd(v, keep) {
+    if (v.dead) return;
+    if (keep && v.partial) dictCommit(v, v.partial);
+    v.dead = true;
+    dictStopMic(v);
+    if (v.ws) { try { v.ws.close(); } catch (_) {} v.ws = null; }
+    const next = v.anchor.nextSibling;
+    if (keep && v.texts.length && next?.nodeType === 3 && /^[^\s.,;:!?]/.test(next.nodeValue)) next.nodeValue = ' ' + next.nodeValue;
+    const focused = document.activeElement === refs.input || document.activeElement === document.body;
+    if (focused && v.anchor.isConnected) dictCaret(v);
+    v.anchor.remove();
+    refs.input.classList.remove('dict-empty');
+    AI.voice = null;
+    refs.composer?.classList.remove('recording');
+    refs.voiceBar.hidden = true;
+    refs.voiceBar.replaceChildren();
+    syncInputEmptyClass();
+    updateSendButtonState();
+    if (focused) refs.input.focus({ preventScroll: true });
+  }
+
+  function cancelVoice() {
+    const v = AI.voice;
+    if (!v) return;
+    v.texts.forEach((n) => n.remove());
+    dictEnd(v, false);
+    saveDraftNow();
+    Sound.play('tick');
+  }
+
+  async function finishVoice(sendAfter) {
+    const v = AI.voice;
+    if (!v || v.finishing) return;
+    v.finishing = true;
+    refs.voiceBar.classList.add('finishing');
+    Sound.play('pop');
+    await new Promise((r) => setTimeout(r, 160)); // não corta o fim da última palavra
+    if (v.dead) return;
+    dictStopMic(v);
+
+    let failed = false;
+    if (v.peak > 0.05 && v.base < v.chunks.length) {
+      let ok = false;
+      if (await dictWait(() => v.dead || v.ready || v.offline, 4000) && v.ready) {
+        dictFlush(v);
+        const n = v.commits;
+        v.ws.send(JSON.stringify(v.deep ? { type: 'Finalize' }
+          : { message_type: 'input_audio_chunk', audio_base_64: '', commit: true, sample_rate: DICT_RATE }));
+        await dictWait(() => v.dead || v.commits > n || !v.ready, v.partial ? 2500 : 1500);
+        ok = v.commits > n || !!v.partial || v.texts.length > 0;
+      }
+      if (v.dead) return;
+      if (!ok) {
+        v.offline = true; // para de reconectar: daqui em diante é por arquivo
+        setVoiceBusy('Transcrevendo…', -1);
+        const r = await dictRequest('transcribeAudio', { dataB64: await dictWavB64(v.chunks.slice(v.base)) }, 3600000);
+        if (v.dead) return;
+        if (r.text) dictCommit(v, r.text);
+        else { failed = true; toast(r.error ? `Transcrição falhou: ${r.error}` : 'Não deu para entender a fala'); Sound.play('error'); }
+      }
+    }
+    const heard = v.texts.length > 0 || !!v.partial;
+    dictEnd(v, true);
+    saveDraftNow();
+    if (!heard && !failed) toast('Não ouvi nenhuma fala');
+    if (sendAfter && heard && !failed) handleSubmit();
+  }
+
+  function dictWavB64(chunks) {
+    const len = chunks.reduce((n, c) => n + c.byteLength, 0);
+    const hd = new DataView(new ArrayBuffer(44));
+    const wr = (o, s) => { for (let i = 0; i < s.length; i++) hd.setUint8(o + i, s.charCodeAt(i)); };
+    wr(0, 'RIFF'); hd.setUint32(4, 36 + len, true); wr(8, 'WAVE'); wr(12, 'fmt ');
+    hd.setUint32(16, 16, true); hd.setUint16(20, 1, true); hd.setUint16(22, 1, true);
+    hd.setUint32(24, DICT_RATE, true); hd.setUint32(28, DICT_RATE * 2, true); hd.setUint16(32, 2, true); hd.setUint16(34, 16, true);
+    wr(36, 'data'); hd.setUint32(40, len, true);
+    return new Promise((resolve) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result).split(',')[1] || '');
+      fr.readAsDataURL(new Blob([hd, ...chunks], { type: 'audio/wav' }));
+    });
+  }
+
+  // Transcrição por arquivo (sem conexão ao vivo), com progresso do download do modelo na 1ª vez
+  function setVoiceBusy(label, pct) {
+    const bar = refs.voiceBar;
+    if (!bar || !AI.voice) return;
+    let busy = bar.querySelector('.ai-voice-busy');
+    if (!busy) {
+      busy = h('div.ai-voice-busy', null,
+        h('span.ai-voice-spin'),
+        h('span.ai-voice-busy-lbl'),
+        h('span.ai-voice-prog', null, h('i')),
+      );
+      bar.classList.remove('finishing');
+      bar.replaceChildren(bar.querySelector('.ai-voice-cancel'), busy);
+    }
+    busy.querySelector('.ai-voice-busy-lbl').textContent = label;
+    const prog = busy.querySelector('.ai-voice-prog');
+    prog.hidden = !(pct >= 0);
+    if (pct >= 0) prog.firstChild.style.width = `${Math.round(pct * 100)}%`;
+  }
+
+  // Bolha de voz na mensagem do usuário: play/pause + forma de onda real (decodificada) + duração
+  function buildVoiceBubble(att) {
+    const url = aiMediaUrl(att.path);
+    const audio = new Audio();
+    audio.preload = 'metadata';
+    const icon = h('span.ai-vb-ico', null, svg(ICONS.play));
+    const playBtn = h('button.ai-vb-play', { type: 'button', title: 'Reproduzir' }, icon);
+    const canvas = h('canvas.ai-vb-wave');
+    const time = h('span.ai-vb-time', null, '0:00');
+    const el = h('div.ai-voice-bubble', null, playBtn, canvas, time);
+    let peaks = null, dur = 0, raf = 0;
+    const draw = () => {
+      const dpr = window.devicePixelRatio || 1;
+      const w = canvas.clientWidth, hh = canvas.clientHeight;
+      if (!w || !hh) return;
+      canvas.width = Math.round(w * dpr); canvas.height = Math.round(hh * dpr);
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const color = getComputedStyle(canvas).color;
+      const n = Math.max(8, Math.floor(w / 4));
+      const prog = dur ? audio.currentTime / dur : 0;
+      for (let i = 0; i < n; i++) {
+        const p = peaks ? peaks[Math.floor((i / n) * peaks.length)] : 0.15;
+        const bh = Math.max(2.4, p * (hh - 2));
+        ctx.globalAlpha = i / n <= prog ? 1 : 0.38;
+        ctx.fillStyle = color;
+        const x = i * 4, y = (hh - bh) / 2;
+        if (ctx.roundRect) { ctx.beginPath(); ctx.roundRect(x, y, 2.4, bh, 1.2); ctx.fill(); } else ctx.fillRect(x, y, 2.4, bh);
+      }
+    };
+    const tick = () => {
+      draw();
+      time.textContent = fmtVoiceDur(audio.paused && !audio.currentTime ? dur : audio.currentTime);
+      if (!audio.paused) raf = requestAnimationFrame(tick);
+    };
+    fetch(url).then((r) => r.arrayBuffer()).then((ab) => {
+      const actx = new (window.OfflineAudioContext || window.AudioContext)(1, 2, 44100);
+      return actx.decodeAudioData(ab);
+    }).then((buf) => {
+      dur = buf.duration;
+      const data = buf.getChannelData(0), N = 120, blk = Math.max(1, Math.floor(data.length / N));
+      const out = [];
+      for (let i = 0; i < N; i++) {
+        let s = 0;
+        for (let j = 0; j < blk; j++) { const x = data[i * blk + j] || 0; s += x * x; }
+        out.push(Math.sqrt(s / blk));
+      }
+      const mx = Math.max(...out, 0.0001);
+      peaks = out.map((x) => Math.pow(x / mx, 0.7));
+      tick();
+    }).catch(() => { tick(); });
+    audio.onended = () => { audio.currentTime = 0; icon.replaceChildren(svg(ICONS.play)); el.classList.remove('playing'); tick(); };
+    playBtn.onclick = (e) => {
+      e.stopPropagation();
+      if (!audio.src) audio.src = url;
+      if (audio.paused) {
+        audio.play().then(() => { icon.replaceChildren(svg(ICONS.pause || ICONS.stopSquare)); el.classList.add('playing'); tick(); }).catch(() => toast('Não foi possível reproduzir'));
+      } else { audio.pause(); icon.replaceChildren(svg(ICONS.play)); el.classList.remove('playing'); }
+    };
+    canvas.onclick = (e) => {
+      if (!dur) return;
+      const r = canvas.getBoundingClientRect();
+      if (!audio.src) audio.src = url;
+      audio.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * dur;
+      tick();
+    };
+    requestAnimationFrame(tick);
+    return el;
+  }
+
   function updateSendButtonState() {
     if (!refs.sendBtn) return;
-    const running = AI.activeConvId && AI.runningConvs.has(AI.activeConvId);
-    if (running) { refs.sendBtn.disabled = false; return; }
-    const hasText = !!(refs.input && refs.input.value.trim());
+    const hasText = !!(refs.input && getComposerText().trim());
     const uploading = AI.pendingAttachments.some((a) => a.uploading);
     const hasAtts = AI.pendingAttachments.some((a) => !a.uploading && a.path);
-    refs.sendBtn.disabled = uploading || (!hasText && !hasAtts) || !findAccount(AI.selectedAccountId);
+    refs.sendBtn.disabled = unavailableLocal() || !composerReady() || uploading || (!hasText && !hasAtts) || !findAccount(AI.selectedAccountId);
   }
 
   /* ───────────────────────────── Popovers ───────────────────────────── */
@@ -3136,20 +4874,46 @@ void main() {
 
     anchor.classList.add('open');
     const scroll = h('div.ai-mpick-scroll');
+    const entries = [];
+    for (const grp of providerGroups(conn)) {
+      if (grp.accounts.length > 1 && isPoolRotationOn(grp.poolId, grp.provider)) {
+        const best = pickBestAccountForPool(grp.provider, grp.poolId) || grp.accounts[0];
+        entries.push({
+          acc: best,
+          isPool: true,
+          poolAccounts: grp.accounts,
+          name: providerTitle(grp.provider),
+          sub: `Rotação automática · ${grp.accounts.length} contas`,
+          rem: poolRemainingPct(grp.accounts),
+        });
+      } else {
+        for (const acc of grp.accounts) {
+          entries.push({
+            acc,
+            isPool: false,
+            poolAccounts: [acc],
+            name: acc.label,
+            sub: [acc.plan || providerTitle(acc.provider), acc.email].filter(Boolean).join(' · '),
+            rem: acc.quota ? Math.round(acc.quota.remainingPct) : null,
+          });
+        }
+      }
+    }
 
-    for (const acc of conn) {
-      const rem = acc.quota ? Math.round(acc.quota.remainingPct) : null;
+    for (const entry of entries) {
+      const { acc, isPool, poolAccounts, name, sub, rem } = entry;
       const col = quotaColor(rem);
+      const isPoolAcc = (id) => poolAccounts.some((a) => a.id === id);
 
       const sec = h('div.ai-mpick-acc', null,
         h('div.ai-mpick-acc-hd', null,
           h(`span.ai-mpick-acc-ico.${acc.provider}`, null, svg(providerIcon(acc.provider))),
           h('div.ai-mpick-acc-info', null,
-            h('div.ai-mpick-acc-name', null, acc.label),
-            h('div.ai-mpick-acc-sub', null, [acc.plan || providerTitle(acc.provider), acc.email].filter(Boolean).join(' · ')),
+            h('div.ai-mpick-acc-name', null, name),
+            h('div.ai-mpick-acc-sub', null, sub),
           ),
           rem != null
-            ? h('div.ai-mpick-q', { style: `--gauge-color:${col}`, title: `${rem}% disponível` },
+            ? h('div.ai-mpick-q', { style: `--gauge-color:${col}`, title: `${rem}% disponível${isPool ? ' (pool)' : ''}` },
                 h('div.ai-mpick-qbar', null, h('i', { style: `width:${clamp(rem, 0, 100)}%` })),
                 h('span.ai-mpick-qtxt', null, `${rem}%`),
               )
@@ -3158,7 +4922,7 @@ void main() {
       );
 
       const buildModelBtn = (mdl) => {
-        const isCur = acc.id === AI.selectedAccountId && mdl.id === AI.selectedModel;
+        const isCur = isPoolAcc(AI.selectedAccountId) && mdl.id === AI.selectedModel;
         const chk = svg(ICONS.check); chk.classList.add('ai-mpick-chk');
         const lvls = mdl.effortLevels || [];
         const lvlRange = lvls.length > 1
@@ -3192,7 +4956,7 @@ void main() {
         sec.append(buildModelBtn(mdl));
       }
       if (overMdls.length && mainMdls.length) {
-        const hasCurOver = acc.id === AI.selectedAccountId && overMdls.some((m) => m.id === AI.selectedModel);
+        const hasCurOver = isPoolAcc(AI.selectedAccountId) && overMdls.some((m) => m.id === AI.selectedModel);
         sec.append(
           h('details.ai-mpick-more', { open: hasCurOver },
             h('summary', null, svg(ICONS.chevronRight), h('span', null, `Mais modelos (${overMdls.length})`)),
@@ -3249,29 +5013,18 @@ void main() {
     placePopover(pop, anchor, true);
   }
 
-  function openQuotaPopover(acc, anchor) {
-    if (AI.popoverKind === 'quota' && AI.popoverEl?.dataset.accId === acc.id) { closePopover(); return; }
+  function openQuotaPopover(target, anchor) {
+    const isGroup = Array.isArray(target?.accounts) && target.accounts.length > 1;
+    const key = isGroup ? `grp:${target.poolId}` : target.id;
+    if (AI.popoverKind === 'quota' && AI.popoverEl?.dataset.accId === key) { closePopover(); return; }
     closePopover();
 
-    const q = acc.quota;
-    const pop = h('div.ai-popover.ai-qpop', { dataset: { accId: acc.id } },
-      h('div.ai-qpop-hd', null,
-        h(`div.ai-onboard-ico.${acc.provider}`, { style: 'width:32px;height:32px' }, svg(providerIcon(acc.provider))),
-        h('div', { style: 'min-width:0;flex:1' },
-          h('div.ai-qpop-title', null, acc.label),
-          h('div.ai-qpop-sub', null, [acc.plan || providerTitle(acc.provider), acc.email].filter(Boolean).join(' · ')),
-        ),
-      ),
-    );
-
-    if (acc.status !== 'connected') {
-      pop.append(h('div', { style: 'font-size:12px;color:var(--ai-warn);line-height:1.45' }, acc.statusDetail || 'Precisa autenticar novamente.'));
-    } else if (q) {
+    const addQuotaBars = (parent, q, compact = false) => {
       const addBar = (label, remVal, resetsAt) => {
         const pct = Math.round(clamp(remVal, 0, 100));
         const rst = fmtResetTime(resetsAt);
-        pop.append(
-          h('div.ai-qrow', { style: `--gauge-color:${quotaColor(pct)}` },
+        parent.append(
+          h(`div.ai-qrow${compact ? '.compact' : ''}`, { style: `--gauge-color:${quotaColor(pct)}` },
             h('div.ai-qrow-top', null,
               h('span.ai-qrow-lbl', null, label),
               h('span.ai-qrow-val', null, `${pct}%`),
@@ -3289,7 +5042,169 @@ void main() {
           addBar(q.secondaryLabel, q.secondaryRemaining, q.secondaryResetsAt);
         }
       }
-      if (q.extraNote) pop.append(h('div.ai-qrow-rst', null, q.extraNote));
+      if (q.extraNote) parent.append(h('div.ai-qrow-rst', null, q.extraNote));
+    };
+
+    if (isGroup) {
+      const provider = target.provider;
+      const poolId = target.poolId;
+      const accounts = target.accounts;
+      const conn = accounts.filter((a) => a.status === 'connected');
+      const poolRem = poolRemainingPct(accounts);
+      const rotOn = isPoolRotationOn(poolId, provider);
+      const nextBest = rotOn ? pickBestAccountForPool(provider, poolId) : null;
+
+      const pop = h('div.ai-popover.ai-qpop.multi', { dataset: { accId: key, poolId, provider } },
+        h('div.ai-qpop-hd', null,
+          h(`div.ai-onboard-ico.${provider}`, { style: 'width:32px;height:32px' }, svg(providerIcon(provider))),
+          h('div', { style: 'min-width:0;flex:1' },
+            h('div.ai-qpop-title', null, providerTitle(provider)),
+            h('div.ai-qpop-sub', null, `${conn.length} de ${accounts.length} contas${poolRem != null ? ` · ${poolRem}% pool` : ''}`),
+          ),
+          h('button.ai-ib', {
+            title: 'Separar todas as contas deste grupo',
+            onclick: (e) => {
+              e.stopPropagation();
+              aiSend('dissolvePool', { poolId });
+              closePopover();
+              toast('Contas separadas');
+              Sound.play('click');
+            },
+          }, svg(ICONS.layers)),
+        ),
+      );
+
+      if (conn.length > 1) {
+        pop.append(
+          h('div.ai-qpop-rot', null,
+            h('div.ai-qpop-rot-info', null,
+              h('div.ai-qpop-rot-lbl', null, 'Rotação automática'),
+              h('div.ai-qpop-rot-sub', null, 'Ao atingir o limite, a tarefa continua em outra conta deste grupo.'),
+            ),
+            UI.toggle(rotOn, (on) => {
+              if (on) AI.rotationDisabled.delete(poolId);
+              else AI.rotationDisabled.add(poolId);
+              aiSend('setPoolRotation', { poolId, enabled: on });
+              renderQuotaDock();
+              renderComposerBar();
+              closePopover();
+              openQuotaPopover({ provider, poolId, accounts: AI.accounts.filter((a) => a.provider === provider && a.poolId === poolId) }, anchor);
+            }, { label: 'Rotação automática' }),
+          ),
+        );
+      }
+
+      const list = h('div.ai-qpop-list');
+      for (const acc of accounts) {
+        const isSel = acc.id === AI.selectedAccountId;
+        const isNext = nextBest && acc.id === nextBest.id;
+        const card = h(`div.ai-qpop-acc${isSel ? '.cur' : ''}${acc.status !== 'connected' ? '.off' : ''}`, {
+          onclick: acc.status === 'connected'
+            ? () => {
+                selectAccountAndModel(acc.id, acc.models?.[0]?.id || '');
+                Sound.play('click');
+                closePopover();
+                refs.input?.focus();
+              }
+            : null,
+        },
+          h('div.ai-qpop-acc-hd', null,
+            h('div.ai-qpop-acc-id', null,
+              h('div.ai-qpop-acc-name', null, acc.label),
+              h('div.ai-qpop-acc-sub', null, [acc.email || acc.statusDetail, acc.plan].filter(Boolean).join(' · ')),
+            ),
+            h('div.ai-qpop-acc-r', null,
+              isNext
+                ? h('span.ai-qpop-tag.next', null, 'Próxima')
+                : isSel
+                  ? h('span.ai-qpop-tag.cur', null, 'Em uso')
+                  : acc.status !== 'connected'
+                    ? h('button.btn.primary.sm', {
+                        onclick: (e) => {
+                          e.stopPropagation();
+                          closePopover();
+                          openAccountsModal();
+                          aiSend('reconnectAccount', { accountId: acc.id, deviceAuth: false });
+                        },
+                      }, 'Reconectar')
+                    : null,
+              h('button.ai-qpop-detach', {
+                title: 'Separar esta conta do grupo',
+                onclick: (e) => {
+                  e.stopPropagation();
+                  aiSend('setAccountPool', { accountId: acc.id, poolId: '' });
+                  toast(`${acc.label} separada do grupo`);
+                  Sound.play('click');
+                },
+              }, svg(ICONS.x)),
+            ),
+          ),
+        );
+        if (acc.status !== 'connected') {
+          card.append(h('div', { style: 'font-size:11px;color:var(--ai-warn);margin-top:4px' }, acc.statusDetail || 'Precisa autenticar'));
+        } else if (acc.quota) {
+          addQuotaBars(card, acc.quota, true);
+        } else {
+          card.append(h('div', { style: 'font-size:11px;color:var(--ai-text3);margin-top:4px' }, 'Consultando quota…'));
+        }
+        list.append(card);
+      }
+      pop.append(list);
+
+      const acts = h('div.ai-qpop-acts');
+      if (conn.length) {
+        const targetAcc = nextBest || conn[0];
+        acts.append(
+          h('button.btn.primary.sm', {
+            style: 'flex:1',
+            onclick: () => {
+              selectAccountAndModel(targetAcc.id, targetAcc.models?.[0]?.id || '');
+              Sound.play('click');
+              closePopover();
+              refs.input?.focus();
+            },
+          }, rotOn ? 'Usar no chat (Auto)' : 'Usar no chat'),
+          h('button.btn.sm', {
+            title: 'Atualizar quotas do grupo',
+            onclick: () => {
+              for (const a of conn) aiSend('refreshQuota', { accountId: a.id, force: true });
+              toast(`Atualizando ${conn.length} contas…`);
+            },
+          }, svg(ICONS.rotateCw)),
+        );
+      }
+      acts.append(
+        h('button.btn.ghost.sm', { title: 'Gerenciar', onclick: () => { closePopover(); openAccountsModal(); } }, svg(ICONS.sliders)),
+      );
+      pop.append(acts);
+
+      AI.popoverEl = pop; AI.popoverKind = 'quota';
+      document.body.append(pop);
+      const ar = anchor.getBoundingClientRect();
+      const pr = pop.getBoundingClientRect();
+      let left = ar.right + 10;
+      if (left + pr.width > innerWidth - 12) left = clamp(ar.left, 12, innerWidth - pr.width - 12);
+      pop.style.left = left + 'px';
+      pop.style.top = clamp(ar.top - 6, 12, innerHeight - pr.height - 12) + 'px';
+      return;
+    }
+
+    const acc = target;
+    const q = acc.quota;
+    const pop = h('div.ai-popover.ai-qpop', { dataset: { accId: acc.id } },
+      h('div.ai-qpop-hd', null,
+        h(`div.ai-onboard-ico.${acc.provider}`, { style: 'width:32px;height:32px' }, svg(providerIcon(acc.provider))),
+        h('div', { style: 'min-width:0;flex:1' },
+          h('div.ai-qpop-title', null, acc.label),
+          h('div.ai-qpop-sub', null, [acc.plan || providerTitle(acc.provider), acc.email].filter(Boolean).join(' · ')),
+        ),
+      ),
+    );
+
+    if (acc.status !== 'connected') {
+      pop.append(h('div', { style: 'font-size:12px;color:var(--ai-warn);line-height:1.45' }, acc.statusDetail || 'Precisa autenticar novamente.'));
+    } else if (q) {
+      addQuotaBars(pop, q, false);
       pop.append(
         h('div', { style: 'font-size:10.5px;color:var(--ai-text3);margin-top:4px' },
           `Atualizado ${fmtRelTime(q.updatedAt)}${q.source === 'cached' ? ' (cache)' : ''}`,
@@ -3319,6 +5234,25 @@ void main() {
         }, 'Reconectar'),
       );
     }
+    const sameProvOthers = AI.accounts.filter((a) => a.provider === acc.provider && a.id !== acc.id);
+    if (sameProvOthers.length) {
+      const pools = providerPools(acc.provider);
+      acts.append(
+        h('button.btn.ghost.sm', {
+          title: pools.length ? 'Juntar ao grupo existente' : `Juntar com ${sameProvOthers[0].label}`,
+          onclick: () => {
+            if (pools.length) {
+              aiSend('setAccountPool', { accountId: acc.id, poolId: pools[0].poolId });
+            } else {
+              aiSend('setAccountPool', { accountId: acc.id, targetAccountId: sameProvOthers[0].id });
+            }
+            closePopover();
+            toast('Contas agrupadas com rotação');
+            Sound.play('click');
+          },
+        }, svg(ICONS.layers)),
+      );
+    }
     acts.append(
       h('button.btn.ghost.sm', { title: 'Gerenciar', onclick: () => { closePopover(); openAccountsModal(); } }, svg(ICONS.sliders)),
     );
@@ -3341,16 +5275,23 @@ void main() {
     AI.renamingAccId = null;
     AI.projModal = null;
     AI.schedModal = null;
+    AI.skillModal = null;
+    AI.skillConfirmDel = '';
     AI.agentModal = null;
     AI.agentBrain = null;
+    Radar.close();
     AI.connSheetKind = '';
     AI.connConfirmDis = '';
     if (AI.modalEl) { AI.modalEl.remove(); AI.modalEl = null; }
   }
 
-  function startOAuthConnect(provider, label, deviceAuth) {
+  function startOAuthConnect(provider, label, deviceAuth, joinTarget = '') {
+    let poolId = '';
+    let joinAccountId = '';
+    if (joinTarget.startsWith('pool:')) poolId = joinTarget.slice(5);
+    else if (joinTarget.startsWith('acc:')) joinAccountId = joinTarget.slice(4);
     AI.authLive = { accountId: '', provider, stage: 'starting', msg: 'Abrindo login no navegador…', url: '', deviceCode: '' };
-    aiSend('connectAccount', { provider, label, deviceAuth });
+    aiSend('connectAccount', { provider, label, deviceAuth, poolId, joinAccountId });
     renderAccountsModalBody();
     renderRailButton();
   }
@@ -3366,7 +5307,7 @@ void main() {
       h('div.ai-modal-hd', null,
         h('div', null,
           h('h3', null, 'Assinaturas'),
-          h('p', null, 'Conecte contas Claude Code, OpenAI Codex e Antigravity e acompanhe os limites'),
+          h('p', null, 'Gerencie suas contas e o servidor local do LM Studio'),
         ),
         h('button.ai-ib', { title: 'Fechar', onclick: () => closeModal() }, svg(ICONS.x)),
       ),
@@ -3652,6 +5593,19 @@ void main() {
       );
 
       for (const acc of AI.accounts) {
+        if (acc.provider === 'lmstudio') {
+          const remove = UI.button('Desconectar', { size: 'sm', onClick: () => {
+            remove.replaceWith(UI.button('Confirmar desconexão', { variant: 'danger', size: 'sm',
+              onClick: () => aiSend('removeAccount', { accountId: acc.id }) }));
+          } });
+          sec.append(UI.row('LM Studio · ' + localStatus(acc), acc.plan + ' · ' + acc.statusDetail,
+            UI.actions(UI.button('Modelos', { size: 'sm', disabled: acc.status !== 'connected', onClick: () => {
+              closeModal();
+              selectAccountAndModel(acc.id, acc.models[0].id);
+              if (refs.modelBtn) toggleModelPicker(refs.modelBtn);
+            } }), remove)));
+          continue;
+        }
         const rem = acc.quota ? Math.round(acc.quota.remainingPct) : null;
         const bars = h('div.ai-acc-bars');
         if (acc.quota) {
@@ -3683,6 +5637,13 @@ void main() {
           h('div.ai-gauge-core', { style: `color:var(--ai-${acc.provider === 'codex' || acc.provider === 'antigravity' ? acc.provider : 'claude'})` }, svg(providerIcon(acc.provider))),
         );
 
+        const poolPeers = acc.poolId
+          ? AI.accounts.filter((a) => a.provider === acc.provider && a.poolId === acc.poolId)
+          : [];
+        const inPool = poolPeers.length > 1;
+        const otherSameProv = AI.accounts.filter((a) => a.provider === acc.provider && a.id !== acc.id);
+        const provPools = providerPools(acc.provider);
+
         const isRenaming = AI.renamingAccId === acc.id;
         let nameArea;
         if (isRenaming) {
@@ -3709,8 +5670,33 @@ void main() {
             h('span.ai-acc-name', null, acc.label),
             h('span.ai-acc-tag', null, acc.plan || providerTitle(acc.provider)),
             acc.mode === 'system' ? h('span.ai-acc-tag', null, 'Sessão do PC') : null,
+            inPool ? h('span.ai-acc-tag.pool', null, isPoolRotationOn(acc.poolId, acc.provider) ? `Grupo (${poolPeers.length}) · Rotação` : `Grupo (${poolPeers.length})`) : null,
           );
         }
+
+        const poolBtn = inPool
+          ? h('button.btn.ghost.sm', {
+              title: 'Separar esta conta do grupo',
+              onclick: () => {
+                aiSend('setAccountPool', { accountId: acc.id, poolId: '' });
+                toast(`${acc.label} separada`);
+                Sound.play('click');
+              },
+            }, 'Separar')
+          : otherSameProv.length
+            ? h('button.btn.ghost.sm', {
+                title: provPools.length ? 'Juntar ao grupo existente' : `Juntar com ${otherSameProv[0].label}`,
+                onclick: () => {
+                  if (provPools.length) {
+                    aiSend('setAccountPool', { accountId: acc.id, poolId: provPools[0].poolId });
+                  } else {
+                    aiSend('setAccountPool', { accountId: acc.id, targetAccountId: otherSameProv[0].id });
+                  }
+                  toast('Contas agrupadas com rotação');
+                  Sound.play('click');
+                },
+              }, svg(ICONS.layers), h('span', null, 'Juntar'))
+            : null;
 
         sec.append(
           h('div.ai-acc-row', null,
@@ -3719,8 +5705,10 @@ void main() {
               nameArea,
               h('div.ai-acc-email', null, acc.email || acc.statusDetail || providerTitle(acc.provider)),
               acc.quota ? bars : null,
+              buildCtxLimitControl(acc),
             ),
             h('div.ai-acc-acts', null,
+              poolBtn,
               h('button.ai-ib', {
                 title: 'Renomear',
                 onclick: () => { AI.renamingAccId = acc.id; renderAccountsModalBody(); },
@@ -3771,17 +5759,34 @@ void main() {
     const cli = AI.systemInfo?.cli || {};
     const makeCard = (prov, title, sub, ph) => {
       const inp = h('input.ai-connect-input', { type: 'text', placeholder: ph });
+      let joinTarget = '';
+      let joinSelect = null;
+      const existingOfProv = prov === 'antigravity' ? [] : AI.accounts.filter((a) => a.provider === prov);
+      if (existingOfProv.length) {
+        const opts = [['', 'Criar separada', { hint: 'Anel próprio na barra' }]];
+        const pools = providerPools(prov);
+        for (let i = 0; i < pools.length; i++) {
+          const g = pools[i];
+          const lbl = pools.length > 1 ? `Juntar ao grupo #${i + 1} (${g.accounts.length})` : `Juntar ao grupo (${g.accounts.length} contas)`;
+          opts.push([`pool:${g.poolId}`, lbl, { hint: 'Rotação automática' }]);
+        }
+        const singles = existingOfProv.filter((a) => !pools.some((g) => g.poolId === a.poolId));
+        for (const a of singles) {
+          opts.push([`acc:${a.id}`, `Juntar com ${a.label}`, { hint: 'Cria grupo com rotação' }]);
+        }
+        joinSelect = UI.select(opts, '', (v) => { joinTarget = v || ''; }, { width: '100%', label: 'Agrupamento' });
+      }
       const btns = h('div', { style: 'display:flex;gap:6px' },
         h('button.btn.primary.sm', {
           style: 'flex:1', disabled: !!AI.authLive,
-          onclick: () => startOAuthConnect(prov, inp.value.trim(), false),
-        }, prov === 'antigravity' ? 'Entrar (abre o Antigravity)' : 'Entrar no navegador'),
+          onclick: () => startOAuthConnect(prov, inp.value.trim(), false, joinTarget),
+        }, prov === 'antigravity' ? 'Entrar (abre o Antigravity)' : 'Entrar no Solas'),
       );
       if (prov === 'codex') {
         btns.append(
           h('button.btn.sm', {
             title: 'Login via código de dispositivo', disabled: !!AI.authLive,
-            onclick: () => startOAuthConnect(prov, inp.value.trim(), true),
+            onclick: () => startOAuthConnect(prov, inp.value.trim(), true, joinTarget),
           }, 'Código'),
         );
       }
@@ -3794,14 +5799,27 @@ void main() {
           ),
         ),
         inp,
+        joinSelect,
         btns,
       );
     };
 
+    const port = UI.field({ value: AI.lmPort || '1234', placeholder: 'Porta local', onInput: v => { AI.lmPort = v; } });
+    const lmCard = AI.accounts.some(a => a.provider === 'lmstudio') ? null : h('div.ai-connect-card', null,
+      h('div.ai-acc-name', null, 'LM Studio · 127.0.0.1'),
+      UI.note('Inicie o servidor no LM Studio. Use a porta configurada em Developer.'),
+      port,
+      UI.button('Conectar LM Studio', { icon: ICONS.cpu, onClick: () => {
+        const value = port.input.value.trim();
+        if (!/^\d{1,5}$/.test(value) || +value < 1 || +value > 65535) return toast('Porta inválida');
+        aiSend('connectLmStudio', { port: +value });
+      } }),
+    );
     bodyEl.append(
       h('div', null,
         h('div.ai-m-sec-title', null, h('span', null, 'Adicionar nova assinatura')),
         h('div.ai-connect-grid', null,
+          lmCard,
           makeCard('claude', 'Claude Code', 'Claude Pro / Max', 'Nome (ex: Claude Pessoal)'),
           makeCard('codex', 'OpenAI Codex', 'ChatGPT Plus / Pro', 'Nome (ex: Codex Trabalho)'),
           makeCard('antigravity', 'Antigravity', 'Conta Google (Gemini)', 'Nome (ex: Antigravity Pessoal)'),
@@ -3933,7 +5951,152 @@ void main() {
     return { dot: 'warn', cls: 'warn', text: 'Com erro' };
   }
 
+  let elevenBatch = null;
+  let elevenBatchConfirm = null;
+  let elevenCount = 0;
+  let elevenStep = 0;
+  let elevenStepTimer = null;
+  let elevenKeyOpen = null;
+
+  function elevenSuffix(name) {
+    const m = String(name || '').match(/…([A-Za-z0-9]{3,8})/);
+    return m ? m[1].toLowerCase() : '';
+  }
+
+  function openElevenApiKeysFor(accountName) {
+    const label = String(accountName || 'ElevenLabs').replace(/\s*·\s*login$/, '');
+    const url = 'https://elevenlabs.io/app/developers/api-keys';
+    const launch = () => {
+      if (typeof newTab === 'function') newTab(url);
+      if (AI.open && !isDocked()) {
+        AI._reopenAfterConnAuth = true;
+        close({ silent: true });
+      }
+      toast(`ElevenLabs · Entre na conta "${label}" e gere sua API Key`);
+    };
+    const step = ++elevenStep;
+    elevenKeyOpen = { step, launch };
+    setTimeout(() => {
+      if (elevenKeyOpen && elevenKeyOpen.step === step) {
+        const fn = elevenKeyOpen.launch;
+        elevenKeyOpen = null;
+        fn();
+      }
+    }, 2500);
+    send({ t: 'prepareElevenLogin', confirmed: true, step });
+  }
+
+  function clearElevenStepTimer() {
+    if (elevenStepTimer) { clearTimeout(elevenStepTimer); elevenStepTimer = null; }
+  }
+
+  function nextElevenLogin() {
+    const b = elevenBatch;
+    if (!b) return;
+    clearElevenStepTimer();
+    b.step = ++elevenStep;
+    AI.connBusy = 'elevenlabs';
+    AI.connError = '';
+    AI.connAuthLive = null;
+    if (AI.connSheetKind === 'elevenlabs') renderConnSheetBody();
+    toast(`ElevenLabs · ${b.done + 1}/${b.total} · Preparando aba de autorização…`);
+    const step = b.step;
+    elevenStepTimer = setTimeout(() => {
+      if (!elevenBatch || elevenBatch.step !== step) return;
+      elevenBatch.step = null;
+      const c = AI.connections.find(x => x.kind === 'elevenlabs');
+      if (c) startConnectorConnect(c, { mode: elevenBatch.oauthMode });
+    }, 4000);
+    send({ t: 'prepareElevenLogin', confirmed: true, step });
+  }
+
+  function elevenBatchPanel(c) {
+    const loginAccounts = (c.accounts || []).filter(a => a.account.endsWith(' · login'));
+    const pending = loginAccounts.filter(a => a.status === 'reconnect');
+    if (elevenBatch) {
+      const b = elevenBatch;
+      return UI.section('Logins em sequência',
+        UI.note(`Conta ${b.done + 1} de ${b.total} · Escolha a conta no navegador e autorize.`),
+        UI.actions(UI.button('Parar sequência', { onClick: cancelConnectorAuth })));
+    }
+    if (elevenBatchConfirm) {
+      const cfg = elevenBatchConfirm;
+      return UI.section('Alternar conta em aba normal',
+        UI.note(`Antes de cada uma das ${cfg.total} autorizações, o Solas limpará cookies e armazenamento local da ElevenLabs. Isso pode desconectar outras abas do site e apagar rascunhos locais. Salve seu trabalho e feche as abas da ElevenLabs antes de continuar.`),
+        UI.note('Os logins do Google e as contas do conector serão mantidos. Escolha uma conta Google diferente em cada etapa.'),
+        UI.actions(
+          UI.button('Voltar', { onClick: () => { elevenBatchConfirm = null; renderConnSheetBody(); } }),
+          UI.button('Limpar e iniciar', { variant: 'primary', onClick: () => {
+            if (AI.connBusy || elevenBatch) return;
+            elevenBatchConfirm = null;
+            elevenBatch = {
+              mode: cfg.mode,
+              oauthMode: cfg.mode === 'all' ? 'oauth' : cfg.mode === 'pending' ? 'oauth_repair' : 'oauth_batch',
+              total: cfg.total,
+              done: 0,
+              seen: new Set(),
+              pending: cfg.mode === 'pending' ? new Set(cfg.targets) : null,
+            };
+            nextElevenLogin();
+          } })));
+    }
+    const count = elevenCount || pending.length || loginAccounts.length || 2;
+    const start = mode => {
+      if (AI.connBusy) return toast('Aguarde a conexão em andamento terminar.');
+      const targets = mode === 'pending' ? pending : mode === 'all' ? loginAccounts : null;
+      const total = targets ? targets.length : count;
+      if (!total) return;
+      elevenBatchConfirm = { mode, total, targets: targets ? targets.map(a => a.account) : null };
+      renderConnSheetBody();
+      const bodyEl = document.querySelector('#ai-conn-sheet-body');
+      if (bodyEl) bodyEl.scrollTop = 0;
+    };
+    const actions = [UI.button('Conectar em sequência', { variant: 'primary', disabled: !!AI.connBusy, onClick: () => start('new') })];
+    if (loginAccounts.length) actions.push(UI.button(`Reautorizar todas (${loginAccounts.length})`, { disabled: !!AI.connBusy, onClick: () => start('all') }));
+    if (pending.length) actions.push(UI.button(`Reconectar pendentes (${pending.length})`, { disabled: !!AI.connBusy, onClick: () => start('pending') }));
+    return UI.section('Logins em sequência',
+      UI.row('Quantas contas?', 'Escolha uma conta no navegador e autorize. O Solas abre a próxima etapa automaticamente.',
+        UI.select(Array.from({ length: Math.max(20, count) }, (_, i) => [String(i+1), String(i+1)]), String(count),
+          v => { elevenCount = Number(v); renderConnSheetBody(); }, { label: 'Quantidade de contas', width: 76 })),
+      UI.actions(...actions));
+  }
+
+  function finishElevenBatch(message) {
+    clearElevenStepTimer();
+    const prev = elevenBatch && S.tabs[elevenBatch.tab];
+    if (prev && /^http:\/\/127\.0\.0\.1:\d+\/callback(?:\?|$)/.test(prev.url)) {
+      closeTab(prev.id, { sound: false });
+    }
+    elevenBatch = null;
+    elevenBatchConfirm = null;
+    AI.connBusy = '';
+    AI.connAuthLive = null;
+    AI._reopenAfterConnAuth = false;
+    if (!AI.open) open();
+    setView('connections');
+    openConnSheet('elevenlabs');
+    toast(message);
+  }
+
+  function advanceElevenBatch(d) {
+    const b = elevenBatch;
+    if (!b) return;
+    const c = AI.connections.find(x => x.kind === 'elevenlabs');
+    if (!c || !d.account || b.seen.has(d.account) || (b.pending && !b.pending.has(d.account))) {
+      finishElevenBatch('A conta retornada já foi usada nesta sequência ou não era uma das pendentes. Sequência pausada.');
+      return;
+    }
+    b.seen.add(d.account);
+    b.done++;
+    if (b.done >= b.total) {
+      finishElevenBatch(`ElevenLabs · ${b.done} de ${b.total} autorizações concluídas`);
+      return;
+    }
+    nextElevenLogin();
+  }
+
   function startConnectorConnect(c, { mode = '', token = '', argValue = '', env = {} } = {}) {
+    if (elevenBatch && !['oauth', 'oauth_batch', 'oauth_repair', 'oauth_reauth'].includes(mode)) return toast('Finalize a sequência da ElevenLabs primeiro.');
     AI.connBusy = c.kind;
     AI.connError = '';
     AI.connErrorKind = '';
@@ -3943,10 +6106,15 @@ void main() {
   }
 
   function cancelConnectorAuth() {
+    clearElevenStepTimer();
+    elevenBatch = null;
+    elevenBatchConfirm = null;
+    AI._reopenAfterConnAuth = false;
     AI.connBusy = '';
     AI.connAuthLive = null;
     aiSend('cancelConnectorAuth');
     renderConnectionsPage();
+    if (AI.connSheetKind) renderConnSheetBody();
   }
 
   /* ───────────────────────────── Configurações: instruções dos agentes ───────────────────────────── */
@@ -4031,6 +6199,10 @@ void main() {
         svg(ICONS.messageSquare), h('span', null, 'Abrir DM privada')),
       h('button.ai-ctx-item', { onclick: () => { closeCtx(); openAgentBrainModal(ag.id, 'memory'); } },
         svg(ICONS.brain), h('span', null, `Cérebro & Memória (${ag.memoryCount || 0})`)),
+      h('button.ai-ctx-item', { onclick: () => { closeCtx(); openAgentBrainModal(ag.id, 'radar'); } },
+        svg(ICONS.bell), h('span', null, 'Radar')),
+      h('button.ai-ctx-item', { onclick: () => { closeCtx(); openAgentDm(ag.id); Radar.newSide(ag); } },
+        svg(ICONS.messagesSquare), h('span', null, 'Nova conversa paralela')),
       h('button.ai-ctx-item', { onclick: () => { closeCtx(); openAgentModal({ agent: ag }); } },
         svg(ICONS.sliders), h('span', null, 'Configurar agente')),
     ];
@@ -4553,6 +6725,7 @@ void main() {
       ['memory', `Memória (${(data?.memories?.length || ag.memoryCount || 0)})`],
       ['soul', `SOUL & Skills (${ag.skills?.length || 0})`],
       ['inbox', `Briefings (${data?.inbox?.length || 0})`],
+      ['radar', 'Radar'],
       ['powers', 'Poderes'],
     ], b.tab, (v) => { b.tab = v; renderAgentBrainBody(); });
     tabs.classList.add('ai-brain-tabs');
@@ -4562,6 +6735,12 @@ void main() {
       return;
     }
 
+    if (b.tab === 'radar') {
+      // O evento do cérebro chega a toda hora; a aba se atualiza sozinha e não pode perder o que foi digitado.
+      if (!bodyEl.querySelector('.rd')) bodyEl.replaceChildren(tabs, Radar.render(ag.id));
+      return;
+    }
+    Radar.close();
     const content = [];
 
     if (b.tab === 'memory') {
@@ -5310,7 +7489,12 @@ void main() {
     );
 
     const metaChips = [];
-    if (acc) {
+    const owner = findAgent(t.agentId);
+    if (owner || t.agentId) {
+      metaChips.push(h('span.ai-sched-chip.accent', { title: owner ? `Executado por ${owner.name}` : 'O agente dono foi removido' },
+        owner ? makeAgentAvatarEl(owner, 'xs') : svg(ICONS.bot), h('span', null, owner?.name || 'Agente removido')));
+    }
+    if (acc && (!t.agentId || t.accountId)) {
       metaChips.push(
         h('span.ai-sched-chip', { title: `${acc.label} (${providerTitle(acc.provider)})` },
           h(`span.ai-pdot.${acc.provider}`, null, svg(providerIcon(acc.provider))),
@@ -5540,6 +7724,8 @@ void main() {
         onceAt: baseSched.onceAt || (Math.floor(Date.now() / 1000) + 3600),
         cronExpr: baseSched.cronExpr || '0 9 * * 1-5',
       },
+      agentId: existing?.agentId || (existing ? '' : opts?.agentId || ''),
+      ownBrain: !!(existing?.agentId && existing.accountId),
       accountId: defAcc?.id || '',
       model: defModel,
       effort: defEff,
@@ -5589,11 +7775,12 @@ void main() {
       prompt: m.prompt.trim(),
       enabled: m.enabled,
       schedule: m.schedule,
-      accountId: m.accountId,
-      model: m.model,
+      agentId: m.agentId,
+      accountId: m.agentId && !m.ownBrain ? '' : m.accountId,
+      model: m.agentId && !m.ownBrain ? '' : m.model,
       effort: m.effort,
-      projectId: m.projectId,
-      cwd: m.projectId ? '' : m.cwd,
+      projectId: m.agentId ? '' : m.projectId,
+      cwd: m.agentId || m.projectId ? '' : m.cwd,
       permMode: m.permMode,
       sessionMode: m.sessionMode,
       notifyOnDone: m.notifyOnDone,
@@ -5983,7 +8170,18 @@ void main() {
       ),
     );
 
+    const owner = findAgent(m.agentId);
+    const agentSelect = UI.select([
+      ['', 'Nenhum (tarefa comum)', { icon: ICONS.terminal }],
+      ...(AI.agents || []).map((a) => [a.id, a.name, { icon: ICONS[a.icon] || ICONS.bot, hint: a.role }]),
+      ...(m.agentId && !owner ? [[m.agentId, 'Agente removido']] : []),
+    ], m.agentId, (v) => { m.agentId = v; m.ownBrain = false; renderScheduleModalBody(); }, { label: 'Agente' });
+    agentSelect.classList.add('ai-sched-kit-sel');
+    const useBrain = m.agentId && !m.ownBrain;
+
     bodyEl.replaceChildren(
+      h('div.ai-sched-field', null, h('label', null, 'Quem executa'), agentSelect,
+        owner ? h('small.ai-sched-owner', null, `Roda com o SOUL, a memória e o cérebro de ${owner.name}. O resultado chega como mensagem na conversa com ele.`) : null),
       h('div.ai-sched-field', null, h('label', null, 'Nome da tarefa'), nameField),
       h('div.ai-sched-field', null, h('label', null, 'Instruções (Prompt)'), promptTa),
       h('div.ai-sched-box', null,
@@ -5993,16 +8191,192 @@ void main() {
         previewEl,
       ),
       h('div.ai-sched-grid2', null,
-        h('div.ai-sched-field', null, h('label', null, 'Assinatura'), accSelect),
-        h('div.ai-sched-field', null, h('label', null, 'Modelo'), mdlSelect),
-        effSelect ? h('div.ai-sched-field', null, h('label', null, 'Esforço'), effSelect) : null,
-        h('div.ai-sched-field', null, h('label', null, 'Contexto / Pasta'), projSelect, folderRow),
+        useBrain ? null : h('div.ai-sched-field', null, h('label', null, 'Assinatura'), accSelect),
+        useBrain ? null : h('div.ai-sched-field', null, h('label', null, 'Modelo'), mdlSelect),
+        effSelect && !useBrain ? h('div.ai-sched-field', null, h('label', null, 'Esforço'), effSelect) : null,
+        m.agentId ? null : h('div.ai-sched-field', null, h('label', null, 'Contexto / Pasta'), projSelect, folderRow),
         h('div.ai-sched-field', null, h('label', null, 'Permissão'), permSeg),
         h('div.ai-sched-field', null, h('label', null, 'Sessão'), memSeg),
       ),
       notifyRow,
       footer,
     );
+  }
+
+  /* ───────────────────────────── Servidor (VPS / Solas AI Hub) ───────────────────────────── */
+
+  function fmtAgo(sec) {
+    if (!sec) return 'nunca';
+    const d = Math.max(0, Date.now() / 1000 - sec);
+    if (d < 60) return 'agora';
+    if (d < 3600) return `há ${Math.floor(d / 60)} min`;
+    if (d < 86400) return `há ${Math.floor(d / 3600)} h`;
+    return new Date(sec * 1000).toLocaleDateString('pt-BR');
+  }
+
+  function renderServerLog() {
+    const box = refs.srvPage?.querySelector('.ai-srv-log');
+    if (!box) return;
+    const items = AI.srvLog || [];
+    box.hidden = !items.length;
+    box.replaceChildren(...items.map((l) => h(`div.ai-srv-log-row.${l.step === 'error' ? 'err' : 'ok'}`, null,
+      svg(l.step === 'error' ? ICONS.triangleAlert : ICONS.check), h('span', null, l.msg))));
+  }
+
+  function renderServerPage() {
+    const inner = refs.srvPage?.firstChild;
+    if (!inner) return;
+    const st = AI.srv;
+    if (!st) { inner.replaceChildren(h('div.ai-set-loading', null, h('span.ai-spinner'))); return; }
+    const c = st.cfg || {};
+    const busy = !!st.busy;
+    const draft = AI.srvDraft || (AI.srvDraft = {
+      name: c.name || '', host: c.host || '', port: String(c.port || 22), user: c.user || 'root',
+      keyMode: c.keyMode || 'solas', keyPath: c.keyPath || '',
+    });
+    const persist = (extra = {}) => aiSend('serverSave', {
+      ...draft, port: parseInt(draft.port, 10) || 22,
+      syncAccounts: c.syncAccounts !== false, syncConnections: c.syncConnections !== false, ...extra,
+    });
+    const fld = (key, placeholder, opts = {}) => {
+      return UI.field({ placeholder, value: draft[key], onInput: (v) => { draft[key] = v; }, ...opts });
+    };
+    const copy = (txt) => { navigator.clipboard?.writeText(txt); toast('Copiado'); Sound.play('tick'); };
+
+    const info = c.info || {};
+    const connected = !!c.connected;
+    const statusBadge = busy
+      ? h('span.ai-srv-badge.busy', null, h('span.ai-voice-spin'), 'Trabalhando…')
+      : connected
+        ? h('span.ai-srv-badge.on', null, h('i'), 'Conectado')
+        : h('span.ai-srv-badge', null, h('i'), c.host ? 'Não conectado' : 'Não configurado');
+
+    // ── Chave SSH
+    const pub = st.pubKey || '';
+    const authCmd = pub ? `mkdir -p ~/.ssh && echo '${pub}' >> ~/.ssh/authorized_keys && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys` : '';
+    const keyBody = draft.keyMode === 'custom'
+      ? h('div.ai-srv-grid1', null, fld('keyPath', 'C:\\Users\\voce\\.ssh\\id_ed25519', { icon: ICONS.lock }))
+      : pub
+        ? h('div.ai-srv-key', null,
+          h('small', null, 'Rode este comando uma vez no servidor (pelo painel/console da VPS) para autorizar o Solas:'),
+          h('div.ai-srv-code', null, h('code', null, authCmd),
+            UI.iconButton(ICONS.copy, { label: 'Copiar comando', size: 'sm', onClick: () => copy(authCmd) })))
+        : h('div.ai-conn-acts', null, UI.button('Gerar chave do Solas', { variant: 'primary', icon: ICONS.lock, onClick: () => aiSend('serverGenKey') }));
+
+    // ── Credenciais
+    const syncCard = h('div.ai-set-card', null,
+      h('div.ai-set-row', null,
+        h('div', null, h('b', null, 'Credenciais no servidor'),
+          h('small', null, `Enviadas ao conectar · logins reconciliados a cada 3 min (o mais novo vence nos dois lados) · última: ${fmtAgo(c.credSyncAt || c.syncedAt)}`))),
+      h('div.ai-set-row', null,
+        h('div', null, h('b', null, 'Assinaturas'), h('small', null, 'Logins do Claude Code, do Codex e do Antigravity (para os agentes rodarem lá com seus planos).')),
+        UI.toggle(c.syncAccounts !== false, (v) => persist({ syncAccounts: v }))),
+      h('div.ai-set-row', null,
+        h('div', null, h('b', null, 'Conexões'), h('small', null, 'Google, Instagram, WhatsApp, bancos, MCPs… com os tokens de acesso.')),
+        UI.toggle(c.syncConnections !== false, (v) => persist({ syncConnections: v }))),
+      UI.note('Os segredos saem descriptografados deste PC só dentro do túnel SSH e ficam em ~/.solas-hub com permissão 600 (só seu usuário lê). Qualquer pessoa com root na VPS consegue lê-los: use um servidor que só você controla.'),
+      h('div.ai-conn-acts', null,
+        UI.button('Reenviar credenciais', { variant: 'ghost', icon: ICONS.rotateCw, disabled: busy || !connected, onClick: () => aiSend('serverSync') })),
+    );
+
+    // ── Remover (confirmação inline)
+    const rmWrap = h('div.ai-conn-acts');
+    const rmIdle = () => rmWrap.replaceChildren(
+      UI.button('Remover servidor', { variant: 'ghost', icon: ICONS.trash, disabled: busy || !c.host, onClick: rmAsk }));
+    const rmAsk = () => rmWrap.replaceChildren(
+      h('span.ai-srv-ask', null, 'Apagar também as credenciais que estão no servidor?'),
+      UI.button('Apagar e remover', { variant: 'danger', size: 'sm', onClick: () => { AI.srvDraft = null; aiSend('serverRemove', { wipe: true }); } }),
+      UI.button('Só remover', { variant: 'ghost', size: 'sm', onClick: () => { AI.srvDraft = null; aiSend('serverRemove', { wipe: false }); } }),
+      UI.button('Cancelar', { variant: 'ghost', size: 'sm', onClick: rmIdle }));
+    rmIdle();
+
+    const spec = (ico, lbl, val) => val ? h('div.ai-srv-spec', null, svg(ico), h('div', null, h('small', null, lbl), h('b', null, val))) : null;
+    const specs = info.os ? h('div.ai-srv-specs', null,
+      spec(ICONS.server, 'Sistema', info.os),
+      spec(ICONS.cpu, 'CPU', info.cpus ? `${info.cpus} núcleos · ${info.arch || ''}` : ''),
+      spec(ICONS.layers, 'Memória', info.ram ? `${(info.ram / 1024).toFixed(1)} GB` : ''),
+      spec(ICONS.database, 'Disco', info.disk),
+      spec(ICONS.claude, 'Claude Code', info.claude || '—'),
+      spec(ICONS.codex, 'Codex', info.codex || '—'),
+      spec(ICONS.antigravity, 'Antigravity', info.agy || '—'),
+    ) : null;
+
+    // ── Hub 24/7 (daemon)
+    const hs = c.hubStatus || {};
+    const alive = !!hs.alive;
+    const hubAccs = AI.accounts.filter((a) => ['claude', 'codex', 'antigravity'].includes(a.provider));
+    if (!AI.srvJob) AI.srvJob = { prompt: '', accountId: (findAccount(AI.selectedAccountId) && hubAccs.some((a) => a.id === AI.selectedAccountId)) ? AI.selectedAccountId : (hubAccs[0]?.id || '') };
+    const job = AI.srvJob;
+    const jobTa = h('textarea.ai-set-ta.ai-set-ta-sm', { rows: 3, spellcheck: 'false', placeholder: 'Ex.: Todo dia gere o relatório de vendas e salve em ~/relatorios…', oninput: (e) => { job.prompt = e.target.value; } });
+    jobTa.value = job.prompt;
+    const fmtWhen = (ts) => ts ? new Date(ts * 1000).toLocaleString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+    const hubCard = connected ? h('div.ai-set-card', null,
+      h('div.ai-set-row', null,
+        h('div', null, h('b', null, 'Hub 24/7'),
+          h('small', null, alive
+            ? `Rodando (v${hs.version || '?'}) · ${(hs.running || []).length} em execução · ${hs.queued || 0} na fila · próximo agendado: ${fmtWhen(hs.nextRunAt)}`
+            : (c.hubStatus ? 'Serviço parado ou sem resposta — use “Reinstalar Hub”.' : 'Aguardando primeira leitura do servidor…'))),
+        h(`span.ai-srv-badge${alive ? '.on' : ''}`, null, h('i'), alive ? 'Online' : 'Offline')),
+      ...(hs.running || []).map((r) => h('div.ai-srv-log-row.ok', null, h('span.ai-voice-spin'), h('span', null, `${r.name} · desde ${fmtWhen(r.startedAt)}`))),
+      h('div.ai-set-row', null,
+        h('div', null, h('b', null, 'Rodar agendados no servidor'),
+          h('small', null, 'Os agendados passam a rodar no Hub, mesmo com o PC desligado. Os resultados viram conversas aqui (🖥) quando o Solas abrir.')),
+        UI.toggle(!!c.runSchedules, (v) => aiSend('serverRunSchedules', { on: v }))),
+      h('div.ai-set-row', null, h('div', null, h('b', null, 'Rodar tarefa agora no servidor'), h('small', null, 'O agente trabalha sozinho no servidor e entrega um relatório ao terminar.'))),
+      jobTa,
+      h('div.ai-conn-acts', null,
+        hubAccs.length ? UI.select(hubAccs.map((a) => [a.id, `${a.label} · ${providerTitle(a.provider)}`]), job.accountId, (v) => { job.accountId = v; }, { width: 260, label: 'Assinatura' }) : UI.note('Conecte uma assinatura primeiro.'),
+        UI.button('Rodar no servidor', {
+          variant: 'primary', icon: ICONS.rocket, disabled: busy || !alive || !hubAccs.length,
+          onClick: () => {
+            const p = job.prompt.trim();
+            if (!p) { toast('Escreva a tarefa'); return; }
+            const acc = findAccount(job.accountId);
+            aiSend('serverSubmit', { prompt: p, accountId: job.accountId, model: acc && job.accountId === AI.selectedAccountId ? AI.selectedModel : '', name: p.split(String.fromCharCode(10))[0].slice(0, 48) });
+            job.prompt = ''; jobTa.value = '';
+            Sound.play('pop');
+          },
+        }),
+        UI.button('Atualizar', { variant: 'ghost', icon: ICONS.rotateCw, disabled: busy, onClick: () => aiSend('serverRefresh') })),
+    ) : null;
+
+    inner.replaceChildren(...[
+      h('div.ai-conn-head', null,
+        h('div.ai-conn-head-txt', null,
+          h('div.ai-conn-eyebrow', null, 'Servidor'),
+          h('h1', null, 'Solas AI Hub'),
+          h('p', null, 'Conecte uma VPS ou servidor seu. O Solas instala o Hub lá, envia suas assinaturas e conexões, e os agentes passam a poder usar o servidor — base para trabalhos que continuam rodando com o PC desligado.')),
+        statusBadge),
+      h('div.ai-set-card', null,
+        h('div.ai-set-row', null, h('div', null, h('b', null, 'Acesso SSH'), h('small', null, 'Linux (Ubuntu/Debian/Fedora…) com acesso por chave SSH.'))),
+        h('div.ai-srv-grid', null,
+          h('div.ai-srv-f', null, h('small', null, 'Nome'), fld('name', 'Minha VPS')),
+          h('div.ai-srv-f', null, h('small', null, 'Endereço (IP ou domínio)'), fld('host', '203.0.113.10', { icon: ICONS.globe })),
+          h('div.ai-srv-f', null, h('small', null, 'Porta'), fld('port', '22')),
+          h('div.ai-srv-f', null, h('small', null, 'Usuário'), fld('user', 'root', { icon: ICONS.user }))),
+        h('div.ai-set-row', null,
+          h('div', null, h('b', null, 'Chave'), h('small', null, 'Use a chave gerada pelo Solas (recomendado) ou uma sua.')),
+          UI.seg([['solas', 'Chave do Solas'], ['custom', 'Minha chave']], draft.keyMode, (v) => { draft.keyMode = v; if (v === 'solas' && !pub) aiSend('serverGenKey'); renderServerPage(); })),
+        keyBody,
+        h('div.ai-conn-acts', null,
+          UI.button(connected ? 'Reinstalar Hub' : 'Conectar e instalar Hub', {
+            variant: 'primary', icon: ICONS.rocket, disabled: busy || !draft.host.trim(),
+            onClick: () => { persist(); AI.srvLog = []; renderServerLog(); setTimeout(() => aiSend('serverConnect'), 60); },
+          }),
+          UI.button('Testar conexão', { variant: 'ghost', icon: ICONS.plug, disabled: busy || !draft.host.trim(), onClick: () => { persist(); setTimeout(() => aiSend('serverTest'), 60); } }),
+          UI.button('Salvar', { variant: 'ghost', icon: ICONS.check, disabled: busy, onClick: () => { persist(); toast('Servidor salvo'); } })),
+        h('div.ai-srv-log', { hidden: true }),
+        c.lastError && !busy ? UI.note(`Último erro: ${c.lastError}`) : null,
+      ),
+      specs ? h('div.ai-set-card', null, h('div.ai-set-row', null, h('div', null, h('b', null, 'Servidor'), h('small', null, connected ? `Hub instalado ${fmtAgo(c.installedAt)}` : 'Hub ainda não instalado'))), specs) : null,
+      hubCard,
+      syncCard,
+      h('div.ai-set-card', null,
+        h('div.ai-set-row', null, h('div', null, h('b', null, 'Agentes'),
+          h('small', null, connected ? 'Os agentes já recebem nas instruções como acessar o servidor (SSH) e podem rodar tarefas longas, servidores e cron lá. No servidor, use solas-agent <id-da-conta> para rodar Claude/Codex com suas assinaturas.' : 'Depois de conectar, os agentes recebem automaticamente o acesso ao servidor.')))),
+      rmWrap,
+    ].filter(Boolean));
+    renderServerLog();
   }
 
   function renderSettingsPage() {
@@ -6099,6 +8473,1003 @@ void main() {
           h('small', null, 'Só os conectores ligados e ativos em Conexões.'))),
         h('pre.ai-set-pre', null, ins.apps || '(nenhum app conectado)')),
     );
+  }
+
+  /* ───────────────────────────── ⭐ Página Skills Universais ───────────────────────────── */
+
+  const SKILL_CATEGORIES = [
+    { id: 'desenvolvimento', label: 'Desenvolvimento', icon: 'code' },
+    { id: 'escrita', label: 'Escrita', icon: 'penLine' },
+    { id: 'pesquisa', label: 'Pesquisa', icon: 'compass' },
+    { id: 'automacao', label: 'Automação', icon: 'zap' },
+    { id: 'design', label: 'Design & UI', icon: 'palette' },
+    { id: 'produtividade', label: 'Produtividade', icon: 'layers' },
+    { id: 'custom', label: 'Personalizada', icon: 'sparkles' },
+  ];
+
+  const SKILL_ICONS = ['sparkles', 'code', 'penLine', 'compass', 'zap', 'palette', 'layers', 'brain', 'rocket', 'terminal', 'book', 'shield', 'wrench', 'flame'];
+
+  const SKILL_COLORS = [
+    { id: '', label: 'Padrão' },
+    { id: '#8b5cf6', label: 'Violeta' },
+    { id: '#3b82f6', label: 'Azul' },
+    { id: '#10b981', label: 'Esmeralda' },
+    { id: '#f59e0b', label: 'Âmbar' },
+    { id: '#ec4899', label: 'Rosa' },
+    { id: '#06b6d4', label: 'Ciano' },
+    { id: '#ef4444', label: 'Coral' },
+  ];
+
+  const SKILL_TEMPLATES = [
+    {
+      name: 'Revisor de Código Sênior',
+      slug: 'revisor-codigo-senior',
+      category: 'desenvolvimento',
+      icon: 'code',
+      color: '#3b82f6',
+      activation: 'auto',
+      description: 'Revisão rigorosa de bugs, segurança, performance, edge cases e arquitetura antes de mergear.',
+      trigger: 'Quando o usuário pedir code review, revisão de PR, auditoria de código ou análise de diff.',
+      tags: ['review', 'arquitetura', 'segurança'],
+      instructions: `## Objetivo
+Executar uma revisão de código em nível Staff/Principal Engineer: cirúrgica, objetiva e acionável.
+
+## Procedimento
+1. **Contexto primeiro**: leia os arquivos alterados e seus chamadores diretos antes de apontar problemas.
+2. **Classifique achados por severidade**:
+   - **Crítico**: bugs reais, race conditions, vazamentos de memória, falhas de segurança ou perda de dados.
+   - **Importante**: problemas de performance, acoplamento excessivo, tratamento de erros frágil.
+   - **Sugestão**: clareza, nomes e simplificações opcionais.
+3. **Sempre cite arquivo e linhas** e proponha o patch mínimo exato.
+4. **Feche com um veredito claro** (Aprovado / Aprovado com ressalvas / Requer ajustes) e próximos passos.`,
+    },
+    {
+      name: 'Pesquisador Profundo',
+      slug: 'pesquisador-profundo',
+      category: 'pesquisa',
+      icon: 'compass',
+      color: '#06b6d4',
+      activation: 'auto',
+      description: 'Investiga tópicos complexos cruzando múltiplas fontes, comparando trade-offs e gerando síntese executiva.',
+      trigger: 'Quando o usuário pedir pesquisa profunda, benchmark, comparativo técnico ou análise de mercado.',
+      tags: ['pesquisa', 'benchmark', 'análise'],
+      instructions: `## Objetivo
+Entregar pesquisa estruturada, verificada e orientada a decisão.
+
+## Procedimento
+1. Quebre a pergunta em 3 a 5 sub-perguntas decisivas.
+2. Busque dados primários, documentações oficiais e métricas recentes; evite fontes rasas ou desatualizadas.
+3. Compare alternativas em uma **tabela clara** (Critério × Opções × Prós/Contras).
+4. Destaque riscos ocultos, custos reais e incertezas.
+5. Finalize com uma **Recomendação Direta** adaptada ao cenário do usuário.`,
+    },
+    {
+      name: 'Escritor Executivo',
+      slug: 'escritor-executivo',
+      category: 'escrita',
+      icon: 'penLine',
+      color: '#f59e0b',
+      activation: 'auto',
+      description: 'Redige e-mails, propostas, briefings e comunicados claros, persuasivos e sem enrolação.',
+      trigger: 'Quando o usuário pedir para escrever e-mail, proposta comercial, comunicado, briefing ou copy.',
+      tags: ['escrita', 'comunicação', 'executivo'],
+      instructions: `## Regras de Estilo
+- **Pirâmide invertida**: comece pela conclusão, decisão ou pedido principal nas 2 primeiras linhas.
+- **Zero clichês corporativos** ("venho por meio desta", "espero que este e-mail o encontre bem").
+- Frases curtas, verbos ativos e escaneabilidade com bullets quando houver 3+ itens.
+- Termine com um **próximo passo concreto** (quem faz o quê e até quando).
+- Quando o tom não estiver claro, entregue a versão principal pronta para envio + 1 variação mais curta.`,
+    },
+    {
+      name: 'Arquiteto de UI & Design System',
+      slug: 'arquiteto-ui-design',
+      category: 'design',
+      icon: 'palette',
+      color: '#ec4899',
+      activation: 'auto',
+      description: 'Projeta interfaces refinadas com hierarquia visual forte, tokens consistentes e paridade dark/light.',
+      trigger: 'Quando o usuário pedir design de tela, componente UI, melhoria visual ou revisão de UX.',
+      tags: ['ui', 'ux', 'design-system'],
+      instructions: `## Princípios
+1. **Reutilize o Design System existente** antes de criar componentes novos; nunca use controles nativos feios fora do tema.
+2. **Hierarquia clara**: contraste nítido entre título, metadados e ação primária; evite poluição de bordas e caixas aninhadas.
+3. **Estados completos**: sempre cubra hover, focus, loading, empty state, erro e confirmação sem bloqueios nativos.
+4. **Paridade Dark & Light**: use exclusivamente tokens CSS semânticos para funcionar perfeitamente nos dois temas.`,
+    },
+  ];
+
+  function skillCategoryLabel(cat) {
+    return SKILL_CATEGORIES.find((c) => c.id === cat)?.label || 'Personalizada';
+  }
+
+  function skillActivationLabel(act) {
+    if (act === 'always') return 'Sempre ativa';
+    if (act === 'manual') return 'Manual';
+    return 'Automática';
+  }
+
+  function skillProviderIcon(prov) {
+    const p = (prov || '').toLowerCase();
+    if (p === 'claude') return ICONS.claude;
+    if (p === 'codex') return ICONS.codex;
+    if (p === 'antigravity') return ICONS.antigravity;
+    return ICONS.sparkles;
+  }
+
+  function skillSlugifyClient(str) {
+    return (str || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 64) || 'skill';
+  }
+
+  function buildSkillCreatorBadge(sk) {
+    if (sk.createdBy === 'agent') {
+      const label = sk.createdByName ? `Criada por ${sk.createdByName}` : 'Criada por agente';
+      return h('span.ai-sk-pill.origin-agent', {
+        title: `Skill criada automaticamente pelo agente ${sk.createdByName || 'especializado'}`,
+      }, svg(ICONS.bot), h('span', null, label));
+    }
+    if (sk.createdBy === 'chat') {
+      const provName = sk.createdByName || 'Conversa IA';
+      return h('span.ai-sk-pill.origin-chat', {
+        title: `Skill criada durante uma conversa com ${provName}`,
+      }, svg(skillProviderIcon(sk.createdByProvider)), h('span', null, `Criada por ${provName}`));
+    }
+    if (sk.createdBy === 'migrated') {
+      const srcName = sk.createdByName || sk.migratedFrom || 'externa';
+      return h('span.ai-sk-pill.origin-migrated', {
+        title: `Migrada de ${srcName} para uso universal no Solas`,
+      }, svg(skillProviderIcon(sk.migratedFrom)), h('span', null, `Migrada · ${srcName}`));
+    }
+    return null;
+  }
+
+  function renderSkillsPage() {
+    const inner = refs.skillsPage?.firstChild;
+    if (!inner) return;
+    renderSkillsNav();
+
+    const skills = AI.skills || [];
+    const activeCount = skills.filter((s) => s.enabled).length;
+    const aiCreatedCount = skills.filter((s) => s.createdBy === 'agent' || s.createdBy === 'chat').length;
+    const migratedCount = skills.filter((s) => s.createdBy === 'migrated').length;
+    const totalUses = skills.reduce((sum, s) => sum + (s.useCount || 0), 0);
+
+    const scanBtn = UI.button('Reescanear PC', {
+      variant: 'ghost',
+      icon: ICONS.rotateCw,
+      disabled: AI.skillsScanning,
+      onClick: () => {
+        AI.skillsScanning = true;
+        aiSend('detectExternalSkills');
+        renderSkillsPage();
+      },
+    });
+    const newBtn = UI.button('Nova skill', {
+      variant: 'primary',
+      icon: ICONS.plus,
+      onClick: () => openSkillModal(),
+    });
+
+    const head = h('div.ai-conn-head', null,
+      h('div.ai-conn-head-txt', null,
+        h('div.ai-conn-eyebrow', null, 'Habilidades Universais'),
+        h('h1', null, 'Skills'),
+        h('p', null, 'Crie habilidades avançadas entendidas por Claude Code, OpenAI Codex, Antigravity e todos os seus agentes — e migre skills já instaladas no seu PC para uso universal no Solas.'),
+      ),
+      h('div.ai-conn-head-acts', null, scanBtn, newBtn),
+    );
+
+    const nodes = [head];
+
+    if (skills.length) {
+      const stats = h('div.ai-sched-stats.ai-sk-stats', null,
+        h('div.ai-sched-stat', null,
+          h('span.k', null, 'Ativas'),
+          h('div.v', null,
+            h('span.ai-sched-dot.ok'),
+            h('b', null, String(activeCount)),
+            h('small', null, `de ${skills.length}`),
+          ),
+        ),
+        h('div.ai-sched-stat', null,
+          h('span.k', null, 'Criadas por IA'),
+          h('div.v', null,
+            h('b', null, String(aiCreatedCount)),
+            h('small', null, aiCreatedCount === 1 ? 'skill de agente/chat' : 'skills de agentes/chats'),
+          ),
+        ),
+        h('div.ai-sched-stat', null,
+          h('span.k', null, 'Migradas'),
+          h('div.v', null,
+            h('b', null, String(migratedCount)),
+            h('small', null, 'universais no Solas'),
+          ),
+        ),
+        h('div.ai-sched-stat', null,
+          h('span.k', null, 'Ativações'),
+          h('div.v', null,
+            h('b', null, String(totalUses)),
+            h('small', null, totalUses === 1 ? 'uso registrado' : 'usos registrados'),
+          ),
+        ),
+      );
+      nodes.push(stats);
+
+      const qInput = h('input', {
+        type: 'text',
+        value: AI.skillQuery,
+        placeholder: `Buscar skills por nome, /slug, tag ou criador (${skills.length})…`,
+        spellcheck: 'false',
+        oninput: (e) => {
+          AI.skillQuery = e.target.value;
+          const gridSlot = inner.querySelector('.ai-sk-list-slot');
+          if (gridSlot) renderSkillsListInto(gridSlot);
+        },
+        onkeydown: (e) => {
+          if (e.key === 'Escape' && AI.skillQuery) {
+            AI.skillQuery = '';
+            qInput.value = '';
+            const gridSlot = inner.querySelector('.ai-sk-list-slot');
+            if (gridSlot) renderSkillsListInto(gridSlot);
+            e.stopPropagation();
+          }
+        },
+      });
+
+      const filters = [
+        { id: 'all', label: 'Todas', count: skills.length },
+        { id: 'active', label: 'Ativas', count: activeCount },
+        { id: 'always', label: 'Sempre ativas', count: skills.filter((s) => s.activation === 'always').length },
+        { id: 'ai', label: 'Criadas por IA', count: aiCreatedCount },
+        { id: 'migrated', label: 'Migradas', count: migratedCount },
+        { id: 'paused', label: 'Pausadas', count: skills.filter((s) => !s.enabled).length },
+      ];
+      const filterPills = h('div.ai-conn-cats', null,
+        ...filters.map((f) =>
+          h(`button.ai-conn-cat${AI.skillFilter === f.id ? '.active' : ''}`, {
+            onclick: () => {
+              AI.skillFilter = f.id;
+              renderSkillsPage();
+            },
+          }, h('span', null, f.label), f.count > 0 ? h('em.ai-sched-fc', null, String(f.count)) : null),
+        ),
+      );
+
+      nodes.push(
+        h('div.ai-conn-toolbar', null,
+          h('div.ai-conn-search-row', null, h('div.ai-conn-search', null, svg(ICONS.search), qInput)),
+          filterPills,
+        ),
+      );
+
+      const listSlot = h('div.ai-sk-list-slot');
+      renderSkillsListInto(listSlot);
+      nodes.push(listSlot);
+
+      // Faixa compacta de modelos prontos
+      nodes.push(
+        h('section.ai-conn-sec', null,
+          h('div.ai-conn-sec-hd', null, h('span.ai-conn-sec-lbl', null, 'CRIAR A PARTIR DE MODELO AVANÇADO')),
+          h('div.ai-sched-tpl-strip', null,
+            ...SKILL_TEMPLATES.map((tpl) =>
+              h('button.ai-sched-tpl-pill', {
+                onclick: () => openSkillModal({ template: tpl }),
+              }, svg(ICONS[tpl.icon] || ICONS.sparkles), h('span', null, tpl.name), h('small', null, skillCategoryLabel(tpl.category))),
+            ),
+          ),
+        ),
+      );
+    } else {
+      nodes.push(
+        h('div.ai-sched-empty', null,
+          h('div.ai-sched-empty-ico', null, svg(ICONS.sparkles)),
+          h('h2', null, 'Nenhuma Solas Skill criada ainda'),
+          h('p', null, 'Skills são procedimentos reutilizáveis que qualquer provedor (Claude Code, Codex ou Antigravity) interpreta automaticamente — ou quando você digita /slug no chat. Seus agentes e conversas também podem criar skills para você!'),
+        ),
+        h('section.ai-conn-sec', null,
+          h('div.ai-conn-sec-hd', null, h('span.ai-conn-sec-lbl', null, 'COMEÇAR COM UM MODELO PRONTO')),
+          h('div.ai-sched-tpl-grid', null,
+            ...SKILL_TEMPLATES.map((tpl) =>
+              h('button.ai-sched-tpl-card', {
+                onclick: () => openSkillModal({ template: tpl }),
+              },
+                h('div.ai-sched-tpl-top', null,
+                  h('span.ai-sched-tpl-ico', { style: tpl.color ? `color:${tpl.color}` : '' }, svg(ICONS[tpl.icon] || ICONS.sparkles)),
+                  h('span.ai-sched-tpl-badge', null, skillCategoryLabel(tpl.category)),
+                ),
+                h('div.ai-sched-tpl-name', null, tpl.name),
+                h('div.ai-sched-tpl-desc', null, tpl.description),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    // Seção separada: Detecção automática de skills (Claude Code, Codex, Antigravity)
+    nodes.push(buildExternalSkillsSection());
+
+    inner.replaceChildren(...nodes);
+  }
+
+  function renderSkillsListInto(slot) {
+    const q = (AI.skillQuery || '').trim().toLowerCase();
+    const list = (AI.skills || []).filter((s) => {
+      if (AI.skillFilter === 'active' && !s.enabled) return false;
+      if (AI.skillFilter === 'paused' && s.enabled) return false;
+      if (AI.skillFilter === 'always' && s.activation !== 'always') return false;
+      if (AI.skillFilter === 'ai' && s.createdBy !== 'agent' && s.createdBy !== 'chat') return false;
+      if (AI.skillFilter === 'migrated' && s.createdBy !== 'migrated') return false;
+      if (q) {
+        const hay = [
+          s.name, s.slug, s.description, s.trigger, s.category,
+          s.createdByName, ...(s.tags || []),
+        ].join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (!list.length) {
+      slot.replaceChildren(
+        h('div.ai-sched-no-match', null,
+          svg(ICONS.search),
+          h('span', null, 'Nenhuma skill encontrada para esse filtro.'),
+        ),
+      );
+      return;
+    }
+
+    const grid = h('div.ai-sk-grid', null, ...list.map(buildSkillCard));
+    slot.replaceChildren(grid);
+  }
+
+  function buildSkillCard(sk) {
+    const ico = ICONS[sk.icon] || ICONS.sparkles;
+    const icoStyle = sk.color
+      ? `color:${sk.color};background:color-mix(in srgb,${sk.color} 14%,transparent);border-color:color-mix(in srgb,${sk.color} 30%,transparent)`
+      : '';
+    const creatorBadge = buildSkillCreatorBadge(sk);
+    const confirmingDel = AI.skillConfirmDel === sk.id;
+
+    const badges = [];
+    if (creatorBadge) badges.push(creatorBadge);
+    badges.push(
+      h(`span.ai-sk-pill.act-${sk.activation || 'auto'}`, {
+        title: sk.activation === 'always'
+          ? 'Injetada integralmente em todos os turnos'
+          : sk.activation === 'manual'
+            ? `Ativada somente ao digitar /${sk.slug} ou pedir explicitamente`
+            : 'Indexada automaticamente e carregada sob demanda quando relevante',
+      }, skillActivationLabel(sk.activation)),
+    );
+    badges.push(h('span.ai-sk-pill.cat', null, skillCategoryLabel(sk.category)));
+    if (sk.scope === 'agents' && sk.agentIds?.length) {
+      badges.push(
+        h('span.ai-sk-pill.scope', { title: 'Restrita a agentes selecionados' },
+          svg(ICONS.users), h('span', null, `${sk.agentIds.length} agente${sk.agentIds.length > 1 ? 's' : ''}`)),
+      );
+    }
+    if (sk.companionFiles?.length) {
+      badges.push(
+        h('span.ai-sk-pill.files', { title: sk.companionFiles.join(', ') },
+          svg(ICONS.fileText), h('span', null, `+${sk.companionFiles.length} arq.`)),
+      );
+    }
+    if (sk.useCount > 0) {
+      badges.push(h('span.ai-sk-pill.uses', null, `${sk.useCount} uso${sk.useCount === 1 ? '' : 's'}`));
+    }
+
+    const toggleEl = UI.toggle(!!sk.enabled, (on) => {
+      aiSend('toggleSkill', { skillId: sk.id, enabled: on });
+    }, { label: sk.enabled ? 'Desativar skill' : 'Ativar skill' });
+
+    const pinBtn = UI.iconButton(sk.pinned ? ICONS.pinOff : ICONS.pin, {
+      label: sk.pinned ? 'Desafixar do topo' : 'Fixar no topo',
+      size: 'sm',
+      active: !!sk.pinned,
+      onClick: () => aiSend('toggleSkillPin', { skillId: sk.id }),
+    });
+
+    const slugChip = h('button.ai-sk-slug', {
+      type: 'button',
+      title: `Copiar /${sk.slug}`,
+      onclick: (e) => {
+        e.stopPropagation();
+        navigator.clipboard?.writeText(`/${sk.slug}`).catch(() => {});
+        Sound.play('tick');
+        toast(`/${sk.slug} copiado`);
+      },
+    }, `/${sk.slug}`);
+
+    const useBtn = UI.button('Usar no chat', {
+      variant: 'ghost',
+      size: 'sm',
+      icon: ICONS.send,
+      onClick: () => {
+        setView('chat');
+        if (refs.input) {
+          const prefix = `/${sk.slug} `;
+          const cur = getComposerText();
+          setComposerText(cur.startsWith(prefix) ? cur : prefix + cur);
+          refs.input.focus();
+        }
+        toast(`/${sk.slug} inserido no composer`);
+      },
+    });
+
+    const editBtn = UI.button('Editar', {
+      variant: 'ghost',
+      size: 'sm',
+      icon: ICONS.pencil,
+      onClick: () => openSkillModal({ skill: sk }),
+    });
+
+    const dupBtn = UI.iconButton(ICONS.copy, {
+      label: 'Duplicar skill',
+      size: 'sm',
+      onClick: () => aiSend('duplicateSkill', { skillId: sk.id }),
+    });
+
+    const delWrap = confirmingDel
+      ? h('div.ai-sk-del-confirm', null,
+          UI.button('Confirmar', {
+            variant: 'danger',
+            size: 'sm',
+            onClick: () => {
+              AI.skillConfirmDel = '';
+              aiSend('deleteSkill', { skillId: sk.id });
+              toast(`Skill "${sk.name}" removida`);
+            },
+          }),
+          UI.button('Cancelar', {
+            variant: 'ghost',
+            size: 'sm',
+            onClick: () => { AI.skillConfirmDel = ''; renderSkillsPage(); },
+          }),
+        )
+      : UI.iconButton(ICONS.trash, {
+          label: 'Excluir skill',
+          size: 'sm',
+          onClick: () => { AI.skillConfirmDel = sk.id; renderSkillsPage(); },
+        });
+
+    return h(`article.ai-sk-card${sk.enabled ? '' : '.paused'}${sk.pinned ? '.pinned' : ''}`, null,
+      h('div.ai-sk-card-top', null,
+        h('div.ai-sk-ico', { style: icoStyle }, svg(ico)),
+        h('div.ai-sk-title-wrap', null,
+          h('div.ai-sk-name-row', null,
+            h('h3.ai-sk-name', { title: sk.name }, sk.name),
+            slugChip,
+          ),
+        ),
+        h('div.ai-sk-top-ctrls', null, pinBtn, toggleEl),
+      ),
+      h('div.ai-sk-badges', null, ...badges),
+      sk.description ? h('p.ai-sk-desc', null, sk.description) : null,
+      sk.trigger
+        ? h('div.ai-sk-trigger', null,
+            h('span.k', null, 'Quando usar'),
+            h('span.v', null, sk.trigger),
+          )
+        : null,
+      sk.tags?.length
+        ? h('div.ai-sk-tags', null, ...sk.tags.slice(0, 6).map((t) => h('span.ai-sk-tag', null, `#${t}`)))
+        : null,
+      h('div.ai-sk-card-foot', null,
+        useBtn,
+        h('div.ai-sk-foot-acts', null, editBtn, dupBtn, delWrap),
+      ),
+    );
+  }
+
+  function buildExternalSkillsSection() {
+    const all = AI.externalSkills || [];
+    const pendingAll = all.filter((s) => !s.alreadyMigrated);
+    const countBy = (src) => all.filter((s) => s.source === src).length;
+    const filtered = all.filter((s) => AI.skillExtFilter === 'all' || s.source === AI.skillExtFilter);
+    const pendingFiltered = filtered.filter((s) => !s.alreadyMigrated);
+
+    const extHeaderActs = [];
+    if (pendingFiltered.length > 0) {
+      extHeaderActs.push(
+        UI.button(
+          AI.skillsMigratingAll ? 'Migrando…' : `Migrar todas (${pendingFiltered.length})`,
+          {
+            variant: 'primary',
+            size: 'sm',
+            icon: ICONS.arrowRightLeft,
+            disabled: AI.skillsMigratingAll || !!AI.skillsMigratingPath,
+            onClick: () => {
+              AI.skillsMigratingAll = true;
+              aiSend('migrateAllExternalSkills', {
+                items: pendingFiltered.map((x) => ({ path: x.path, source: x.source })),
+              });
+              renderSkillsPage();
+            },
+          },
+        ),
+      );
+    }
+    extHeaderActs.push(
+      UI.button('Reescanear', {
+        variant: 'ghost',
+        size: 'sm',
+        icon: ICONS.rotateCw,
+        disabled: AI.skillsScanning,
+        onClick: () => {
+          AI.skillsScanning = true;
+          aiSend('detectExternalSkills');
+          renderSkillsPage();
+        },
+      }),
+    );
+
+    const extFilters = [
+      { id: 'all', label: 'Todos', count: all.length },
+      { id: 'claude', label: 'Claude Code', count: countBy('claude'), icon: ICONS.claude },
+      { id: 'codex', label: 'Codex', count: countBy('codex'), icon: ICONS.codex },
+      { id: 'antigravity', label: 'Antigravity', count: countBy('antigravity'), icon: ICONS.antigravity },
+    ];
+
+    let bodyNode;
+    if (AI.skillsScanning && !all.length) {
+      bodyNode = h('div.ai-sk-ext-empty', null,
+        h('span.ai-spinner'),
+        h('span', null, 'Procurando skills do Claude Code, OpenAI Codex e Antigravity neste PC…'),
+      );
+    } else if (!all.length) {
+      bodyNode = h('div.ai-sk-ext-empty', null,
+        svg(ICONS.compass),
+        h('div', null,
+          h('b', null, 'Nenhuma skill externa detectada neste PC'),
+          h('p', null, 'Escaneamos automaticamente ~/.claude/skills, ~/.claude/commands, ~/.codex/skills, ~/.agents/skills, ~/.gemini/antigravity/skills e as pastas dos seus projetos.'),
+        ),
+      );
+    } else if (!filtered.length) {
+      bodyNode = h('div.ai-sk-ext-empty', null,
+        svg(ICONS.search),
+        h('span', null, 'Nenhuma skill detectada para este provedor.'),
+      );
+    } else {
+      bodyNode = h('div.ai-sk-ext-grid', null, ...filtered.map(buildExternalSkillCard));
+    }
+
+    return h('section.ai-sk-ext-sec', null,
+      h('div.ai-sk-ext-head', null,
+        h('div.ai-sk-ext-head-txt', null,
+          h('div.ai-conn-sec-lbl', null, 'DETECTADAS NESTE PC · CLAUDE CODE · CODEX · ANTIGRAVITY'),
+          h('p', null,
+            pendingAll.length
+              ? `${pendingAll.length} skill${pendingAll.length > 1 ? 's' : ''} pronta${pendingAll.length > 1 ? 's' : ''} para migrar ao Solas e ficar universal para todos os agentes e provedores.`
+              : all.length
+                ? 'Todas as skills encontradas no PC já foram migradas para o Solas.'
+                : 'Traga skills já existentes nos seus CLIs locais para o formato universal do Solas com 1 clique.',
+          ),
+        ),
+        h('div.ai-sk-ext-acts', null, ...extHeaderActs),
+      ),
+      all.length
+        ? h('div.ai-conn-cats', null,
+            ...extFilters.map((f) =>
+              h(`button.ai-conn-cat${AI.skillExtFilter === f.id ? '.active' : ''}`, {
+                onclick: () => { AI.skillExtFilter = f.id; renderSkillsPage(); },
+              },
+                f.icon ? svg(f.icon) : null,
+                h('span', null, f.label),
+                f.count > 0 ? h('em.ai-sched-fc', null, String(f.count)) : null,
+              ),
+            ),
+          )
+        : null,
+      bodyNode,
+    );
+  }
+
+  function buildExternalSkillCard(ext) {
+    const busy = AI.skillsMigratingPath === ext.path || AI.skillsMigratingAll;
+    const originLbl = ext.originKind === 'project'
+      ? 'Projeto'
+      : ext.originKind === 'solas-profile'
+        ? 'Perfil Solas'
+        : 'Global do PC';
+
+    const previewBtn = UI.button('Ver', {
+      variant: 'ghost',
+      size: 'sm',
+      icon: ICONS.eye,
+      onClick: () => openExternalSkillPreviewModal(ext),
+    });
+
+    const actionEl = ext.alreadyMigrated
+      ? h('span.ai-sk-migrated-ok', null, svg(ICONS.check), h('span', null, 'Migrada'))
+      : UI.button(busy ? 'Migrando…' : 'Migrar para Solas', {
+          variant: 'primary',
+          size: 'sm',
+          icon: ICONS.arrowRightLeft,
+          disabled: busy,
+          onClick: () => {
+            AI.skillsMigratingPath = ext.path;
+            aiSend('migrateExternalSkill', { path: ext.path, source: ext.source });
+            renderSkillsPage();
+          },
+        });
+
+    return h(`article.ai-sk-ext-card${ext.alreadyMigrated ? '.done' : ''}`, null,
+      h('div.ai-sk-ext-top', null,
+        h(`span.ai-sk-prov-badge.prov-${ext.source}`, null,
+          svg(skillProviderIcon(ext.source)),
+          h('span', null, ext.sourceLabel || ext.source),
+        ),
+        h('span.ai-sk-pill.cat', null, originLbl),
+        ext.companionFiles?.length
+          ? h('span.ai-sk-pill.files', { title: ext.companionFiles.join(', ') },
+              svg(ICONS.fileText), h('span', null, `+${ext.companionFiles.length} arq.`))
+          : null,
+      ),
+      h('div.ai-sk-ext-title-row', null,
+        h('b.ai-sk-ext-name', { title: ext.name }, ext.name),
+        h('code.ai-sk-ext-slug', null, `/${ext.slug}`),
+      ),
+      ext.description ? h('p.ai-sk-ext-desc', null, ext.description) : null,
+      h('div.ai-sk-ext-path', { title: ext.path }, ext.displayPath || ext.path),
+      h('div.ai-sk-ext-foot', null, previewBtn, actionEl),
+    );
+  }
+
+  function openExternalSkillPreviewModal(ext) {
+    closePopover(); closeCtx();
+    closeModal();
+    const bodyEl = h('div.ai-modal-body.ai-sk-modal-body', null,
+      h('div.ai-sk-prev-meta', null,
+        h(`span.ai-sk-prov-badge.prov-${ext.source}`, null, svg(skillProviderIcon(ext.source)), h('span', null, ext.sourceLabel)),
+        h('code.ai-sk-ext-slug', null, `/${ext.slug}`),
+        h('span.ai-sk-prev-path', { title: ext.path }, ext.displayPath || ext.path),
+      ),
+      ext.description ? h('p.ai-sk-prev-desc', null, ext.description) : null,
+      ext.companionFiles?.length
+        ? h('div.ai-sk-prev-files', null,
+            h('span.k', null, `Arquivos auxiliares que também serão copiados (${ext.companionFiles.length}):`),
+            h('div.ai-sk-tags', null, ...ext.companionFiles.map((f) => h('span.ai-sk-tag', null, f))),
+          )
+        : null,
+      h('pre.ai-sk-prev-code', null, ext.instructions || ''),
+      h('div.ai-modal-foot', null,
+        UI.button('Fechar', { variant: 'ghost', onClick: () => closeModal() }),
+        ext.alreadyMigrated
+          ? h('span.ai-sk-migrated-ok', null, svg(ICONS.check), h('span', null, 'Já migrada para o Solas'))
+          : UI.button('Migrar para Solas Universal', {
+              variant: 'primary',
+              icon: ICONS.arrowRightLeft,
+              onClick: () => {
+                AI.skillsMigratingPath = ext.path;
+                aiSend('migrateExternalSkill', { path: ext.path, source: ext.source });
+                closeModal();
+                renderSkillsPage();
+              },
+            }),
+      ),
+    );
+    const modal = h('div.ai-modal.ai-sk-modal', { onclick: (e) => e.stopPropagation() },
+      h('div.ai-modal-hd', null,
+        h('div', null,
+          h('h3', null, ext.name),
+          h('p', null, `Pré-visualização da skill externa (${ext.sourceLabel})`),
+        ),
+        UI.iconButton(ICONS.x, { label: 'Fechar', size: 'sm', onClick: () => closeModal() }),
+      ),
+      bodyEl,
+    );
+    const bg = h('div.ai-modal-bg', { onclick: () => closeModal() }, modal);
+    bg._kind = 'skillPreview';
+    bg._body = bodyEl;
+    AI.modalEl = bg;
+    document.body.append(bg);
+    Sound.play('open');
+  }
+
+  /* ───────────────────────────── Modal Criar / Editar Skill Universal ───────────────────────────── */
+
+  function openSkillModal(opts = null) {
+    closePopover(); closeCtx();
+    closeModal();
+
+    const existing = opts?.skill || null;
+    const tpl = opts?.template || null;
+    const src = existing || tpl || {};
+
+    AI.skillModal = {
+      id: existing?.id || '',
+      isEdit: !!existing,
+      slugTouched: !!existing,
+      name: src.name || '',
+      slug: src.slug || '',
+      description: src.description || '',
+      trigger: src.trigger || '',
+      category: src.category || 'custom',
+      activation: src.activation || 'auto',
+      scope: existing?.scope || 'global',
+      agentIds: Array.isArray(existing?.agentIds) ? [...existing.agentIds] : [],
+      instructions: src.instructions || '',
+      tagsText: Array.isArray(src.tags) ? src.tags.join(', ') : '',
+      icon: src.icon || 'sparkles',
+      color: src.color || '',
+      enabled: existing ? !!existing.enabled : true,
+      pinned: existing ? !!existing.pinned : false,
+      createdBy: existing?.createdBy || 'user',
+      createdByName: existing?.createdByName || '',
+      createdByProvider: existing?.createdByProvider || '',
+      migratedFrom: existing?.migratedFrom || '',
+      useCount: existing?.useCount || 0,
+    };
+
+    const bodyEl = h('div.ai-modal-body.ai-sk-modal-body');
+    const modal = h('div.ai-modal.ai-sk-modal', { onclick: (e) => e.stopPropagation() },
+      h('div.ai-modal-hd', null,
+        h('div', null,
+          h('h3', null, existing ? 'Editar Skill Universal' : 'Nova Skill Universal'),
+          h('p', null, 'Disponível em Claude Code, OpenAI Codex, Antigravity e em todos os agentes do Solas'),
+        ),
+        UI.iconButton(ICONS.x, { label: 'Fechar', size: 'sm', onClick: () => closeModal() }),
+      ),
+      bodyEl,
+    );
+    const bg = h('div.ai-modal-bg', { onclick: () => closeModal() }, modal);
+    bg._kind = 'skill';
+    bg._body = bodyEl;
+    AI.modalEl = bg;
+    document.body.append(bg);
+    renderSkillModalBody();
+    Sound.play('open');
+  }
+
+  function renderSkillModalBody() {
+    const body = AI.modalEl?._body;
+    const m = AI.skillModal;
+    if (!body || !m) return;
+
+    const nodes = [];
+
+    // Banner de autoria se criada por agente/chat ou migrada
+    if (m.isEdit && m.createdBy && m.createdBy !== 'user') {
+      const originBadge = buildSkillCreatorBadge(m);
+      nodes.push(
+        h('div.ai-sk-origin-banner', null,
+          originBadge,
+          h('span', null,
+            m.useCount > 0 ? `Usada ${m.useCount} vez${m.useCount === 1 ? '' : 'es'} no Solas.` : 'Pronta para uso universal em todos os provedores.',
+          ),
+        ),
+      );
+    }
+
+    // Nome + Slug
+    let slugInputEl = null;
+    const nameField = UI.field({
+      placeholder: 'Ex.: Revisor de Código Sênior',
+      value: m.name,
+      autofocus: !m.isEdit,
+      onInput: (val) => {
+        m.name = val;
+        if (!m.slugTouched) {
+          m.slug = val.trim() ? skillSlugifyClient(val) : '';
+          if (slugInputEl) slugInputEl.value = m.slug;
+        }
+      },
+    });
+    const slugField = UI.field({
+      placeholder: 'revisor-codigo-senior',
+      value: m.slug,
+      icon: ICONS.slash,
+      onInput: (val) => {
+        m.slugTouched = true;
+        m.slug = val;
+      },
+    });
+    slugInputEl = slugField.querySelector('input');
+
+    nodes.push(
+      h('div.ai-sk-row-2', null,
+        h('div.ai-sched-field', null, h('label', null, 'Nome da skill'), nameField),
+        h('div.ai-sched-field', null, h('label', null, 'Comando / Slug'), slugField),
+      ),
+    );
+
+    // Categoria (UI.select) + Ativação (UI.seg)
+    const catSel = UI.select(
+      SKILL_CATEGORIES.map((c) => [c.id, c.label]),
+      m.category,
+      (v) => { m.category = v; },
+      { label: 'Categoria' },
+    );
+    const actSeg = UI.seg([
+      ['auto', 'Automática'],
+      ['always', 'Sempre ativa'],
+      ['manual', 'Manual (/slug)'],
+    ], m.activation, (v) => {
+      m.activation = v;
+      renderSkillModalBody();
+    });
+    const actHint = m.activation === 'always'
+      ? 'Instruções completas injetadas automaticamente em todo turno.'
+      : m.activation === 'manual'
+        ? `Ativada somente quando você digitar /${m.slug || 'slug'} ou pedir ao agente.`
+        : 'Leve no contexto: o agente vê o índice e carrega a skill sob demanda quando relevante (recomendado).';
+
+    nodes.push(
+      h('div.ai-sk-row-2', null,
+        h('div.ai-sched-field', null, h('label', null, 'Categoria'), catSel),
+        h('div.ai-sched-field', null, h('label', null, 'Modo de ativação'), actSeg, h('small.ai-sk-hint', null, actHint)),
+      ),
+    );
+
+    // Descrição + Quando ativar
+    const descField = UI.field({
+      placeholder: 'Resumo curto (1-2 frases) que ajuda os modelos a saberem quando escolher esta skill…',
+      value: m.description,
+      onInput: (v) => { m.description = v; },
+    });
+    const trigField = UI.field({
+      placeholder: 'Ex.: Quando o usuário pedir code review, análise de PR, refatoração ou auditoria…',
+      value: m.trigger,
+      onInput: (v) => { m.trigger = v; },
+    });
+    nodes.push(
+      h('div.ai-sched-field', null, h('label', null, 'Descrição curta'), descField),
+      h('div.ai-sched-field', null, h('label', null, 'Quando ativar (gatilho / intenção)'), trigField),
+    );
+
+    // Instruções completas (Markdown)
+    const countLbl = h('span.ai-sk-ta-count');
+    const updateCount = () => {
+      const chars = (m.instructions || '').length;
+      const approxTok = Math.max(0, Math.round(chars / 4));
+      countLbl.textContent = `${chars} caracteres · ~${approxTok} tokens`;
+    };
+    updateCount();
+    const instrTa = h('textarea.ai-sched-ta.ai-sk-ta', {
+      placeholder: '## Objetivo\nDescreva o passo a passo, regras obrigatórias, checklists, formato de saída e exemplos…',
+      spellcheck: 'false',
+      oninput: (e) => { m.instructions = e.target.value; updateCount(); },
+    }, m.instructions);
+
+    nodes.push(
+      h('div.ai-sched-field', null,
+        h('div.ai-sk-lbl-row', null,
+          h('label', null, 'Instruções completas (Markdown)'),
+          countLbl,
+        ),
+        instrTa,
+      ),
+    );
+
+    // Escopo (Global vs Agentes específicos)
+    const scopeSeg = UI.seg([
+      ['global', 'Global (todos chats e agentes)'],
+      ['agents', 'Agentes específicos'],
+    ], m.scope, (v) => {
+      m.scope = v;
+      renderSkillModalBody();
+    });
+    const scopeBox = h('div.ai-sched-box', null,
+      h('div.ai-sched-field', null, h('label', null, 'Onde esta skill pode ser usada'), scopeSeg),
+    );
+    if (m.scope === 'agents') {
+      const agList = AI.agents || [];
+      if (!agList.length) {
+        scopeBox.append(h('small.ai-sk-hint', null, 'Você ainda não criou agentes especializados. A skill funcionará globalmente até selecionar agentes.'));
+      } else {
+        scopeBox.append(
+          h('div.ai-sk-agent-picks', null,
+            ...agList.map((ag) => {
+              const on = m.agentIds.includes(ag.id);
+              return h(`button.ai-sk-ag-pick${on ? '.on' : ''}`, {
+                type: 'button',
+                onclick: () => {
+                  if (on) m.agentIds = m.agentIds.filter((x) => x !== ag.id);
+                  else m.agentIds.push(ag.id);
+                  Sound.play('click');
+                  renderSkillModalBody();
+                },
+              }, makeAgentAvatarEl(ag, 'xs'), h('span', null, ag.name));
+            }),
+          ),
+        );
+      }
+    }
+    nodes.push(scopeBox);
+
+    // Tags + Aparência (Ícone & Cor com UI.swatch)
+    const tagsField = UI.field({
+      placeholder: 'review, arquitetura, typescript (separadas por vírgula)',
+      value: m.tagsText,
+      icon: ICONS.tag,
+      onInput: (v) => { m.tagsText = v; },
+    });
+
+    const iconPicker = h('div.ai-sk-icon-picks', null,
+      ...SKILL_ICONS.map((ic) =>
+        h(`button.ai-sk-icon-pick${m.icon === ic ? '.on' : ''}`, {
+          type: 'button',
+          title: ic,
+          onclick: () => { m.icon = ic; Sound.play('click'); renderSkillModalBody(); },
+        }, svg(ICONS[ic] || ICONS.sparkles)),
+      ),
+    );
+    const colorPicker = h('div.ai-sk-color-picks', null,
+      ...SKILL_COLORS.map((c) =>
+        UI.swatch(c.id || 'var(--accent)', {
+          active: m.color === c.id,
+          label: c.label,
+          onClick: () => { m.color = c.id; renderSkillModalBody(); },
+        }),
+      ),
+    );
+
+    nodes.push(
+      h('div.ai-sched-field', null, h('label', null, 'Tags (opcional)'), tagsField),
+      h('div.ai-sched-box', null,
+        h('div.ai-sk-row-2', null,
+          h('div.ai-sched-field', null, h('label', null, 'Ícone'), iconPicker),
+          h('div.ai-sched-field', null, h('label', null, 'Cor de destaque'), colorPicker),
+        ),
+        h('div.ai-sk-switches', null,
+          h('div.ai-sk-sw-item', null,
+            h('span', null, 'Skill ativa'),
+            UI.toggle(!!m.enabled, (v) => { m.enabled = v; }, { label: 'Skill ativa' }),
+          ),
+          h('div.ai-sk-sw-item', null,
+            h('span', null, 'Fixar no topo'),
+            UI.toggle(!!m.pinned, (v) => { m.pinned = v; }, { label: 'Fixar no topo' }),
+          ),
+        ),
+      ),
+    );
+
+    // Rodapé
+    const saveSkill = () => {
+      if (!m.name.trim()) { toast('Dê um nome para a skill'); return; }
+      if (!m.instructions.trim()) { toast('Escreva as instruções da skill'); return; }
+      const tags = (m.tagsText || '')
+        .split(',')
+        .map((s) => s.trim().replace(/^#/, ''))
+        .filter(Boolean);
+      aiSend('saveSkill', {
+        id: m.id,
+        name: m.name.trim(),
+        slug: (m.slug || '').trim() || skillSlugifyClient(m.name),
+        description: m.description.trim(),
+        trigger: m.trigger.trim(),
+        category: m.category,
+        activation: m.activation,
+        scope: m.scope,
+        agentIds: m.scope === 'agents' ? m.agentIds : [],
+        instructions: m.instructions.trim(),
+        tags,
+        icon: m.icon,
+        color: m.color,
+        enabled: !!m.enabled,
+        pinned: !!m.pinned,
+      });
+    };
+
+    nodes.push(
+      h('div.ai-modal-foot', null,
+        UI.button('Cancelar', { variant: 'ghost', onClick: () => closeModal() }),
+        UI.button(m.isEdit ? 'Salvar alterações' : 'Criar Skill Universal', {
+          variant: 'primary',
+          icon: ICONS.check,
+          onClick: saveSkill,
+        }),
+      ),
+    );
+
+    body.replaceChildren(...nodes);
   }
 
   function renderConnectionsPage() {
@@ -6865,13 +10236,52 @@ void main() {
     // Contas (conectores nativos multi-conta: Google, Instagram, Apify, ElevenLabs…)
     if (c.transport === 'avora' && !c.via) {
       const accs = c.accounts || [];
+      if (c.kind === 'elevenlabs' && c.supportsTokenFallback) bodyEl.append(elevenBatchPanel(c));
+      if (c.kind === 'tinder') {
+        bodyEl.append(UI.section('Sessão pelo navegador do Solas',
+          UI.note('Entre em tinder.com numa aba do Solas e clique em Sincronizar. O conector passa a renovar o token automaticamente sempre que expirar, sem precisar abrir F12.'),
+          UI.actions(
+            UI.button('Sincronizar sessão do Solas', {
+              variant: 'primary',
+              disabled: busy,
+              onClick: () => startConnectorConnect(c, { mode: 'token', token: '__solas_session__' }),
+            }),
+            UI.button('Abrir tinder.com', {
+              icon: ICONS.externalLink,
+              onClick: () => {
+                if (typeof newTab === 'function') newTab('https://tinder.com/app/recs');
+                if (AI.open && !isDocked()) { AI._reopenAfterConnAuth = true; close({ silent: true }); }
+                toast('Faça login no tinder.com e volte em Conexões → Tinder para sincronizar');
+              },
+            }),
+          )));
+      }
       const list = h('div.ai-conn-accs');
+      const isEleven = c.kind === 'elevenlabs';
+      const pairedKeyIds = new Set();
+      const keyBySuffix = new Map();
+      if (isEleven) {
+        for (const a of accs) {
+          if (!String(a.account || '').endsWith(' · login')) {
+            const suf = elevenSuffix(a.account);
+            if (suf) keyBySuffix.set(suf, a);
+          }
+        }
+      }
       for (const a of accs) {
+        const isLogin = isEleven && String(a.account || '').endsWith(' · login');
+        const suf = isEleven ? elevenSuffix(a.account) : '';
+        if (isEleven && !isLogin && suf && accs.some(x => String(x.account || '').endsWith(' · login') && elevenSuffix(x.account) === suf)) {
+          pairedKeyIds.add(a.id);
+          continue;
+        }
+        const pairedKey = isLogin && suf ? keyBySuffix.get(suf) : null;
         const bad = a.status !== 'ok';
-        list.append(h('div.ai-conn-acc', { title: a.lastError || '' },
+        const card = h('div.ai-conn-acc', { title: a.lastError || '' },
           h('div.ai-conn-acc-row', null,
             h(`span.ai-conn-dot${bad ? '.bad' : ''}`),
             h('span.ai-conn-acc-name', null, a.account || 'Conta'),
+            isEleven && !isLogin ? UI.badge('API Key', 'ok') : null,
             bad ? h('span.ai-conn-acc-err', null, a.status === 'reconnect' ? 'reconectar' : 'erro') : null,
             h('button.ai-ib', {
               title: 'Remover esta conta',
@@ -6879,7 +10289,51 @@ void main() {
             }, svg(ICONS.x)),
           ),
           connUsageRow(a.usage),
-        ));
+        );
+        if (isLogin) {
+          if (pairedKey) {
+            card.append(h('div.ai-conn-acc-key', null,
+              UI.badge('API Key ativa', 'ok'),
+              h('span.ai-conn-acc-key-meta', null, 'Usada em SFX, música, Scribe e isolamento'),
+              UI.button('Remover chave', {
+                size: 'sm',
+                variant: 'ghost',
+                onClick: () => { aiSend('disconnectConnector', { kind: c.kind, accountId: pairedKey.id }); toast('API Key removida'); },
+              }),
+            ));
+          } else {
+            const keyField = UI.field({
+              placeholder: 'Colar API Key (sk_…) desta conta',
+              onEnter: (v) => {
+                const tok = String(v || '').trim();
+                if (!tok) return toast('Cole a API Key primeiro');
+                startConnectorConnect(c, { mode: 'token', token: tok });
+              },
+            });
+            keyField.input.type = 'password';
+            keyField.input.autocomplete = 'off';
+            card.append(h('div.ai-conn-acc-key', null,
+              keyField,
+              UI.button('Salvar', {
+                size: 'sm',
+                variant: 'primary',
+                disabled: busy,
+                onClick: () => {
+                  const tok = keyField.input.value.trim();
+                  if (!tok) return toast('Cole a API Key primeiro');
+                  startConnectorConnect(c, { mode: 'token', token: tok });
+                },
+              }),
+              UI.button('API Keys', {
+                size: 'sm',
+                icon: ICONS.externalLink,
+                title: 'Limpa a sessão atual da ElevenLabs (mantém Google logado) e abre a página de API Keys para esta conta',
+                onClick: () => openElevenApiKeysFor(a.account),
+              }),
+            ));
+          }
+        }
+        list.append(card);
       }
       const oauthy = c.auth === 'oauth' || c.supportsTokenFallback;
       const fields = c.envFields || [];
@@ -7007,6 +10461,7 @@ void main() {
     AI.activeProjectId = '';
     AI.activeConvId = ag.dmConvId || null;
     AI.atBottom = true;
+    renderQuestion();
     // Alinha o composer imediatamente com o cérebro designado do agente
     const acc = findAccount(ag.accountId) || connectedAccounts()[0] || null;
     if (acc) {
@@ -7029,30 +10484,143 @@ void main() {
 
   function openConversation(convId) {
     if (AI.view !== 'chat') setView('chat');
-    if (AI.activeConvId === convId && AI.activeConv) return;
+    if (drawerEl.classList.contains('tiny')) {
+      if (AI.searchOpen) toggleSearch(false);
+      AI._tinySideOpen = false;
+      syncLayoutVars();
+    }
+    if (AI.activeConvId === convId && AI.activeConv?.id === convId) {
+      refs.input?.focus();
+      return;
+    }
+    AI.activeConv = null;
+    AI.activeProjectId = AI.conversations.find(c => c.id === convId)?.projectId || '';
     AI.activeConvId = convId;
     AI.activeAgentId = '';
     AI.atBottom = true;
+    renderTopBar();
+    renderFeed();
+    renderComposerBar();
     aiSend('openConv', { convId });
     renderConvList();
-    if (drawerEl.classList.contains('tiny')) { AI._tinySideOpen = false; syncLayoutVars(); }
+    refs.input?.focus({ preventScroll: true });
+  }
+
+  // O backend é dono da fila. Editar só tira a mensagem da fila após confirmação.
+  function renderQueue() {
+    const slot = refs.queueSlot;
+    if (!slot) return;
+    const convId = AI.activeConvId;
+    const items = AI.queues.get(convId) || [];
+    const running = AI.runningConvs.has(convId);
+    const saved = AI.savedDrafts.get(draftKeyNow()) || [];
+    const top = slot.dataset.conv === convId ? slot.querySelector('.ai-queue-list')?.scrollTop : 0;
+    slot.dataset.conv = convId || '';
+    slot.replaceChildren();
+    if (saved.length) {
+      const draft = saved.at(-1);
+      const restore = UI.button(saved.length === 1 ? 'Retomar rascunho' : `Retomar rascunho (${saved.length})`, {
+        size: 'sm', variant: 'ghost', icon: ICONS.pencil, onClick: resumeSavedDraft,
+      });
+      slot.append(h('div.ai-queue-draft', null, restore,
+        h('span.ai-queue-text', null, draft.text || draft.attachments[0]?.name)));
+    }
+    if (!items.length) return;
+    const list = h('div.ai-queue-list', { role: 'list' });
+    for (const item of items) {
+      const files = item.attachments || [];
+      const names = files.map((a) => a.name).join(', ');
+      const label = item.text || names || 'Mensagem';
+      const invoke = (op) => {
+        if (AI.activeConvId !== convId || item.sending) return;
+        if (op === 'editQueued' && refs.composer?.classList.contains('recording')) {
+          toast('Conclua o ditado antes de editar a mensagem');
+          return;
+        }
+        aiSend(op, { convId, id: item.id });
+      };
+      const edit = UI.iconButton(ICONS.pencil, { label: 'Editar mensagem', onClick: () => invoke('editQueued') });
+      const remove = UI.iconButton(ICONS.trash, { label: 'Excluir da fila', onClick: () => invoke('deleteQueued') });
+      const sendNow = UI.iconButton(ICONS.send, { label: 'Enviar agora', onClick: () => invoke('steerQueued') });
+      edit.disabled = remove.disabled = !!item.sending;
+      sendNow.disabled = !!item.sending || (running && !!item.priority);
+      const state = item.sending ? 'Enviando…' : (running && item.priority) ? 'Prioritária · na próxima oportunidade' : '';
+      const title = [state, item.text, names, item.model].filter(Boolean).join('\n');
+      list.append(h('div.ai-queue-row', { role: 'listitem' },
+        h('div.ai-queue-copy', { title },
+          state ? h('span.ai-queue-state', null, state) : null,
+          h('span.ai-queue-text', null, label)),
+        files.length ? h('span.ai-queue-count', { title: names }, svg(ICONS.paperclip), String(files.length)) : null,
+        edit, remove, sendNow));
+    }
+    slot.append(h('div.ai-queue-head', null, svg(ICONS.clock),
+      running ? `Na fila · ${items.length}` : `Fila pausada · ${items.length}`), list);
+    if (top) list.scrollTop = top;
+  }
+
+  function putDraftInComposer(draft) {
+    const key = draftKeyNow();
+    const text = getComposerText();
+    if (text.trim() || AI.pendingAttachments.length) {
+      const saved = AI.savedDrafts.get(key) || [];
+      saved.push({ text, attachments: AI.pendingAttachments });
+      AI.savedDrafts.set(key, saved);
+    }
+    AI.pendingAttachments = draft.attachments;
+    closeMentionMenu();
+    setComposerText(draft.text);
+    saveDraftNow();
+    renderAttachTray();
+    renderComposerBar();
+    refs.input.focus();
+    placeCaretAtEnd(refs.input);
+  }
+
+  function resumeSavedDraft() {
+    if (refs.composer?.classList.contains('recording')) return;
+    const key = draftKeyNow();
+    const saved = AI.savedDrafts.get(key);
+    if (!saved?.length) return;
+    const draft = saved.pop();
+    if (!saved.length) AI.savedDrafts.delete(key);
+    putDraftInComposer(draft);
+  }
+
+  function editQueuedMessage(convId, item) {
+    const key = `c:${convId}`;
+    const draft = { text: item.text || '', attachments: (item.attachments || []).map((a) => ({ ...a, uploading: false })) };
+    if (key === AI._draftKey && key === draftKeyNow() && refs.input) {
+      putDraftInComposer(draft);
+    } else {
+      // O usuário pode ter trocado de conversa enquanto o IPC respondia.
+      const saved = AI.savedDrafts.get(key) || [];
+      saved.push(draft);
+      AI.savedDrafts.set(key, saved);
+    }
+  }
+
+  function composerReady() {
+    return AI._draftKey === draftKeyNow() && (!AI.activeConvId || AI.activeConv?.id === AI.activeConvId);
   }
 
   function handleSubmit() {
-    if (!refs.input) return;
-    const text = refs.input.value.trim();
+    if (!refs.input || !composerReady()) return;
+    if (AI.voice) { finishVoice(true); return; }
+    const typed = getComposerText().trim();
+    const text = DM.withReply(typed);
     const uploading = AI.pendingAttachments.some((a) => a.uploading);
     if (uploading) { toast('Aguarde o anexo terminar de carregar…'); return; }
     const readyAtts = AI.pendingAttachments
       .filter((a) => !a.uploading && a.path)
       .map(({ id, name, path, kind, mime, size, ext }) => ({ id, name, path, kind, mime, size, ext }));
-    if (!text && !readyAtts.length) return;
+    if (!typed && !readyAtts.length) return;
     ensureSelection();
+    if (unavailableLocal()) return toast('Confira o servidor do LM Studio e selecione um modelo disponível.');
     if (!AI.selectedAccountId) { openAccountsModal(); return; }
-    if (AI.activeConvId && AI.runningConvs.has(AI.activeConvId)) return;
-
-    refs.input.value = '';
-    autoSizeInput();
+    const convId = AI.activeConvId || activeAgent()?.dmConvId || '';
+    const enqueue = convId && AI.runningConvs.has(convId);
+    const from = DM.on() ? DM.grab() : null;
+    clearComposerInput();
     if (AI.pendingAttachments.length) {
       clearPendingAttachments({ deleteDisk: false });
     } else {
@@ -7067,8 +10635,8 @@ void main() {
     const efCfg = activeEffortConfig();
     const effort = efCfg.current ? efCfg.current.id : (ag?.effort || '');
 
-    aiSend('sendMessage', {
-      convId: AI.activeConvId || ag?.dmConvId || '',
+    aiSend(enqueue ? 'queueMessage' : 'sendMessage', {
+      convId,
       projectId,
       agentId: ag?.id || '',
       text,
@@ -7079,7 +10647,873 @@ void main() {
       effort,
       attachments: readyAtts,
     });
-    Sound.play('pop');
+    if (from) DM.launch(from, text, readyAtts, enqueue);
+    resumeSavedDraft();
+    if (!from) Sound.play('pop');
+  }
+
+  /* ───────────────────────────── Referências @Conexão /Skill e Pills Visuais ───────────────────────────── */
+
+  const SKILL_CAT_COLORS = {
+    desenvolvimento: '#3b82f6',
+    escrita: '#f59e0b',
+    pesquisa: '#06b6d4',
+    automacao: '#10b981',
+    design: '#ec4899',
+    produtividade: '#6366f1',
+    custom: '#8b5cf6',
+  };
+
+  function normalizeRefKey(raw) {
+    return String(raw || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+  }
+
+  function normSearchText(raw) {
+    return String(raw || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+  }
+
+  function findConnectorByRef(raw) {
+    const q = String(raw || '').trim().toLowerCase();
+    if (!q) return null;
+    const nq = normalizeRefKey(q);
+    return (AI.connections || []).find((c) => {
+      const ck = String(c.kind || '').toLowerCase();
+      return ck === q || normalizeRefKey(ck) === nq || normalizeRefKey(c.name || '') === nq;
+    }) || null;
+  }
+
+  function findSkillByRef(raw) {
+    const q = String(raw || '').trim().toLowerCase();
+    if (!q) return null;
+    const nq = normalizeRefKey(q);
+    const match = (sk) => {
+      const sl = String(sk.slug || '').toLowerCase();
+      return sl === q || normalizeRefKey(sl) === nq || normalizeRefKey(sk.name || '') === nq;
+    };
+    // Universais primeiro; depois as detectadas na pasta do projeto atual
+    return (AI.skills || []).find(match) || (AI.projectSkills || []).find(match) || null;
+  }
+
+  /* ── Skills de projeto: detectadas nas pastas do projeto, ativadas só por /slug ── */
+
+  // Mesmo contexto que o envio usa (conversa, projeto, agente e pasta).
+  function projectSkillsScope() {
+    const ag = activeAgent();
+    return {
+      convId: AI.activeConvId || ag?.dmConvId || '',
+      projectId: ag ? '' : (AI.activeConv?.projectId || AI.activeProjectId || ''),
+      agentId: ag?.id || '',
+      cwd: effectiveCwd() || '',
+    };
+  }
+
+  function projectSkillsKeyOf(sc) {
+    return [sc.convId || '', sc.projectId || '', sc.agentId || '', String(sc.cwd || '').toLowerCase()].join('|');
+  }
+
+  // Pede a varredura ao backend (no máx. a cada 15 s para o mesmo contexto).
+  function requestProjectSkills({ force = false } = {}) {
+    const sc = projectSkillsScope();
+    const key = projectSkillsKeyOf(sc);
+    if (key !== AI.projectSkillsKey) AI.projectSkills = [];
+    const r = AI.projectSkillsReq;
+    if (!force && r.key === key && Date.now() - r.at < 15_000) return;
+    AI.projectSkillsReq = { key, at: Date.now() };
+    aiSend('listProjectSkills', sc);
+  }
+
+  function normalizeProjectSkill(raw) {
+    return {
+      id: `proj:${raw.slug}`,
+      slug: raw.slug,
+      name: raw.name || raw.slug,
+      description: raw.description || '',
+      enabled: true,
+      activation: 'manual',
+      category: '',
+      icon: 'folder',
+      color: '#14b8a6',
+      project: true,
+      path: raw.path || '',
+      displayPath: raw.displayPath || raw.path || '',
+      location: raw.location || '',
+    };
+  }
+
+  function findSkillByPath(rawPath) {
+    const s = String(rawPath || '').trim().replace(/^file:\/\/\/?/i, '');
+    const m = s.match(/(?:^|[\\\/])skills[\\\/]([a-z0-9][a-z0-9_-]*)(?:[\\\/]SKILL\.md)?$/i);
+    return m ? findSkillByRef(m[1]) : null;
+  }
+
+  function skillColorFor(sk) {
+    return (sk && sk.color) || SKILL_CAT_COLORS[sk?.category] || '#8b5cf6';
+  }
+
+  function skillIconMarkup(sk) {
+    const catIcon = (SKILL_CATEGORIES.find((c) => c.id === sk?.category) || {}).icon;
+    return ICONS[sk?.icon] || ICONS[catIcon] || ICONS.sparkles;
+  }
+
+  function looksLikePath(raw) {
+    const s = String(raw || '').trim();
+    if (!s || s.length > 320 || /[\r\n]/.test(s)) return false;
+    if (/^https?:\/\//i.test(s) || /^data:/i.test(s)) return false;
+    if (/^[A-Za-z]:[\\\/]/.test(s)) return true;
+    if (s.includes('\\') || s.includes('/')) return !/\s{2,}/.test(s);
+    return /\.[a-zA-Z0-9]{1,8}$/.test(s) && !/\s/.test(s);
+  }
+
+  function compactPathLabel(raw) {
+    const s = String(raw || '').trim();
+    if (s.length <= 36) return s;
+    const parts = s.split(/[\\\/]+/).filter(Boolean);
+    if (parts.length >= 2) {
+      const tail = parts.slice(-2).join('/');
+      if (tail.length <= 38) return tail;
+    }
+    return parts[parts.length - 1] || s;
+  }
+
+  function connColorFor(kind) {
+    return typeof BRAND_LOGOS !== 'undefined' ? BRAND_LOGOS.color(kind) : '#94a3b8';
+  }
+
+  function connNeutralFor(kind) {
+    return typeof BRAND_LOGOS !== 'undefined' && typeof BRAND_LOGOS.isNeutral === 'function'
+      ? BRAND_LOGOS.isNeutral(kind)
+      : false;
+  }
+
+  function connIconHtmlFor(kind, name) {
+    if (typeof BRAND_LOGOS !== 'undefined' && typeof BRAND_LOGOS.iconHtml === 'function') {
+      return BRAND_LOGOS.iconHtml(kind, name);
+    }
+    const ch = (String(name || kind || 'M').trim()[0] || 'M').toUpperCase();
+    return `<span class="ai-ref-initial">${escHtml(ch)}</span>`;
+  }
+
+  function buildConnPillHtml(c, { removable = false } = {}) {
+    const col = connColorFor(c.kind);
+    const neutral = connNeutralFor(c.kind) ? '1' : '0';
+    const paused = c.connected && !c.enabled ? ' paused' : '';
+    const title = `${c.name || c.kind} (@${c.kind})`;
+    return `<span class="ai-ref-pill conn${paused}" data-ref-type="conn" data-conn-kind="${escHtml(c.kind)}" data-token="@${escHtml(c.kind)}" data-neutral="${neutral}" style="--ref-c:${escHtml(col)}" title="${escHtml(title)}"${removable ? ' contenteditable="false"' : ''}><span class="ai-ref-ico">${connIconHtmlFor(c.kind, c.name)}</span><span class="ai-ref-lbl">${escHtml(c.name || c.kind)}</span>${removable ? '<button type="button" class="ai-ref-x" tabindex="-1" aria-label="Remover">×</button>' : ''}</span>`;
+  }
+
+  function buildSkillPillHtml(sk, { removable = false, path = '' } = {}) {
+    const col = skillColorFor(sk);
+    const paused = !sk.enabled ? ' paused' : '';
+    const title = `${sk.name || sk.slug} (/${sk.slug})${sk.description ? ' — ' + sk.description : ''}`;
+    return `<span class="ai-ref-pill skill${paused}" data-ref-type="skill" data-skill-id="${escHtml(sk.id)}" data-skill-slug="${escHtml(sk.slug)}" data-token="/${escHtml(sk.slug)}"${path ? ` data-path="${escHtml(path)}"` : ''} style="--ref-c:${escHtml(col)}" title="${escHtml(title)}"${removable ? ' contenteditable="false"' : ''}><span class="ai-ref-ico">${skillIconMarkup(sk)}</span><span class="ai-ref-slash">/</span><span class="ai-ref-lbl">${escHtml(sk.name || sk.slug)}</span>${removable ? '<button type="button" class="ai-ref-x" tabindex="-1" aria-label="Remover">×</button>' : ''}</span>`;
+  }
+
+  function buildPathPillHtml(rawPath, displayLabel = '') {
+    const clean = String(rawPath || '').trim();
+    const base = basenameOfPath(clean);
+    const hasExt = /\.[a-zA-Z0-9]{1,8}$/.test(base);
+    const ico = hasExt ? (fileTypeMeta({ name: base }).icon || ICONS.fileText) : (ICONS.folder || ICONS.fileText);
+    const lbl = displayLabel || compactPathLabel(clean);
+    return `<a class="ai-ref-pill path" data-ref-type="path" data-path="${escHtml(clean)}" title="${escHtml(clean)}"><span class="ai-ref-ico">${ico}</span><span class="ai-ref-lbl">${escHtml(lbl)}</span></a>`;
+  }
+
+  function createComposerPillEl(type, item) {
+    const wrap = document.createElement('span');
+    wrap.innerHTML = type === 'conn'
+      ? buildConnPillHtml(item, { removable: true })
+      : buildSkillPillHtml(item, { removable: true });
+    const pill = wrap.firstElementChild;
+    const xBtn = pill?.querySelector('.ai-ref-x');
+    if (xBtn) {
+      xBtn.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+      xBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const next = pill.nextSibling;
+        pill.remove();
+        if (next && next.nodeType === 3 && next.nodeValue === ' ') next.remove();
+        Sound.play('tick');
+        syncInputEmptyClass();
+        updateSendButtonState();
+        refs.input?.focus();
+      });
+    }
+    return pill;
+  }
+
+  function syncInputEmptyClass() {
+    if (!refs.input) return;
+    if (AI.voice) { dictSync(AI.voice); return; }
+    if (refs.input.querySelector('.ai-ref-pill')) return;
+    const raw = (refs.input.textContent || '').replace(/[\u200B\u00A0\r\n]/g, '');
+    if (!raw && refs.input.childNodes.length) {
+      refs.input.replaceChildren();
+    }
+  }
+
+  function getComposerText() {
+    if (!refs.input) return '';
+    let out = '';
+    const walk = (node) => {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        out += (node.nodeValue || '').replace(/\u00A0/g, ' ').replace(/\u200B/g, '');
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      if (node.classList?.contains('ai-ref-pill')) {
+        out += node.dataset.token || '';
+        return;
+      }
+      if (node.nodeName === 'BR') {
+        out += '\n';
+        return;
+      }
+      const isBlock = node !== refs.input && (node.nodeName === 'DIV' || node.nodeName === 'P');
+      if (isBlock && out.length > 0 && !out.endsWith('\n')) out += '\n';
+      for (const ch of node.childNodes) walk(ch);
+    };
+    walk(refs.input);
+    return out;
+  }
+
+  function placeCaretAtEnd(el) {
+    if (!el) return;
+    const sel = window.getSelection();
+    if (!sel) return;
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    r.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+
+  function setComposerText(str) {
+    if (!refs.input) return;
+    refs.input.replaceChildren();
+    const lines = String(str || '').replace(/\r\n/g, '\n').split('\n');
+    const tokenRe = /(^|[\s(\["'])([@\/])([a-zA-Z0-9][a-zA-Z0-9._-]{0,63})(?=$|[\s.,;:!?\)\]"'])/g;
+    lines.forEach((line, li) => {
+      if (li > 0) refs.input.append(document.createElement('br'));
+      let pos = 0;
+      let m;
+      tokenRe.lastIndex = 0;
+      while ((m = tokenRe.exec(line)) !== null) {
+        const pre = m[1] || '';
+        const sigil = m[2];
+        const key = m[3];
+        const item = sigil === '@' ? findConnectorByRef(key) : findSkillByRef(key);
+        if (!item) continue;
+        const tokenStart = m.index + pre.length;
+        if (tokenStart > pos) refs.input.append(document.createTextNode(line.slice(pos, tokenStart)));
+        refs.input.append(createComposerPillEl(sigil === '@' ? 'conn' : 'skill', item));
+        pos = tokenRe.lastIndex;
+      }
+      if (pos < line.length) refs.input.append(document.createTextNode(line.slice(pos)));
+    });
+    syncInputEmptyClass();
+    updateSendButtonState();
+    placeCaretAtEnd(refs.input);
+  }
+
+  function clearComposerInput() {
+    if (!refs.input) return;
+    refs.input.replaceChildren();
+    closeMentionMenu();
+    syncInputEmptyClass();
+    updateSendButtonState();
+    saveDraftNow();
+  }
+
+  /* Rascunho por contexto: cada conversa (e a "Nova conversa" de cada projeto/agente) guarda o próprio texto. */
+  const DRAFTS_LS = 'solas.aiDrafts';
+  let draftsMap = null;
+  let draftSaveTimer = 0;
+  function drafts() {
+    if (!draftsMap) { try { draftsMap = JSON.parse(localStorage.getItem(DRAFTS_LS) || '{}') || {}; } catch { draftsMap = {}; } }
+    return draftsMap;
+  }
+  function draftKeyNow() {
+    if (AI.activeConvId) return `c:${AI.activeConvId}`;
+    if (AI.activeAgentId) return `a:${AI.activeAgentId}`;
+    return `p:${AI.activeProjectId || ''}`;
+  }
+  function saveDraftNow() {
+    clearTimeout(draftSaveTimer);
+    if (!refs.input || AI._draftKey == null) return;
+    const d = drafts();
+    const html = getComposerText().trim() ? refs.input.innerHTML : '';
+    if (html) d[AI._draftKey] = html; else delete d[AI._draftKey];
+    try { localStorage.setItem(DRAFTS_LS, JSON.stringify(d)); } catch {}
+  }
+  function saveDraftSoon() {
+    clearTimeout(draftSaveTimer);
+    draftSaveTimer = setTimeout(() => {
+      saveDraftNow();
+      if (refs.searchFilter?.value === 'draft') renderConvList();
+    }, 250);
+  }
+  function syncDraft() {
+    if (!refs.input) return;
+    const k = draftKeyNow();
+    if (k === AI._draftKey) return;
+    if (AI._draftKey != null) {
+      if (AI.voice) dictEnd(AI.voice, true); // trocou de conversa: o que foi ditado fica no rascunho dela
+      saveDraftNow();
+      if (AI.pendingAttachments.length) AI.draftAttachments.set(AI._draftKey, AI.pendingAttachments);
+      AI.pendingAttachments = AI.draftAttachments.get(k) || [];
+      AI.draftAttachments.delete(k);
+      renderAttachTray();
+    }
+    AI._draftKey = k;
+    renderQueue();
+    restoreSel(k);
+    const html = drafts()[k] || '';
+    refs.input.innerHTML = html;
+    closeMentionMenu();
+    syncInputEmptyClass();
+    updateSendButtonState();
+    if (html && document.activeElement === refs.input) placeCaretAtEnd(refs.input);
+  }
+
+  /* Modelo por contexto: conversas guardam o próprio (conv.model); cada "Nova conversa" de projeto/agente guarda o seu aqui. */
+  const SELS_LS = 'solas.aiSels';
+  let selsMap = null;
+  function sels() {
+    if (!selsMap) { try { selsMap = JSON.parse(localStorage.getItem(SELS_LS) || '{}') || {}; } catch { selsMap = {}; } }
+    return selsMap;
+  }
+  function rememberSel() {
+    const k = AI._draftKey;
+    if (k == null || k.startsWith('c:')) return;
+    sels()[k] = { a: AI.selectedAccountId, m: AI.selectedModel, e: AI.draftEffort };
+    try { localStorage.setItem(SELS_LS, JSON.stringify(selsMap)); } catch {}
+  }
+  function restoreSel(k) {
+    let a, m, e;
+    if (k.startsWith('c:')) {
+      const c = AI.activeConv;
+      if (!c || `c:${c.id}` !== k) return; // convDetail aplica quando chegar
+      a = c.accountId; m = c.model; e = c.effort;
+    } else if (k.startsWith('a:')) {
+      return; // agente aplica o próprio modelo
+    } else {
+      const s = sels()[k];
+      a = s?.a || settings.aiLastAccount; m = s?.m || settings.aiLastModel; e = s?.e || settings.aiLastEffort;
+    }
+    if (!a || !findAccount(a)) return;
+    AI.selectedAccountId = a;
+    if (m) AI.selectedModel = m;
+    if (e) AI.draftEffort = e;
+    ensureSelection();
+  }
+
+  function insertTextAtCaret(text) {
+    if (!refs.input) return;
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !refs.input.contains(sel.anchorNode)) {
+      refs.input.append(document.createTextNode(text));
+      placeCaretAtEnd(refs.input);
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    range.deleteContents();
+    const lines = String(text).replace(/\r\n/g, '\n').split('\n');
+    const frag = document.createDocumentFragment();
+    let lastNode = null;
+    lines.forEach((ln, idx) => {
+      if (idx > 0) {
+        const br = document.createElement('br');
+        frag.append(br);
+        lastNode = br;
+      }
+      if (ln) {
+        const tn = document.createTextNode(ln);
+        frag.append(tn);
+        lastNode = tn;
+      }
+    });
+    range.insertNode(frag);
+    if (lastNode) {
+      const nr = document.createRange();
+      if (lastNode.nodeType === 3) nr.setStart(lastNode, lastNode.nodeValue.length);
+      else nr.setStartAfter(lastNode);
+      nr.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nr);
+    }
+  }
+
+  function buildMentionCandidates(trigger, query) {
+    const q = normSearchText(query.trim());
+    const out = [];
+    if (trigger === '@') {
+      const all = (AI.connections || []).filter((c) => {
+        if (!q) return true;
+        const accs = (c.accounts || []).map((a) => `${a.account || ''} ${a.label || ''}`).join(' ');
+        const hay = normSearchText(`${c.name || ''} ${c.kind || ''} ${c.desc || ''} ${c.category || ''} ${accs}`);
+        return hay.includes(q);
+      });
+      const active = all.filter((c) => c.connected && c.enabled).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+      const paused = all.filter((c) => c.connected && !c.enabled).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+      const catalog = all.filter((c) => !c.connected).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+      for (const c of active) out.push({ type: 'conn', group: 'active', groupLabel: 'Conexões ativas', item: c });
+      for (const c of paused) out.push({ type: 'conn', group: 'paused', groupLabel: 'Pausadas · clique para ativar', item: c });
+      const showCatalog = q.length > 0 || (active.length + paused.length) < 5;
+      if (showCatalog) {
+        for (const c of catalog.slice(0, 8)) {
+          out.push({ type: 'conn', group: 'catalog', groupLabel: 'Disponíveis para conectar', item: c });
+        }
+      }
+    } else {
+      const all = (AI.skills || []).filter((sk) => {
+        if (!q) return true;
+        const tags = Array.isArray(sk.tags) ? sk.tags.join(' ') : '';
+        const hay = normSearchText(`${sk.name || ''} ${sk.slug || ''} ${sk.description || ''} ${sk.category || ''} ${tags}`);
+        return hay.includes(q);
+      });
+      const byRank = (a, b) => {
+        if (!!b.pinned !== !!a.pinned) return b.pinned ? 1 : -1;
+        if ((b.useCount || 0) !== (a.useCount || 0)) return (b.useCount || 0) - (a.useCount || 0);
+        return String(a.name || a.slug).localeCompare(String(b.name || b.slug));
+      };
+      const active = all.filter((s) => s.enabled).sort(byRank);
+      const paused = all.filter((s) => !s.enabled).sort(byRank);
+      const proj = (AI.projectSkills || []).filter((sk) => {
+        if (!q) return true;
+        return normSearchText(`${sk.name || ''} ${sk.slug || ''} ${sk.description || ''} ${sk.location || ''}`).includes(q);
+      }).sort((a, b) => String(a.name || a.slug).localeCompare(String(b.name || b.slug)));
+      for (const sk of proj) out.push({ type: 'skill', group: 'project', groupLabel: 'Skills deste projeto', item: sk });
+      for (const sk of active) out.push({ type: 'skill', group: 'active', groupLabel: 'Skills ativas', item: sk });
+      for (const sk of paused) out.push({ type: 'skill', group: 'paused', groupLabel: 'Pausadas · clique para ativar', item: sk });
+    }
+    return out;
+  }
+
+  function closeMentionMenu() {
+    if (AI.mention?.el) AI.mention.el.remove();
+    AI.mention = null;
+  }
+
+  function setMentionActive(idx, { scroll = false } = {}) {
+    if (!AI.mention || !AI.mention.items.length) return;
+    const len = AI.mention.items.length;
+    const next = ((idx % len) + len) % len;
+    AI.mention.activeIdx = next;
+    const btns = AI.mention.el?.querySelectorAll('.ai-mention-item') || [];
+    btns.forEach((b, i) => b.classList.toggle('active', i === next));
+    if (scroll && btns[next]) btns[next].scrollIntoView({ block: 'nearest' });
+  }
+
+  function selectMentionItem(entry) {
+    const m = AI.mention;
+    if (!m || !entry) return;
+    const { anchorNode, startOffset, endOffset } = m;
+    closeMentionMenu();
+
+    if (entry.type === 'conn' && !entry.item.connected) {
+      if (anchorNode && anchorNode.isConnected) {
+        const val = anchorNode.nodeValue || '';
+        anchorNode.nodeValue = val.slice(0, startOffset) + val.slice(endOffset);
+        syncInputEmptyClass();
+        updateSendButtonState();
+      }
+      openConnSheet(entry.item.kind);
+      return;
+    }
+
+    if (entry.type === 'conn') {
+      const c = entry.item;
+      if (!c.enabled) {
+        c.enabled = true;
+        aiSend('toggleConnector', { kind: c.kind, enabled: true });
+        renderConnectionsNav();
+        toast(`${c.name} ativado`);
+      }
+    } else {
+      const sk = entry.item;
+      if (!sk.enabled) {
+        sk.enabled = true;
+        aiSend('toggleSkill', { skillId: sk.id, enabled: true });
+        renderSkillsNav();
+        toast(`Skill "${sk.name}" ativada`);
+      }
+    }
+
+    if (anchorNode && anchorNode.isConnected && refs.input?.contains(anchorNode)) {
+      const val = anchorNode.nodeValue || '';
+      const before = val.slice(0, startOffset);
+      const after = val.slice(endOffset);
+      const pill = createComposerPillEl(entry.type, entry.item);
+      const parent = anchorNode.parentNode;
+      const trailText = /^\s/.test(after) ? after : (' ' + after);
+      const trailNode = document.createTextNode(trailText);
+
+      if (before) {
+        anchorNode.nodeValue = before;
+        parent.insertBefore(pill, anchorNode.nextSibling);
+        parent.insertBefore(trailNode, pill.nextSibling);
+      } else {
+        parent.insertBefore(pill, anchorNode);
+        parent.insertBefore(trailNode, anchorNode);
+        anchorNode.remove();
+      }
+
+      const sel = window.getSelection();
+      if (sel) {
+        const r = document.createRange();
+        r.setStart(trailNode, /^\s/.test(after) ? 1 : 1);
+        r.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(r);
+      }
+    } else if (refs.input) {
+      const pill = createComposerPillEl(entry.type, entry.item);
+      const trailNode = document.createTextNode(' ');
+      refs.input.append(pill, trailNode);
+      placeCaretAtEnd(refs.input);
+    }
+
+    Sound.play('click');
+    refs.input?.focus();
+    syncInputEmptyClass();
+    updateSendButtonState();
+  }
+
+  function renderMentionMenu() {
+    const m = AI.mention;
+    if (!m || !refs.composer) return;
+    if (!m.el) {
+      m.el = h('div.ai-mention-pop');
+      document.body.append(m.el);
+    }
+    const pop = m.el;
+    pop.replaceChildren();
+
+    const isConn = m.trigger === '@';
+    const items = m.items;
+    if (m.activeIdx >= items.length) m.activeIdx = 0;
+
+    const hd = h('div.ai-mention-hd', null,
+      h(`span.ai-mention-tag${isConn ? '.conn' : '.skill'}`, null,
+        svg(isConn ? ICONS.plug : ICONS.zap),
+        h('span', null, isConn ? 'Conexões' : 'Skills'),
+      ),
+      m.query ? h('span.ai-mention-q', null, `${m.trigger}${m.query}`) : null,
+      h('span.ai-mention-cnt', null, `${items.length}`),
+      h('span.ai-mention-hints', null,
+        h('kbd', null, '↑↓'),
+        h('kbd', null, '↵'),
+        h('kbd', null, 'Esc'),
+      ),
+    );
+    pop.append(hd);
+
+    const list = h('div.ai-mention-list');
+    if (!items.length) {
+      list.append(
+        h('div.ai-mention-empty', null,
+          isConn
+            ? (m.query ? `Nenhuma conexão encontrada para "${m.query}"` : 'Nenhuma conexão disponível')
+            : (m.query ? `Nenhuma skill encontrada para "${m.query}"` : 'Nenhuma skill criada ainda'),
+        ),
+      );
+    } else {
+      let lastGroup = '';
+      items.forEach((entry, idx) => {
+        if (entry.group !== lastGroup) {
+          lastGroup = entry.group;
+          list.append(h('div.ai-mention-sec', null, entry.groupLabel));
+        }
+        if (entry.type === 'conn') {
+          const c = entry.item;
+          const col = connColorFor(c.kind);
+          const neutral = connNeutralFor(c.kind) ? '1' : '0';
+          const icoWrap = h('div.ai-mention-ico.conn', {
+            dataset: { neutral },
+            style: `--ref-c:${col}`,
+          });
+          icoWrap.innerHTML = connIconHtmlFor(c.kind, c.name);
+          const accSub = (c.accounts || []).map((a) => a.account || a.label).filter(Boolean).join(', ');
+          const sub = accSub || c.desc || '';
+          const badge = c.connected
+            ? (c.enabled
+                ? h('span.ai-mention-badge.ok', null, h('i'), h('span', null, 'Ativo'))
+                : h('span.ai-mention-badge.warn', null, h('span', null, 'Ativar')))
+            : h('span.ai-mention-badge.cat', null, h('span', null, 'Conectar'));
+
+          const row = h(`button.ai-mention-item${idx === m.activeIdx ? '.active' : ''}`, {
+            type: 'button',
+            onmousedown: (e) => e.preventDefault(),
+            onmouseenter: () => setMentionActive(idx),
+            onclick: () => selectMentionItem(entry),
+          },
+            icoWrap,
+            h('div.ai-mention-meta', null,
+              h('div.ai-mention-top', null,
+                h('span.ai-mention-name', null, c.name || c.kind),
+                h('span.ai-mention-tok', null, `@${c.kind}`),
+              ),
+              sub ? h('div.ai-mention-sub', null, sub) : null,
+            ),
+            badge,
+          );
+          list.append(row);
+        } else {
+          const sk = entry.item;
+          const col = skillColorFor(sk);
+          const icoWrap = h('div.ai-mention-ico.skill', { style: `--ref-c:${col}` });
+          icoWrap.innerHTML = skillIconMarkup(sk);
+          const modeLabel = sk.project ? 'Projeto' : !sk.enabled ? 'Ativar' : (sk.activation === 'always' ? 'Sempre' : (sk.activation === 'manual' ? 'Manual' : 'Auto'));
+          const badgeCls = sk.project ? '.proj' : !sk.enabled ? '.warn' : (sk.activation === 'always' ? '.ok' : '');
+          const skSub = sk.project ? (sk.description || sk.displayPath) : sk.description;
+          const row = h(`button.ai-mention-item${idx === m.activeIdx ? '.active' : ''}`, {
+            type: 'button',
+            onmousedown: (e) => e.preventDefault(),
+            onmouseenter: () => setMentionActive(idx),
+            onclick: () => selectMentionItem(entry),
+          },
+            icoWrap,
+            h('div.ai-mention-meta', null,
+              h('div.ai-mention-top', null,
+                h('span.ai-mention-name', null, sk.name || sk.slug),
+                h('span.ai-mention-tok', null, `/${sk.slug}`),
+              ),
+              skSub ? h('div.ai-mention-sub', { title: sk.project ? sk.displayPath : null }, skSub) : null,
+            ),
+            h(`span.ai-mention-badge${badgeCls}`, null,
+              sk.enabled && sk.activation === 'always' ? h('i') : null,
+              h('span', null, modeLabel),
+            ),
+          );
+          list.append(row);
+        }
+      });
+    }
+    pop.append(list);
+
+    const cr = refs.composer.getBoundingClientRect();
+    const w = Math.min(460, Math.max(280, cr.width));
+    pop.style.width = w + 'px';
+    pop.style.left = clamp(cr.left, 12, innerWidth - w - 12) + 'px';
+    pop.style.bottom = Math.max(12, innerHeight - cr.top + 8) + 'px';
+  }
+
+  function checkMentionTrigger() {
+    if (!refs.input || AI.view !== 'chat') { closeMentionMenu(); return; }
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !sel.isCollapsed) { closeMentionMenu(); return; }
+    const range = sel.getRangeAt(0);
+    const node = range.startContainer;
+    if (!node || node.nodeType !== 3 || !refs.input.contains(node)) { closeMentionMenu(); return; }
+
+    const before = (node.nodeValue || '').slice(0, range.startOffset);
+    const m = before.match(/(^|[\s(\["'])([@\/])([^\s@\/]*)$/);
+    if (!m) { closeMentionMenu(); return; }
+
+    const pre = m[1] || '';
+    const trigger = m[2];
+    const query = m[3] || '';
+    const startOffset = range.startOffset - 1 - query.length;
+    if (startOffset === 0 && !pre) {
+      const prev = node.previousSibling;
+      const prevOk = !prev
+        || prev.nodeName === 'BR'
+        || prev.classList?.contains('ai-ref-pill')
+        || (prev.nodeType === 3 && /[\s(\["']$/.test(prev.nodeValue || ''));
+      if (!prevOk) { closeMentionMenu(); return; }
+    }
+
+    if (trigger === '/') requestProjectSkills();
+    const items = buildMentionCandidates(trigger, query);
+    const prevEl = AI.mention?.el || null;
+    const sameMode = AI.mention && AI.mention.trigger === trigger && AI.mention.query === query;
+    AI.mention = {
+      el: prevEl,
+      trigger,
+      query,
+      anchorNode: node,
+      startOffset,
+      endOffset: range.startOffset,
+      items,
+      activeIdx: sameMode ? AI.mention.activeIdx : 0,
+    };
+    renderMentionMenu();
+  }
+
+  function pillBeforeCaret(sel) {
+    if (!sel || !sel.rangeCount || !sel.isCollapsed) return null;
+    const r = sel.getRangeAt(0);
+    const c = r.startContainer;
+    if (!refs.input?.contains(c)) return null;
+    if (c.nodeType === 3 && r.startOffset === 0) {
+      const p = c.previousSibling;
+      return p && p.nodeType === 1 && p.classList.contains('ai-ref-pill') ? p : null;
+    }
+    if (c.nodeType === 1 && r.startOffset > 0) {
+      const p = c.childNodes[r.startOffset - 1];
+      return p && p.nodeType === 1 && p.classList.contains('ai-ref-pill') ? p : null;
+    }
+    return null;
+  }
+
+  function handleComposerKeydown(e) {
+    if (AI.mention) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setMentionActive((AI.mention.activeIdx || 0) + 1, { scroll: true });
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setMentionActive((AI.mention.activeIdx || 0) - 1, { scroll: true });
+        return;
+      }
+      if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+        const entry = AI.mention.items[AI.mention.activeIdx];
+        if (entry) {
+          e.preventDefault();
+          selectMentionItem(entry);
+          return;
+        }
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMentionMenu();
+        return;
+      }
+    }
+    if (e.key === 'Backspace') {
+      const pill = pillBeforeCaret(window.getSelection());
+      if (pill) {
+        e.preventDefault();
+        pill.remove();
+        Sound.play('tick');
+        syncInputEmptyClass();
+        updateSendButtonState();
+        checkMentionTrigger();
+        return;
+      }
+    }
+    if (e.key === 'Escape' && AI.voice) {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelVoice();
+      return;
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      if (!e.repeat) handleSubmit();
+    }
+  }
+
+  function resolveInlineRefTokens(str, stash) {
+    let s = String(str || '');
+    // Citações ["path"] ou ['path'] (fora de links Markdown [...](...))
+    s = s.replace(/\[(["'])([^"'\n]{1,320})\1\](?!\()/g, (full, _q, inner) => {
+      const t = inner.trim();
+      const skByPath = findSkillByPath(t) || (t.startsWith('/') ? findSkillByRef(t.slice(1)) : null);
+      if (skByPath) return stash(buildSkillPillHtml(skByPath, { path: looksLikePath(t) ? t : '' }));
+      if (t.startsWith('@')) {
+        const c = findConnectorByRef(t.slice(1));
+        if (c) return stash(buildConnPillHtml(c));
+      }
+      if (looksLikePath(t)) return stash(buildPathPillHtml(t));
+      return full;
+    });
+    // Menções @conector
+    s = s.replace(/(^|[\s(\["'«:—])@([a-zA-Z0-9][a-zA-Z0-9._-]{0,63})(?=$|[\s.,;:!?\)\]"'»—])/g, (full, pre, ref) => {
+      const c = findConnectorByRef(ref);
+      return c ? pre + stash(buildConnPillHtml(c)) : full;
+    });
+    // Invocações /skill
+    s = s.replace(/(^|[\s(\["'«:—])\/([a-zA-Z0-9][a-zA-Z0-9_-]{1,63})(?=$|[\s.,;:!?\)\]"'»—])/g, (full, pre, ref) => {
+      const sk = findSkillByRef(ref);
+      return sk ? pre + stash(buildSkillPillHtml(sk)) : full;
+    });
+    return s;
+  }
+
+  function renderUserBubbleHtml(raw) {
+    const tokens = [];
+    const stash = (html) => `\x00U${tokens.push(html) - 1}\x00`;
+    let s = resolveInlineRefTokens(raw, stash);
+    s = escHtml(s);
+    return s.replace(/\x00U(\d+)\x00/g, (_, i) => tokens[Number(i)]);
+  }
+
+  function resolveRefFilePath(rawPath) {
+    const p = normalizeLocalPath(rawPath);
+    if (isAbsoluteWinPath(p)) return p;
+    const base = effectiveCwd();
+    if (base) return base.replace(/[\\\/]+$/, '') + '\\' + p.replace(/^[\\\/]+/, '').replace(/\//g, '\\');
+    return p;
+  }
+
+  function wireRefPillInteractions(root) {
+    if (!root) return;
+    for (const el of root.querySelectorAll('.ai-ref-pill[data-ref-type="conn"]')) {
+      el.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const kind = el.dataset.connKind || '';
+        if (findConnectorByRef(kind)) {
+          Sound.play('click');
+          openConnSheet(kind);
+        }
+      });
+    }
+    for (const el of root.querySelectorAll('.ai-ref-pill[data-ref-type="skill"]')) {
+      el.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const sk = (AI.skills || []).find((s) => s.id === el.dataset.skillId) || findSkillByRef(el.dataset.skillSlug || '');
+        if (sk?.project) {
+          // Skill de projeto: abre no leitor lateral (ou no app padrão se não suportado)
+          Sound.play('click');
+          if (sk.path) openFileOrExternal(sk.path);
+        } else if (sk) {
+          Sound.play('click');
+          openSkillModal({ skill: sk });
+        } else if (el.dataset.path) {
+          openFileOrExternal(resolveRefFilePath(el.dataset.path));
+        }
+      });
+    }
+    for (const el of root.querySelectorAll('.ai-ref-pill[data-ref-type="path"]')) {
+      el.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const resolved = resolveRefFilePath(el.dataset.path || '');
+        if (resolved) openFileOrExternal(resolved);
+      });
+      el.addEventListener('contextmenu', (e) => {
+        const resolved = resolveRefFilePath(el.dataset.path || '');
+        if (!resolved) return;
+        e.preventDefault();
+        closeCtx();
+        const canRead = typeof AiReader !== 'undefined' && AiReader.canOpen(resolved);
+        placeCtx(h('div.ai-ctx', null,
+          canRead
+            ? h('button.ai-ctx-item', { onclick: () => { closeCtx(); AiReader.open(resolved, { reload: true }); } },
+                svg(ICONS.eye), h('span', null, 'Abrir no leitor'))
+            : null,
+          h('button.ai-ctx-item', { onclick: () => { closeCtx(); send({ t: 'openPath', path: resolved }); } },
+            svg(ICONS.externalLink), h('span', null, canRead ? 'Abrir no app padrão' : 'Abrir arquivo')),
+          h('button.ai-ctx-item', { onclick: () => { closeCtx(); send({ t: 'revealPath', path: resolved }); } },
+            svg(ICONS.folder), h('span', null, 'Mostrar na pasta')),
+        ), e.clientX, e.clientY);
+      });
+    }
   }
 
   /* ───────────────────────────── Markdown Seguro (imagens inline + links web + arquivos locais) ───────────────────────────── */
@@ -7093,9 +11527,55 @@ void main() {
   }
 
   function makeMdImgSlotHtml(altRaw, targetRaw) {
-    const res = resolveImageTarget(targetRaw);
+    const res = resolveMediaTarget(targetRaw);
     if (!res) return null;
+    const ext = String(res.src || '').split(/[?#]/)[0].split('.').pop().toLowerCase();
+    if (typeof AiRich !== 'undefined') {
+      if (AiRich.isAudioExt(ext) || /^data:audio\//i.test(res.src)) {
+        const key = 'aud_' + AiRich.hashStr(res.src);
+        const payload = JSON.stringify({ src: res.src, caption: altRaw || '' });
+        return `<div class="ai-rich-slot" data-kind="audio" data-rich-key="${escHtml(key)}" data-payload="${escHtml(payload)}"></div>`;
+      }
+      if (AiRich.isVideoExt(ext) || /^data:video\//i.test(res.src)) {
+        const key = 'vid_' + AiRich.hashStr(res.src);
+        const payload = JSON.stringify({ src: res.src, caption: altRaw || '' });
+        return `<div class="ai-rich-slot" data-kind="video" data-rich-key="${escHtml(key)}" data-payload="${escHtml(payload)}"></div>`;
+      }
+      if (AiRich.isModel3DExt(ext)) {
+        const key = 'm3d_' + AiRich.hashStr(res.src);
+        const payload = JSON.stringify({ src: res.src, title: altRaw || '' });
+        return `<div class="ai-rich-slot" data-kind="3d" data-rich-key="${escHtml(key)}" data-payload="${escHtml(payload)}"></div>`;
+      }
+    }
     return `<span class="ai-md-img-slot" data-source="${escHtml(res.source)}" data-src="${escHtml(res.src)}" data-alt="${escHtml(altRaw || '')}"></span>`;
+  }
+
+  function splitMdTableRow(row) {
+    let s = String(row || '').trim();
+    if (s.startsWith('|')) s = s.slice(1);
+    if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+    const cells = [];
+    let cur = '', inCode = false;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch === '\\' && s[i + 1] === '|' && !inCode) { cur += '|'; i++; continue; }
+      if (ch === '`') inCode = !inCode;
+      if (ch === '|' && !inCode) { cells.push(cur.trim()); cur = ''; }
+      else cur += ch;
+    }
+    cells.push(cur.trim());
+    return cells;
+  }
+
+  function parseTableAlignments(sepLine) {
+    return splitMdTableRow(sepLine).map((cell) => {
+      const c = cell.trim();
+      const left = c.startsWith(':');
+      const right = c.endsWith(':');
+      if (left && right) return 'center';
+      if (right) return 'right';
+      return 'left';
+    });
   }
 
   function parseStandaloneImagesLine(line) {
@@ -7120,8 +11600,19 @@ void main() {
     const tokens = [];
     const stash = (html) => `\x00T${tokens.push(html) - 1}\x00`;
 
-    // 1. Código inline primeiro (protege conteúdo bruto)
-    s = s.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code>${escHtml(code)}</code>`));
+    // 1. Código inline primeiro (protege conteúdo bruto, exceto tokens exatos @conector e /skill)
+    s = s.replace(/`([^`\n]+)`/g, (_, code) => {
+      const trimmed = code.trim();
+      if (/^@([a-zA-Z0-9][a-zA-Z0-9._-]{0,63})$/.test(trimmed)) {
+        const c = findConnectorByRef(trimmed.slice(1));
+        if (c) return stash(buildConnPillHtml(c));
+      }
+      if (/^\/([a-zA-Z0-9][a-zA-Z0-9_-]{1,63})$/.test(trimmed)) {
+        const sk = findSkillByRef(trimmed.slice(1));
+        if (sk) return stash(buildSkillPillHtml(sk));
+      }
+      return stash(`<code>${escHtml(code)}</code>`);
+    });
 
     // 2. Imagens Markdown: ![alt](url_ou_caminho_local) ou ![alt](<caminho com espacos>)
     s = s.replace(/!\[([^\]]*)\]\((<[^>\n]+>|[^)\n]+)\)/g, (full, alt, target) => {
@@ -7137,12 +11628,17 @@ void main() {
       }
       const localPath = normalizeLocalPath(target);
       if (isAbsoluteWinPath(localPath)) {
+        const sk = findSkillByPath(localPath);
+        if (sk) return stash(buildSkillPillHtml(sk, { path: localPath }));
         return stash(`<a class="ai-file-link" data-path="${escHtml(localPath)}" title="${escHtml(localPath)}">${ICONS.fileText}<span>${escHtml(label)}</span></a>`);
       }
       return escHtml(label);
     });
 
-    // 4. Escapa o restante do texto e aplica formatação tipográfica
+    // 4. Citações ["path"], @conector e /skill (antes de escHtml/ênfase para proteger hífens e underscores)
+    s = resolveInlineRefTokens(s, stash);
+
+    // 5. Escapa o restante do texto e aplica formatação tipográfica
     s = escHtml(s);
     s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
     s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
@@ -7155,11 +11651,11 @@ void main() {
   function renderMarkdown(md) {
     const src = String(md || '').replace(/\r\n/g, '\n');
     const blocks = [];
-    const fenceRe = /```([^\n`]*)\n([\s\S]*?)(?:```|$)/g;
+    const fenceRe = /```([^\n`]*)\n([\s\S]*?)(```|$)/g;
     let lastIdx = 0, m;
     while ((m = fenceRe.exec(src)) !== null) {
       if (m.index > lastIdx) blocks.push({ type: 'text', text: src.slice(lastIdx, m.index) });
-      blocks.push({ type: 'code', lang: (m[1] || '').trim(), code: m[2].replace(/\n$/, '') });
+      blocks.push({ type: 'code', lang: (m[1] || '').trim(), code: m[2].replace(/\n$/, ''), closed: m[3] === '```' });
       lastIdx = fenceRe.lastIndex;
     }
     if (lastIdx < src.length) blocks.push({ type: 'text', text: src.slice(lastIdx) });
@@ -7167,6 +11663,44 @@ void main() {
     let html = '';
     for (const blk of blocks) {
       if (blk.type === 'code') {
+        const langL = (blk.lang || '').toLowerCase();
+        if (langL === 'solas-thread') {
+          if (!blk.closed) { html += `<div class="ai-3d-skel"><span class="ai-spinner"></span><span>Preparando thread…</span></div>`; continue; }
+          try {
+            const parsed = JSON.parse(blk.code);
+            const key = typeof AiRich !== 'undefined' ? AiRich.hashStr(blk.code) : String(blk.code.length);
+            html += `<div class="ai-thread-slot" data-key="${escHtml(String(key))}" data-payload="${escHtml(JSON.stringify(parsed))}"></div>`;
+            continue;
+          } catch { /* JSON inválido: mostra como código */ }
+        }
+        if (typeof AiRich !== 'undefined' && ['solas-3d', '3d', 'solas-audio', 'solas-video', 'solas-table', 'csv', 'tsv'].includes(langL)) {
+          if (!blk.closed) {
+            const lbl = (langL === 'solas-3d' || langL === '3d') ? 'Preparando cena 3D…'
+              : langL === 'solas-audio' ? 'Preparando áudio…'
+              : langL === 'solas-video' ? 'Preparando vídeo…'
+              : 'Preparando planilha…';
+            html += `<div class="ai-3d-skel"><span class="ai-spinner"></span><span>${lbl}</span></div>`;
+            continue;
+          }
+          if (langL === 'csv' || langL === 'tsv') {
+            const key = 'tbl_' + AiRich.hashStr(blk.code);
+            const payload = JSON.stringify({ raw: blk.code, sep: langL === 'tsv' ? '\t' : null, title: langL.toUpperCase() });
+            html += `<div class="ai-rich-slot" data-kind="table" data-rich-key="${escHtml(key)}" data-payload="${escHtml(payload)}"></div>`;
+            continue;
+          }
+          try {
+            const parsed = JSON.parse(blk.code);
+            const kind = (langL === 'solas-3d' || langL === '3d') ? '3d'
+              : langL === 'solas-audio' ? 'audio'
+              : langL === 'solas-video' ? 'video'
+              : 'table';
+            const key = `${kind}_${AiRich.hashStr(blk.code)}`;
+            html += `<div class="ai-rich-slot" data-kind="${kind}" data-rich-key="${escHtml(key)}" data-payload="${escHtml(JSON.stringify(parsed))}"></div>`;
+            continue;
+          } catch {
+            // Se JSON inválido, cai no bloco de código normal para o usuário ver o conteúdo
+          }
+        }
         html += `<div class="ai-codeblock"><div class="ai-code-head"><span>${escHtml(blk.lang || 'código')}</span><button type="button" class="ai-code-copy">${ICONS.copy}<span>Copiar</span></button></div><pre><code class="ai-code-body">${escHtml(blk.code)}</code></pre></div>`;
         continue;
       }
@@ -7177,20 +11711,25 @@ void main() {
         const line = lines[i];
         if (!line.trim()) { i++; continue; }
 
-        // Linhas dedicadas de imagens Markdown consecutivas viram uma galeria limpa
+        // Linhas dedicadas de imagens/mídia Markdown consecutivas
         const imgRun = parseStandaloneImagesLine(line);
         if (imgRun) {
+          const isAllImg = imgRun.every((s) => s.includes('ai-md-img-slot'));
+          if (!isAllImg) {
+            html += imgRun.join('');
+            i++;
+            continue;
+          }
           const slots = [...imgRun];
           i++;
           while (i < lines.length) {
             if (!lines[i].trim()) {
-              // Se houver outra linha de imagem logo após linha em branco, agrupa na mesma galeria
               const nextImg = i + 1 < lines.length ? parseStandaloneImagesLine(lines[i + 1]) : null;
-              if (nextImg) { i++; continue; }
+              if (nextImg && nextImg.every((s) => s.includes('ai-md-img-slot'))) { i++; continue; }
               break;
             }
             const more = parseStandaloneImagesLine(lines[i]);
-            if (!more) break;
+            if (!more || !more.every((s) => s.includes('ai-md-img-slot'))) break;
             slots.push(...more);
             i++;
           }
@@ -7199,7 +11738,7 @@ void main() {
           continue;
         }
 
-        const hm = line.match(/^(#{1,4})\s+(.+)$/);
+        const hm = line.match(/^(#{1,6})\s+(.+)$/);
         if (hm) { html += `<h${hm[1].length}>${renderInline(hm[2])}</h${hm[1].length}>`; i++; continue; }
 
         if (/^(\s*[-*_]\s*){3,}$/.test(line)) { html += '<hr>'; i++; continue; }
@@ -7207,24 +11746,44 @@ void main() {
         if (line.startsWith('>')) {
           const qLines = [];
           while (i < lines.length && lines[i].startsWith('>')) { qLines.push(lines[i].replace(/^>\s?/, '')); i++; }
-          html += `<blockquote>${qLines.map(renderInline).join('<br>')}</blockquote>`;
+          const cm = qLines[0]?.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i);
+          if (cm) {
+            const kind = cm[1].toLowerCase();
+            const titles = { note: 'Nota', tip: 'Dica', important: 'Importante', warning: 'Atenção', caution: 'Cuidado' };
+            const bodyLines = cm[2] ? [cm[2], ...qLines.slice(1)] : qLines.slice(1);
+            html += `<div class="ai-callout ${kind}"><div class="ai-callout-hd">${titles[kind] || cm[1]}</div><div class="ai-callout-body">${bodyLines.map(renderInline).join('<br>')}</div></div>`;
+          } else {
+            html += `<blockquote>${qLines.map(renderInline).join('<br>')}</blockquote>`;
+          }
           continue;
         }
 
         if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
-          const splitRow = (r) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
-          const headers = splitRow(line);
+          const headers = splitMdTableRow(line);
+          const aligns = parseTableAlignments(lines[i + 1]);
           i += 2;
           const rows = [];
-          while (i < lines.length && lines[i].includes('|') && lines[i].trim()) { rows.push(splitRow(lines[i])); i++; }
-          html += `<div class="ai-md-table-wrap"><table><thead><tr>${headers.map((c) => `<th>${renderInline(c)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${renderInline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+          while (i < lines.length && lines[i].includes('|') && lines[i].trim()) { rows.push(splitMdTableRow(lines[i])); i++; }
+          const thHtml = headers.map((c, ci) => `<th${aligns[ci] && aligns[ci] !== 'left' ? ` style="text-align:${aligns[ci]}"` : ''}>${renderInline(c)}</th>`).join('');
+          const tbHtml = rows.map((r) => `<tr>${headers.map((_, ci) => `<td${aligns[ci] && aligns[ci] !== 'left' ? ` style="text-align:${aligns[ci]}"` : ''}>${renderInline(r[ci] ?? '')}</td>`).join('')}</tr>`).join('');
+          html += `<div class="ai-md-table-wrap"><table><thead><tr>${thHtml}</tr></thead><tbody>${tbHtml}</tbody></table></div>`;
           continue;
         }
 
         if (/^\s*[-*+]\s+/.test(line)) {
           const items = [];
           while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) { items.push(lines[i].replace(/^\s*[-*+]\s+/, '')); i++; }
-          html += `<ul>${items.map((it) => `<li>${renderInline(it)}</li>`).join('')}</ul>`;
+          const isTaskList = items.some((it) => /^\[[ xX]\]\s+/.test(it));
+          if (isTaskList) {
+            html += `<ul class="ai-task-list">${items.map((it) => {
+              const tm = it.match(/^\[([ xX])\]\s+([\s\S]+)$/);
+              if (!tm) return `<li>${renderInline(it)}</li>`;
+              const done = tm[1].toLowerCase() === 'x';
+              return `<li class="ai-task-item${done ? ' done' : ''}"><span class="ai-task-box">${done ? ICONS.check : ''}</span><span class="ai-task-txt">${renderInline(tm[2])}</span></li>`;
+            }).join('')}</ul>`;
+          } else {
+            html += `<ul>${items.map((it) => `<li>${renderInline(it)}</li>`).join('')}</ul>`;
+          }
           continue;
         }
 
@@ -7236,10 +11795,15 @@ void main() {
         }
 
         const pLines = [];
-        while (i < lines.length && lines[i].trim() && !/^(#{1,4}\s|>|\s*[-*+]\s|\s*\d+\.\s)/.test(lines[i]) && !parseStandaloneImagesLine(lines[i])) {
+        while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|>|\s*[-*+]\s|\s*\d+\.\s)/.test(lines[i]) && !parseStandaloneImagesLine(lines[i])) {
           pLines.push(lines[i]); i++;
         }
-        html += `<p>${pLines.map(renderInline).join('<br>')}</p>`;
+        if (!pLines.length) {
+          html += `<p>${renderInline(lines[i])}</p>`;
+          i++;
+        } else {
+          html += `<p>${pLines.map(renderInline).join('<br>')}</p>`;
+        }
       }
     }
     return html;
@@ -7269,6 +11833,12 @@ void main() {
       });
     }
 
+    hydrateThreadCards(root);
+    if (typeof AiRich !== 'undefined') {
+      AiRich.hydrateRoot(root, { resolveMedia: resolveMediaTarget });
+    }
+    wireRefPillInteractions(root);
+
     for (const a of root.querySelectorAll('a[data-href]')) {
       a.addEventListener('click', (e) => {
         e.preventDefault();
@@ -7278,7 +11848,24 @@ void main() {
     for (const a of root.querySelectorAll('a[data-path]')) {
       a.addEventListener('click', (e) => {
         e.preventDefault();
-        if (a.dataset.path) send({ t: 'openPath', path: a.dataset.path });
+        if (a.dataset.path) openFileOrExternal(a.dataset.path);
+      });
+      a.addEventListener('contextmenu', (e) => {
+        const p = a.dataset.path;
+        if (!p) return;
+        e.preventDefault();
+        closeCtx();
+        const canRead = typeof AiReader !== 'undefined' && AiReader.canOpen(p);
+        placeCtx(h('div.ai-ctx', null,
+          canRead
+            ? h('button.ai-ctx-item', { onclick: () => { closeCtx(); AiReader.open(p, { reload: true }); } },
+                svg(ICONS.eye), h('span', null, 'Abrir no leitor'))
+            : null,
+          h('button.ai-ctx-item', { onclick: () => { closeCtx(); send({ t: 'openPath', path: p }); } },
+            svg(ICONS.externalLink), h('span', null, canRead ? 'Abrir no app padrão' : 'Abrir arquivo')),
+          h('button.ai-ctx-item', { onclick: () => { closeCtx(); send({ t: 'revealPath', path: p }); } },
+            svg(ICONS.folder), h('span', null, 'Mostrar na pasta')),
+        ), e.clientX, e.clientY);
       });
     }
     for (const btn of root.querySelectorAll('.ai-code-copy')) {
@@ -7296,6 +11883,7 @@ void main() {
   /* ───────────────────────────── Eventos IPC ───────────────────────────── */
 
   function recv(ev, d) {
+    if (Radar.recv(ev, d)) return;
     switch (ev) {
       case 'defaultCwd':
         AI.defaultCwd = d.cwd || '';
@@ -7303,13 +11891,33 @@ void main() {
         break;
 
       case 'accounts':
+        const previousLocal = AI.accounts.find(a => a.provider === 'lmstudio');
         AI.accounts = Array.isArray(d.accounts) ? d.accounts : [];
+        const localChanged = JSON.stringify(previousLocal?.models) !== JSON.stringify(AI.accounts.find(a => a.provider === 'lmstudio')?.models);
+        refreshThreadCards();
+        if (Array.isArray(d.rotationDisabled)) {
+          AI.rotationDisabled = new Set(d.rotationDisabled);
+        }
         ensureSelection();
         if (AI.shellBuilt) {
           renderQuotaDock();
           renderComposerBar();
           if (!AI.activeConv?.messages?.length) renderFeed();
           if (AI.modalEl) renderAccountsModalBody();
+          if (localChanged && AI.popoverKind === 'model') {
+            closePopover();
+            if (refs.modelBtn && connectedAccounts().length) toggleModelPicker(refs.modelBtn);
+          }
+          if (AI.popoverKind === 'quota' && AI.popoverEl?.dataset.poolId) {
+            const pid = AI.popoverEl.dataset.poolId;
+            const prov = AI.popoverEl.dataset.provider || '';
+            const anchor = refs.gaugeStrip?.querySelector(`.ai-gauge-item[data-group="${pid}"]`);
+            const accs = AI.accounts.filter((a) => a.provider === prov && a.poolId === pid);
+            closePopover();
+            if (anchor && accs.length > 1) {
+              openQuotaPopover({ provider: prov, poolId: pid, accounts: accs }, anchor);
+            }
+          }
         }
         renderRailButton();
         break;
@@ -7322,19 +11930,34 @@ void main() {
         }
         break;
 
-      case 'authProgress':
+      case 'authProgress': {
+        const prevOpened = AI.authLive?._openedUrl || '';
+        const nextUrl = d.url || AI.authLive?.url || '';
+        const shouldOpen = !!(d.url && d.url !== prevOpened && typeof newTab === 'function');
         AI.authLive = {
           ...(AI.authLive || {}),
           accountId: d.accountId || AI.authLive?.accountId || '',
           provider: d.provider || AI.authLive?.provider || 'claude',
           stage: d.stage || AI.authLive?.stage || 'waiting',
           msg: d.msg || AI.authLive?.msg || 'Aguardando login…',
-          url: d.url || AI.authLive?.url || '',
+          url: nextUrl,
           deviceCode: d.deviceCode || AI.authLive?.deviceCode || '',
+          _openedUrl: shouldOpen ? d.url : prevOpened,
         };
+        if (shouldOpen) {
+          newTab(d.url);
+          if (AI.open && !isDocked()) {
+            AI._reopenAfterAuth = true;
+            close({ silent: true });
+            toast(`Conclua o login do ${providerTitle(AI.authLive.provider)} na aba aberta`);
+            renderRailButton();
+            break;
+          }
+        }
         if (AI.modalEl) renderAccountsModalBody();
         renderRailButton();
         break;
+      }
 
       case 'authDone':
         AI.authLive = null;
@@ -7345,18 +11968,24 @@ void main() {
           if (acc) selectAccountAndModel(acc.id, acc.models?.[0]?.id || '');
         }
         aiSend('detectSystem');
+        if (AI._reopenAfterAuth) {
+          AI._reopenAfterAuth = false;
+          if (!AI.open) open();
+        }
         if (AI.modalEl) renderAccountsModalBody();
         renderRailButton();
         break;
 
       case 'authCancelled':
         AI.authLive = null;
+        AI._reopenAfterAuth = false;
         if (AI.modalEl) renderAccountsModalBody();
         renderRailButton();
         break;
 
       case 'authError':
         AI.authLive = null;
+        AI._reopenAfterAuth = false;
         Sound.play('error');
         toast(d.msg || 'Erro ao autenticar');
         if (AI.modalEl) renderAccountsModalBody();
@@ -7403,16 +12032,77 @@ void main() {
 
       case 'conversations':
         AI.conversations = Array.isArray(d.conversations) ? d.conversations : [];
+        refreshThreadCards();
         if (AI.shellBuilt) renderConvList();
         break;
 
+      case 'queue':
+        if (d.items?.length) AI.queues.set(d.convId, d.items);
+        else AI.queues.delete(d.convId);
+        if (AI.activeConvId === d.convId) renderQueue();
+        if (refs.searchFilter?.value === 'queued') renderConvList();
+        break;
+      case 'queueEdit':
+        if (d.item) editQueuedMessage(d.convId, d.item);
+        break;
+      case 'questions':
+        syncQuestions(d.items || []);
+        break;
+
+      case 'openAgent':
+        if (findAgent(d.agentId)) { open(); openAgentDm(d.agentId); }
+        break;
+      case 'openQuestion':
+        if (pendingQuestion(d.convId)) {
+          open();
+          openConversation(d.convId);
+          if (drawerEl.classList.contains('tiny')) { AI._tinySideOpen = false; syncLayoutVars(); }
+          refs.questionSlot?.firstElementChild?.focus({ preventScroll: true });
+        }
+        break;
+
+      case 'steered': {
+        if (AI.activeConv?.id !== d.convId || !d.item?.id) break;
+        const msg = AI.activeConv.messages?.find((m) => m.id === d.msgId);
+        if (msg && !msg.interjections?.some((item) => item.id === d.item.id)) {
+          (msg.interjections ||= []).push(d.item);
+          scheduleMessagePatch(msg.id, { immediate: true });
+        }
+        break;
+      }
+
+      case 'questionAnswered': {
+        if (AI.activeConv?.id !== d.convId) break;
+        const msg = AI.activeConv.messages?.find((m) => m.id === d.msgId);
+        if (msg && !msg.questions?.some((q) => q.id === d.id)) {
+          (msg.questions ||= []).push({ id: d.id, question: d.question, answer: d.answer, childId: d.childId });
+          scheduleMessagePatch(msg.id, { immediate: true });
+        }
+        break;
+      }
+
+      case 'questionError': {
+        const q = AI.questions.get(d.id);
+        if (q && q.convId === d.convId) {
+          q.busy = false;
+          if (refs.questionSlot?.firstElementChild?.dataset.id === q.id) {
+            refs.questionSlot.replaceChildren();
+            renderQuestion();
+          }
+        }
+        toast(d.message || 'Não foi possível enviar a resposta');
+        break;
+      }
+
       case 'convDetail':
+        if (d.requestedId && d.requestedId !== AI.activeConvId) break;
         if (d.conv) {
           AI.activeConvId = d.conv.id;
           AI.activeConv = d.conv;
           AI.activeProjectId = d.conv.projectId || '';
           AI.activeAgentId = d.conv.agentId || '';
           if (d.running) AI.runningConvs.add(d.conv.id);
+          else if (d.running === false) AI.runningConvs.delete(d.conv.id);
           if (d.conv.accountId && findAccount(d.conv.accountId)) {
             AI.selectedAccountId = d.conv.accountId;
             if (d.conv.model) AI.selectedModel = d.conv.model;
@@ -7441,14 +12131,22 @@ void main() {
       case 'turnStart':
         if (d.convId) {
           AI.runningConvs.add(d.convId);
-          if ((!d.scheduledTaskId && !AI.activeConvId) || AI.activeConvId === d.convId) {
+          if (d.rotated) AI.ctxCompacting.delete(d.convId);
+          if ((!d.background && !d.scheduledTaskId && !AI.activeConvId) || AI.activeConvId === d.convId) {
             AI.activeConvId = d.convId;
             AI.activeConv = d.conv;
+            const actual = findAccount(d.conv?.accountId);
+            if (actual) {
+              AI.selectedAccountId = actual.id;
+              AI.selectedModel = d.conv.model;
+              if (d.rotated && AI.open) toast(`Limite atingido. Continuando com ${actual.label}.`);
+            }
             AI.activeProjectId = d.conv?.projectId || AI.activeProjectId || '';
             if (AI.shellBuilt) { renderTopBar(); renderFeed(); renderComposerBar(); }
           }
           if (AI.shellBuilt) renderConvList();
           renderRailButton();
+          startBeamLoop();
         }
         break;
 
@@ -7500,22 +12198,17 @@ void main() {
         }
         break;
 
+      case 'nativeDrag':
+        if (AI.open) AI._nativeDrag?.(d.on);
+        break;
+
       case 'nativeDrop':
-        if (AI.open && AI._triggerDropFeedback) {
-          AI._triggerDropFeedback(d.x, d.y);
-        }
+        if (AI.open) AI._triggerDropFeedback?.(d.x, d.y);
+        if (d.batch) reserveAttachmentBatch(d.batch, d.count > 1 ? `${d.count} arquivos` : d.name);
         break;
 
       case 'attachmentsPicked':
-        if (Array.isArray(d.attachments) && d.attachments.length) {
-          for (const att of d.attachments) {
-            AI.pendingAttachments.push({ ...att, uploading: false, previewUrl: '' });
-          }
-          renderAttachTray();
-          renderComposerBar();
-          if (!d.fromDrop) Sound.play('tick');
-          setTimeout(() => refs.input?.focus(), 20);
-        }
+        finishAttachmentBatch(d);
         if (Array.isArray(d.errors) && d.errors.length) {
           toast(d.errors[0]);
           Sound.play('error');
@@ -7524,21 +12217,30 @@ void main() {
 
       case 'attachmentStaged':
         if (d.tempId && d.attachment) {
-          const idx = AI.pendingAttachments.findIndex((a) => a.tempId === d.tempId || a.id === d.tempId);
-          if (idx >= 0) {
-            const prevUrl = AI.pendingAttachments[idx].previewUrl || '';
-            AI.pendingAttachments[idx] = {
-              ...d.attachment,
-              uploading: false,
-              previewUrl: prevUrl,
-            };
-          } else {
-            AI.pendingAttachments.push({ ...d.attachment, uploading: false, previewUrl: '' });
-          }
+          const list = pendingAttachmentList(d.tempId);
+          if (!list) { aiSend('removeStagedAttachment', { path: d.attachment.path }); break; }
+          const idx = list.findIndex((a) => a.tempId === d.tempId || a.id === d.tempId);
+          const prev = list[idx];
+          list[idx] = {
+            ...d.attachment,
+            ...(prev.forceKind ? { kind: prev.forceKind } : {}),
+            uploading: false,
+            previewUrl: prev.previewUrl || '',
+          };
+          if (list !== AI.pendingAttachments) break;
           renderAttachTray();
           renderComposerBar();
           Sound.play('tick');
         }
+        break;
+
+      case 'audioTranscribeProgress':
+        if (dictReqs.has(d.reqId)) setVoiceBusy(d.pct >= 0 ? `${d.label} · ${Math.round(d.pct * 100)}%` : `${d.label}…`, d.pct);
+        break;
+
+      case 'dictationToken':
+      case 'audioTranscribed':
+        dictReqs.get(d.reqId)?.(d);
         break;
 
       case 'attachmentStageError':
@@ -7569,21 +12271,56 @@ void main() {
         toast(d.msg || 'Não foi possível copiar a imagem');
         break;
 
+      case 'turnCtx':
+        if (AI.activeConv && AI.activeConv.id === d.convId) {
+          AI.activeConv.ctxUsed = d.used || 0;
+          if (d.window) AI.activeConv.ctxWindow = d.window;
+          refreshContextGauge();
+        }
+        break;
+
+      case 'turnCompacting':
+        AI.ctxCompacting.add(d.convId);
+        if (AI.activeConv && AI.activeConv.id === d.convId) {
+          toast(`Contexto em ${fmtCompactTokens(d.preTokens || 0)} — compactando antes de enviar…`);
+          refreshContextGauge();
+        }
+        break;
+
+      case 'turnCompacted':
+        AI.ctxCompacting.delete(d.convId);
+        if (AI.activeConv && AI.activeConv.id === d.convId) {
+          if (d.ok !== false) AI.activeConv.ctxUsed = 0;
+          if (d.rollover) toast('Limite de contexto atingido — sessão renovada com o resumo da conversa');
+          else if (d.auto) toast('Contexto compactado automaticamente');
+          else if (d.ok) toast('Contexto compactado');
+          else toast(d.error || 'Não foi possível compactar o contexto agora.');
+          refreshContextGauge();
+        }
+        break;
+
       case 'turnDone':
         AI.runningConvs.delete(d.convId);
+        AI.ctxCompacting.delete(d.convId);
+        if (AI.activeConv && AI.activeConv.id === d.convId) {
+          if (typeof d.ctxUsed === 'number') AI.activeConv.ctxUsed = d.ctxUsed;
+          if (typeof d.ctxWindow === 'number') AI.activeConv.ctxWindow = d.ctxWindow;
+        }
         if (AI.activeConv && AI.activeConv.id === d.convId && d.msg) {
           const idx = (AI.activeConv.messages || []).findIndex((m) => m.id === d.msg.id);
           if (idx >= 0) AI.activeConv.messages[idx] = d.msg; else AI.activeConv.messages.push(d.msg);
-          scheduleMessagePatch(d.msg.id);
+          scheduleMessagePatch(d.msg.id, { immediate: true });
           renderComposerBar();
         }
         if (d.error) Sound.play('error');
         if (AI.shellBuilt) renderConvList();
         renderRailButton();
+        startBeamLoop();
         break;
 
       case 'turnStopped':
         AI.runningConvs.delete(d.convId);
+        AI.ctxCompacting.delete(d.convId);
         if (AI.activeConv && AI.activeConv.id === d.convId) {
           for (const m of (AI.activeConv.messages || [])) {
             if (Array.isArray(m.media)) m.media = m.media.filter((x) => x.status !== 'generating');
@@ -7597,13 +12334,31 @@ void main() {
         renderRailButton();
         break;
 
+      case 'server':
+        AI.srv = d;
+        if (refs.srvNavDot) { refs.srvNavDot.hidden = !d?.cfg?.connected; }
+        if (AI.view === 'server') renderServerPage();
+        break;
+
+      case 'hubRuns':
+        for (const r of d.runs || []) toast(`🖥 Servidor: “${r.name}” ${r.status === 'ok' ? 'concluída' : 'falhou'}`);
+        if ((d.runs || []).length) Sound.play('pop');
+        break;
+
+      case 'serverLog':
+        AI.srvLog = [...(AI.srvLog || []).slice(-7), { ...d, ts: Date.now() }];
+        if (d.step === 'error') { toast(d.msg); Sound.play('error'); }
+        if (AI.view === 'server') renderServerLog();
+        break;
+
       case 'instructions':
         AI.instr = d;
         AI.ultraEfficient = !!d.ultraEfficient;
         if (AI.shellBuilt) renderComposerBar();
         if (AI.view === 'settings') renderSettingsPage();
         break;
-      case 'connections':
+      case 'connections': {
+        const wasEmpty = (AI.connections || []).length === 0;
         AI.connections = Array.isArray(d.connections) ? d.connections : [];
         if (AI.shellBuilt) {
           renderConnectionsNav();
@@ -7612,18 +12367,53 @@ void main() {
             renderConnectionsPage();
           }
           if (AI.connSheetKind) renderConnSheetBody();
+          if (AI.mention?.trigger === '@') {
+            AI.mention.items = buildMentionCandidates('@', AI.mention.query);
+            renderMentionMenu();
+          }
+          if (wasEmpty && AI.connections.length && AI.view === 'chat' && AI.activeConv?.messages?.length && !AI.runningConvs.has(AI.activeConvId)) {
+            renderFeed();
+          }
         }
         break;
+      }
+
+      case 'elevenLoginReady': {
+        if (elevenKeyOpen && elevenKeyOpen.step === d.step) {
+          const fn = elevenKeyOpen.launch;
+          elevenKeyOpen = null;
+          fn();
+          break;
+        }
+        const b = elevenBatch;
+        if (!b || b.step !== d.step) break;
+        clearElevenStepTimer();
+        b.step = null;
+        const c = AI.connections.find(x => x.kind === 'elevenlabs');
+        if (!d.ok || !c) finishElevenBatch('Não foi possível preparar a troca de conta. Autorização interrompida.');
+        else startConnectorConnect(c, { mode: b.oauthMode || (b.pending ? 'oauth_repair' : 'oauth_batch') });
+        break;
+      }
 
       case 'connAuthUrl':
         AI.connAuthLive = { kind: d.kind || '', name: d.name || '', url: d.url || '' };
         renderRailButton();
         if (d.url && typeof newTab === 'function') {
-          newTab(d.url);
+          const isElevenBatch = d.kind === 'elevenlabs' && (d.batch || !!elevenBatch);
+          if (isElevenBatch) {
+            const b = elevenBatch;
+            if (!b) { aiSend('cancelConnectorAuth'); break; }
+            const previous = S.tabs[b.tab];
+            b.tab = newTab(d.url).id;
+            if (previous && /^http:\/\/127\.0\.0\.1:\d+\/callback(?:\?|$)/.test(previous.url)) {
+              closeTab(previous.id, { sound: false });
+            }
+            toast(`ElevenLabs · ${b.done + 1}/${b.total} · Escolha outra conta e autorize`);
+          } else newTab(d.url);
           if (AI.open && !isDocked()) {
             AI._reopenAfterConnAuth = true;
             close({ silent: true });
-            toast(`Autorize o ${d.name || 'app'} na aba aberta`);
+            if (!isElevenBatch) toast(`Autorize o ${d.name || 'app'} na aba aberta`);
             break;
           }
         }
@@ -7641,6 +12431,10 @@ void main() {
         renderConnectionsCatalog();
         break;
       case 'connDone':
+        if (d.kind === 'elevenlabs' && elevenBatch) {
+          advanceElevenBatch(d);
+          break;
+        }
         AI.otpSent = null;
         AI.otpInstalling = false;
         AI.connBusy = '';
@@ -7673,12 +12467,17 @@ void main() {
         break;
 
       case 'connAuthCancelled':
+        elevenBatch = null;
         AI.connBusy = '';
         AI.connAuthLive = null;
+        if (AI.connSheetKind) renderConnSheetBody();
         if (AI.shellBuilt && AI.view === 'connections') renderConnectionsPage();
         break;
 
       case 'connError': {
+        if (d.kind === 'elevenlabs' && elevenBatch) {
+          finishElevenBatch(d.msg || 'A autorização não foi concluída. As contas anteriores foram mantidas.');
+        }
         AI.connBusy = '';
         AI.connAuthLive = null;
         AI.connError = d.msg || 'Erro ao conectar servidor MCP';
@@ -7697,6 +12496,65 @@ void main() {
       case 'localMcpsDetected':
         AI.localMcps = Array.isArray(d.servers) ? d.servers : [];
         if (AI.shellBuilt && AI.view === 'connections') renderConnectionsDetected();
+        break;
+
+      case 'projectSkills': {
+        const key = projectSkillsKeyOf(d);
+        // Resposta de um contexto que já não é o atual: ignora
+        if (key !== projectSkillsKeyOf(projectSkillsScope())) break;
+        AI.projectSkillsKey = key;
+        AI.projectSkills = (Array.isArray(d.skills) ? d.skills : []).map(normalizeProjectSkill);
+        if (AI.mention?.trigger === '/') {
+          AI.mention.items = buildMentionCandidates('/', AI.mention.query);
+          renderMentionMenu();
+        }
+        break;
+      }
+
+      case 'skills': {
+        const wasEmpty = (AI.skills || []).length === 0;
+        AI.skills = Array.isArray(d.skills) ? d.skills : [];
+        if (AI.shellBuilt) {
+          renderSkillsNav();
+          if (AI.view === 'skills') {
+            renderTopBar();
+            renderSkillsPage();
+          }
+          if (AI.mention?.trigger === '/') {
+            AI.mention.items = buildMentionCandidates('/', AI.mention.query);
+            renderMentionMenu();
+          }
+          if (wasEmpty && AI.skills.length && AI.view === 'chat' && AI.activeConv?.messages?.length && !AI.runningConvs.has(AI.activeConvId)) {
+            renderFeed();
+          }
+        }
+        break;
+      }
+
+      case 'skillSaved':
+        if (AI.modalEl && AI.modalEl._kind === 'skill') closeModal();
+        Sound.play('star');
+        toast(d.created ? `Skill "${d.skill?.name || ''}" criada` : `Skill "${d.skill?.name || ''}" atualizada`);
+        break;
+
+      case 'externalSkillsDetected':
+        AI.externalSkills = Array.isArray(d.skills) ? d.skills : [];
+        AI.skillsScanning = false;
+        if (AI.shellBuilt && AI.view === 'skills') renderSkillsPage();
+        break;
+
+      case 'skillMigrated':
+        AI.skillsMigratingPath = '';
+        Sound.play('star');
+        toast(`Skill "${d.skill?.name || ''}" migrada para o Solas Universal!`);
+        if (AI.shellBuilt && AI.view === 'skills') renderSkillsPage();
+        break;
+
+      case 'externalSkillsMigrated':
+        AI.skillsMigratingAll = false;
+        Sound.play('star');
+        toast(`${d.count || 0} skill${d.count === 1 ? '' : 's'} migrada${d.count === 1 ? '' : 's'} para o Solas!`);
+        if (AI.shellBuilt && AI.view === 'skills') renderSkillsPage();
         break;
 
       case 'schedules':
@@ -7734,7 +12592,8 @@ void main() {
 
       case 'scheduleRunDone':
         if (d.taskId) AI.runningScheduleIds.delete(d.taskId);
-        if (d.notify !== false) {
+        // Rotina de agente avisa pela própria mensagem na DM.
+        if (d.notify !== false && !d.agentId) {
           if (d.status === 'error') {
             Sound.play('error');
             toast(`Falha em "${d.taskName || 'agendamento'}"`);
@@ -7831,6 +12690,8 @@ void main() {
         break;
 
       case 'error':
+        DM.fail();
+        refreshThreadCards(true);
         Sound.play('error');
         toast(d.msg || 'Erro na Área de IA');
         break;
@@ -7840,30 +12701,52 @@ void main() {
   /* ───────────────────────────── Ciclo de Vida ───────────────────────────── */
 
   function handleEscape() {
+    if (AI.mention) { closeMentionMenu(); return true; }
     if (AI.lightbox) { closeLightbox(); return true; }
     if (AI.ctxEl) { closeCtx(); return true; }
     if (AI.modalEl) { closeModal(); return true; }
     if (AI.popoverEl) { closePopover(); return true; }
-    if (AI.view === 'connections') { setView('chat'); return true; }
+    if (typeof AiReader !== 'undefined' && AiReader.handleEscape()) return true;
+    if (AI.view === 'skills' || AI.view === 'connections') { setView('chat'); return true; }
     if (AI.searchOpen) { toggleSearch(false); return true; }
+    if (AI._tinySideOpen && drawerEl.classList.contains('tiny')) {
+      AI._tinySideOpen = false;
+      syncLayoutVars();
+      refs.input?.focus();
+      return true;
+    }
     if (AI.open && !isDocked()) { close(); return true; }
     return false;
   }
 
   function openSearch() {
     if (!AI.open) return false;
+    if (AI.view === 'skills') {
+      const inp = refs.skillsPage?.querySelector('.ai-conn-search input');
+      inp?.focus();
+      inp?.select();
+      return true;
+    }
     if (AI.view === 'connections') {
       refs.connSearchInput?.focus();
       refs.connSearchInput?.select();
       return true;
     }
-    if (AI.sideCollapsed) { AI.sideCollapsed = false; syncLayoutVars(); }
+    if (drawerEl.classList.contains('tiny')) AI._tinySideOpen = true;
+    else AI.sideCollapsed = false;
+    syncLayoutVars();
     toggleSearch(true);
     return true;
   }
 
   function init() {
     ensureDom();
+    if (typeof AiReader !== 'undefined') {
+      AiReader.configure({
+        openLightbox: (items, idx) => openLightbox(items, idx),
+        resolvePath: (p) => resolveRefFilePath(p),
+      });
+    }
     AI.selectedAccountId = settings.aiLastAccount || '';
     AI.selectedModel = settings.aiLastModel || '';
     AI.draftCwd = settings.aiLastCwd || '';
@@ -7875,7 +12758,10 @@ void main() {
 
     document.addEventListener('mousedown', (e) => {
       if (AI.ctxEl && !AI.ctxEl.contains(e.target)) closeCtx();
-      if (AI.popoverEl && !AI.popoverEl.contains(e.target) && !e.target.closest('.ai-model-btn, .ai-gauge-item, .ai-pill-btn, .ai-ef-trigger')) {
+      if (AI.mention?.el && !AI.mention.el.contains(e.target) && !refs.input?.contains(e.target)) {
+        closeMentionMenu();
+      }
+      if (AI.popoverEl && !AI.popoverEl.contains(e.target) && !e.target.closest('.ai-model-btn, .ai-gauge-item, .ai-pill-btn, .ai-ef-trigger, .dm-plus')) {
         closePopover();
       }
     });
@@ -7890,7 +12776,16 @@ void main() {
       if (!drawerEl) return;
       syncLayoutVars();
       closePopover();
+      closeMentionMenu();
       if (AI.open && isDocked()) layout();
+    });
+
+    // Classes 'unfocused', 'eco', 'intray' e 'reduce' pausam e retomam o brilho da barra.
+    new MutationObserver(startBeamLoop).observe(body, { attributes: true, attributeFilter: ['class'] });
+    addEventListener('focus', () => startBeamLoop());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) stopBeamLoop();
+      else startBeamLoop();
     });
 
     clearInterval(quotaTimer);
@@ -7898,10 +12793,6 @@ void main() {
       if (AI.open && connectedAccounts().length) aiSend('refreshAllQuotas', { force: false });
     }, 180000);
 
-    if (BOOT.aiHasAccounts) {
-      AI.booted = true;
-      setTimeout(() => aiSend('init'), 500);
-    }
     renderRailButton();
   }
 

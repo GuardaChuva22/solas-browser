@@ -206,9 +206,11 @@ function drawFormats(rgb) {
 function drawHistory() {
   const E = P.el;
   const items = P.history.map((c) => { const b = UI.swatch(c, { label: c, onClick: () => setHex(c) }); b.dataset.c = c; return b; });
-  E.hist.replaceChildren(...(items.length ? items : [h('span.none', null, 'As cores que você pegar aparecem aqui.')]),
+  E.hist.replaceChildren(...[
+    ...(items.length ? items : [h('span.none', null, 'As cores que você pegar aparecem aqui.')]),
     h('span.sp'),
-    items.length ? UI.iconButton(PI_.trash, { label: 'Limpar recentes', onClick: () => { P.history = []; send({ t: 'clearHistory' }); drawHistory(); } }) : null);
+    items.length ? UI.iconButton(PI_.trash, { label: 'Limpar recentes', onClick: () => { P.history = []; send({ t: 'clearHistory' }); drawHistory(); } }) : null,
+  ].filter(Boolean));
   const hex = hexNow();
   $$('.sw-k', E.hist).forEach((b) => b.classList.toggle('on', b.dataset.c === hex));
 }

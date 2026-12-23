@@ -66,6 +66,10 @@ pub struct AiMediaItem {
     pub aspect: String,
     #[serde(default)]
     pub origin: String,
+    /// Imagem só "vista" no percurso (saída de tool genérica, não de geração). Some no fim do turno
+    /// se a resposta final não a citar.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incidental: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -241,6 +245,11 @@ pub fn classify_file(name: &str, mime_hint: &str) -> (String, String, String) {
             "webm" => "video/webm",
             "mov" => "video/quicktime",
             "mkv" => "video/x-matroska",
+            "glb" => "model/gltf-binary",
+            "gltf" => "model/gltf+json",
+            "obj" | "mtl" => "text/plain",
+            "stl" => "model/stl",
+            "ply" => "application/octet-stream",
             _ => "application/octet-stream",
         }
         .to_string()
@@ -266,6 +275,8 @@ pub fn classify_file(name: &str, mime_hint: &str) -> (String, String, String) {
         || mime.starts_with("video/")
     {
         "video"
+    } else if matches!(ext.as_str(), "glb" | "gltf" | "obj" | "stl" | "ply" | "fbx") {
+        "model3d"
     } else if matches!(ext.as_str(), "zip" | "rar" | "7z" | "tar" | "gz" | "tgz" | "bz2" | "xz") {
         "archive"
     } else {
@@ -311,6 +322,14 @@ pub fn format_bytes(n: u64) -> String {
 // ───────────────────────────── seletor nativo multi-arquivo Windows ─────────────────────────────
 
 pub fn pick_files_native(initial: &str) -> Vec<String> {
+    pick_local_files(initial, false)
+}
+
+pub(crate) fn pick_devtools_source() -> Option<String> {
+    pick_local_files("", true).into_iter().next()
+}
+
+fn pick_local_files(initial: &str, project: bool) -> Vec<String> {
     use windows::core::{HSTRING, PWSTR};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
@@ -328,10 +347,15 @@ pub fn pick_files_native(initial: &str) -> Vec<String> {
                 return Vec::new();
             };
             if let Ok(mut opts) = dialog.GetOptions() {
-                opts |= FOS_FORCEFILESYSTEM | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST;
+                opts |= FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST;
+                if !project { opts |= FOS_ALLOWMULTISELECT; }
                 let _ = dialog.SetOptions(opts);
             }
-            let _ = dialog.SetTitle(&HSTRING::from("Anexar fotos ou arquivos"));
+            let _ = dialog.SetTitle(&HSTRING::from(if project {
+                "DevTools IA · Escolha um arquivo CSS ou HTML para visualizar o diff"
+            } else {
+                "Anexar fotos ou arquivos"
+            }));
             if !initial.is_empty() && Path::new(initial).is_dir() {
                 if let Ok(item) =
                     SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(initial), None)
@@ -758,6 +782,10 @@ pub fn format_attachments_prompt(attachments: &[AiAttachment], provider: &str) -
         }
     }
 
+    if attachments.iter().any(|a| a.kind == "audio") {
+        out.push_str("The audio attachment is a voice message the user recorded and sent to you. Solas already transcribed it: the user message text is the transcript — treat it as what the user said and answer it directly (no need to open the audio file). Only if the message text is empty, transcribe the audio file yourself.\n");
+    }
+
     for (name, text) in inlined_sections {
         out.push_str(&format!("\n<file_content name=\"{}\">\n{}\n</file_content>\n", name, text));
     }
@@ -972,7 +1000,7 @@ pub fn detect_image_tool_start(raw_name: &str, input: &Value) -> Option<ImageGen
             verb: "Gerando com Google Flow".into(),
         });
     }
-    if tool_l == "flow_collect" {
+    if tool_l == "flow_collect" || tool_l == "flow_download" {
         return Some(ImageGenSpec {
             count: 1,
             aspect: "1:1".into(),
@@ -1084,6 +1112,7 @@ pub fn make_generating_items(tool_id: &str, spec: &ImageGenSpec) -> Vec<AiMediaI
             } else {
                 spec.origin.clone()
             },
+            incidental: false,
         })
         .collect()
 }
@@ -1438,6 +1467,7 @@ pub fn resolve_tool_media(
             tool_id: tool_id.to_string(),
             aspect: prev_aspect.clone(),
             origin: prev_origin.clone(),
+            incidental: !was_image_tool,
         });
     }
     for u in urls {
@@ -1452,6 +1482,7 @@ pub fn resolve_tool_media(
             tool_id: tool_id.to_string(),
             aspect: prev_aspect.clone(),
             origin: prev_origin.clone(),
+            incidental: !was_image_tool,
         });
     }
 
@@ -1473,6 +1504,25 @@ pub fn finalize_turn_media(
 ) {
     // 1. Remove qualquer skeleton ainda pendente (ex.: turno interrompido ou tool sem imagem)
     media.retain(|m| m.status != "generating");
+
+    // 1b. Só fica no fim da resposta o que a resposta final mostra/cita. Imagens apenas vistas no
+    //     percurso (Read, prints, contact sheets...) somem; se a resposta já embute imagens com ![..](..),
+    //     o modelo escolheu o que mostrar e o resto (inclusive gerações intermediárias) também some.
+    {
+        let has_inline = final_text.contains("![");
+        let referenced: HashSet<String> = extract_local_image_paths(final_text, base_dir, cwd, None)
+            .iter()
+            .map(|p| normalize_path_key(p))
+            .collect();
+        media.retain(|m| {
+            let cited = if m.source == "local" {
+                referenced.contains(&normalize_path_key(&m.src))
+            } else {
+                final_text.contains(m.src.as_str())
+            };
+            cited || (!m.incidental && !has_inline)
+        });
+    }
 
     // 2. Materializa eventuais data:image/...;base64,... no Markdown em arquivos locais (evita JSON gigante)
     if final_text.contains("data:image/") {
@@ -1523,6 +1573,7 @@ pub fn finalize_turn_media(
                 tool_id: String::new(),
                 aspect: String::new(),
                 origin: String::new(),
+                incidental: false,
             });
         }
     }

@@ -6,6 +6,7 @@
 html, body { background: transparent; width: max-content; height: max-content; overflow: hidden; margin: 0; }
 
 #lens {
+  /* sem-blur: janela própria, não há HTML atrás */
   --pc: #000;
   width: 168px; overflow: hidden; border-radius: 14px;
   background: rgba(20, 20, 20, .94);

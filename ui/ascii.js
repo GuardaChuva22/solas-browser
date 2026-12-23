@@ -1,13 +1,12 @@
 /* ═══════════════════════════ Solas — campo ASCII da home ═══════════════════════════
  *
- * Fundo animado em caracteres: um campo de ondas que flui devagar, acende em volta do
+ * Fundo animado em caracteres: um campo de ondas que flui suave, acende em volta do
  * cursor e solta uma onda de choque no clique.
  *
  * Roda inteiro na GPU (WebGL): um único triângulo de tela cheia; o fragment shader
  * calcula o campo por célula e recorta o glifo de um atlas. Custo de CPU ~zero por
- * quadro, então anda na taxa cheia do monitor e o brilho cola no cursor (sem
- * suavização). Para fora da home, com a janela oculta, ou desligado nas configurações;
- * 20 fps com a janela sem foco; "Reduzir movimento" = quadro estático.
+ * quadro, rodando sempre na taxa nativa do monitor sem limitadores artificiais.
+ * Pausa o loop rAF fora da home (ou com janela oculta) sem destruir o contexto WebGL.
  */
 
 const Ascii = {
@@ -16,36 +15,98 @@ const Ascii = {
   FONT: 8.5,             // px CSS
   RIPPLE_SPEED: 1500,    // px/s
   RIPPLE_LIFE: 0.85,     // s
-  canvas: null, gl: null, u: {}, tex: null, atlasKey: '', color: null,
+  home: null, canvas: null, gl: null, u: {}, tex: null, atlasKey: '', color: null, ro: null,
   dpr: 1, w: 0, h: 0,
   mouse: { x: 0, y: 0, on: false },
-  waves: [], t0: performance.now(), running: false, last: 0,
+  waves: [], t0: performance.now(), running: false, rafId: 0, hookedHome: false,
 
-  mount(home) {
-    if (this.canvas) return this.canvas;
-    this.canvas = h('canvas.ascii', { 'aria-hidden': 'true' });
-    this.initGL();
-    new ResizeObserver(() => { this.resize(); this.kick(); }).observe(this.canvas);
-    const pos = (e) => { const r = this.canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
-    home.addEventListener('pointermove', (e) => {
-      [this.mouse.x, this.mouse.y] = pos(e); this.mouse.on = true;
-      if (settings.reduceMotion) this.render(performance.now()); else this.kick();
+  createCanvas() {
+    if (this.ro) { this.ro.disconnect(); this.ro = null; }
+    const c = h('canvas.ascii', { 'aria-hidden': 'true' });
+    c.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      this.pause();
+      this.gl = null;
+      this.tex = null;
+      this.atlasKey = '';
     });
-    home.addEventListener('pointerleave', () => { this.mouse.on = false; if (settings.reduceMotion) this.render(performance.now()); });
-    home.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || e.target.closest('button, .h-search, input, a')) return;
-      const [x, y] = pos(e);
-      this.waves.push({ x, y, t: performance.now() });
-      if (this.waves.length > 4) this.waves.shift();
+    c.addEventListener('webglcontextrestored', () => {
+      this.initGL();
+      this.resize();
       this.kick();
     });
-    document.addEventListener('visibilitychange', () => this.kick());
+    this.ro = new ResizeObserver(() => {
+      this.resize();
+      if (this.visible()) {
+        if (settings.reduceMotion) this.render(performance.now());
+        else this.kick();
+      }
+    });
+    this.ro.observe(c);
+    this.canvas = c;
+    this.w = 0;
+    this.h = 0;
+    this.initGL();
+    return c;
+  },
+
+  mount(home) {
+    this.home = home;
+    if (!this.hookedHome) {
+      this.hookedHome = true;
+      const pos = (e) => {
+        if (!this.canvas) return [0, 0];
+        const r = this.canvas.getBoundingClientRect();
+        return [e.clientX - r.left, e.clientY - r.top];
+      };
+      home.addEventListener('pointermove', (e) => {
+        [this.mouse.x, this.mouse.y] = pos(e);
+        this.mouse.on = true;
+        if (settings.reduceMotion) this.render(performance.now());
+        else this.kick();
+      });
+      home.addEventListener('pointerleave', () => {
+        this.mouse.on = false;
+        if (settings.reduceMotion) this.render(performance.now());
+      });
+      home.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || e.target.closest('button, .h-search, input, a')) return;
+        const [x, y] = pos(e);
+        this.waves.push({ x, y, t: performance.now() });
+        if (this.waves.length > 4) this.waves.shift();
+        this.kick();
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) this.pause();
+        else this.kick();
+      });
+    }
+    // Se o canvas anterior perdeu o contexto WebGL (ex.: reset de driver GPU), troca por um novo limpo.
+    if (!this.canvas || (this.gl && this.gl.isContextLost())) {
+      this.gl = null;
+      this.tex = null;
+      this.atlasKey = '';
+      this.createCanvas();
+    } else if (!this.gl) {
+      this.initGL();
+    }
     return this.canvas;
   },
 
   initGL() {
-    const gl = this.canvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'low-power' });
-    if (!gl) return;
+    if (!this.canvas) return;
+    const gl = this.canvas.getContext('webgl', {
+      alpha: true,
+      premultipliedAlpha: true,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      powerPreference: 'default',
+    });
+    if (!gl || gl.isContextLost()) {
+      this.gl = null;
+      return;
+    }
     const vs = 'attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }';
     const fs = `
 precision highp float;
@@ -92,37 +153,80 @@ void main() {
   float a = g * (0.03 + level * 0.34);
   gl_FragColor = vec4(uColor * a, a);
 }`;
-    const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.warn('ascii shader', gl.getShaderInfoLog(s)); return s; };
+    const sh = (type, src) => {
+      const s = gl.createShader(type);
+      if (!s) return null;
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+        console.warn('ascii shader', gl.getShaderInfoLog(s));
+        return null;
+      }
+      return s;
+    };
+    const vsh = sh(gl.VERTEX_SHADER, vs);
+    const fsh = sh(gl.FRAGMENT_SHADER, fs);
+    if (!vsh || !fsh) { this.gl = null; return; }
     const prog = gl.createProgram();
-    gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs));
+    if (!prog) { this.gl = null; return; }
+    gl.attachShader(prog, vsh);
+    gl.attachShader(prog, fsh);
     gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) { console.warn('ascii link', gl.getProgramInfoLog(prog)); return; }
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      console.warn('ascii link', gl.getProgramInfoLog(prog));
+      this.gl = null;
+      return;
+    }
     gl.useProgram(prog);
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     const loc = gl.getAttribLocation(prog, 'p');
-    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-    for (const n of ['uRes', 'uDpr', 'uCell', 'uTime', 'uMouse', 'uWaves', 'uCenter', 'uColor', 'uAtlas', 'uN', 'uSpeed', 'uLife']) this.u[n] = gl.getUniformLocation(prog, n);
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    for (const n of ['uRes', 'uDpr', 'uCell', 'uTime', 'uMouse', 'uWaves', 'uCenter', 'uColor', 'uAtlas', 'uN', 'uSpeed', 'uLife']) {
+      this.u[n] = gl.getUniformLocation(prog, n);
+    }
     this.tex = gl.createTexture();
     this.atlasKey = '';
     this.gl = gl;
-    if (!this._lossHooked) {
-      this._lossHooked = true;
-      this.canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.gl = null; });
-      this.canvas.addEventListener('webglcontextrestored', () => { this.initGL(); this.kick(); });
+  },
+
+  pause() {
+    this.running = false;
+    if (this.rafId) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
     }
+    this.waves = [];
+  },
+
+  // Mantido por compatibilidade com chamadas antigas: pausa sem destruir o contexto WebGL.
+  release() {
+    this.pause();
   },
 
   enabled() { return settings.asciiBg !== false; },
-  visible() { return !!this.gl && this.enabled() && !document.hidden && this.canvas.isConnected && body.classList.contains('home') && !body.classList.contains('eco') && this.canvas.offsetWidth > 0; },
+  visible() {
+    return !!this.gl
+      && !this.gl.isContextLost()
+      && this.enabled()
+      && !document.hidden
+      && !!this.canvas?.isConnected
+      && body.classList.contains('home')
+      && this.canvas.offsetWidth > 0;
+  },
 
   resize() {
     const c = this.canvas; if (!c) return;
     const w = c.offsetWidth, hh = c.offsetHeight; if (!w || !hh) return;
     const dpr = Math.min(devicePixelRatio || 1, 2);
+    const pw = Math.round(w * dpr), ph = Math.round(hh * dpr);
     if (dpr !== this.dpr) this.atlasKey = '';
     this.dpr = dpr; this.w = w; this.h = hh;
-    c.width = Math.round(w * dpr); c.height = Math.round(hh * dpr);
+    if (c.width !== pw || c.height !== ph) {
+      c.width = pw;
+      c.height = ph;
+    }
   },
 
   textColor() {
@@ -154,24 +258,52 @@ void main() {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   },
 
+  ensureContext() {
+    if (!this.canvas?.isConnected) return false;
+    if (this.gl && !this.gl.isContextLost()) return true;
+    // Se o canvas atual ficou com contexto perdido, substitui por um elemento novo na DOM.
+    const old = this.canvas;
+    const fresh = this.createCanvas();
+    if (old && old.parentNode) old.replaceWith(fresh);
+    return !!(this.gl && !this.gl.isContextLost());
+  },
+
   kick() {
-    if (this.running || !this.visible()) return;
-    if (settings.reduceMotion) { this.render(performance.now()); return; }
+    if (!this.enabled() || !this.canvas?.isConnected || !body.classList.contains('home') || document.hidden) return;
+    if (!this.ensureContext()) return;
+    this.resize();
+    if (!this.visible()) return;
+    if (settings.reduceMotion) {
+      this.pause();
+      this.render(performance.now());
+      return;
+    }
+    if (this.running) return;
     this.running = true;
-    requestAnimationFrame((t) => this.frame(t));
+    // Desenha imediatamente para evitar qualquer frame em branco ao abrir nova aba
+    this.render(performance.now());
+    this.rafId = requestAnimationFrame((t) => this.frame(t));
   },
 
   frame(now) {
-    if (!this.visible() || settings.reduceMotion) { this.running = false; return; }
-    const minGap = body.classList.contains('unfocused') ? 1000 / 20 - 2 : 0;
-    if (now - this.last >= minGap) { this.last = now; this.render(now); }
-    requestAnimationFrame((t) => this.frame(t));
+    this.rafId = 0;
+    if (!this.visible() || settings.reduceMotion) {
+      this.running = false;
+      return;
+    }
+    // Limite próprio (~60 qps; ~30 atrás de um painel): a 180 Hz o fundo sozinho atrasava o resto da interface.
+    if (now - (this.lastDraw || 0) >= (typeof Overlay !== 'undefined' && Overlay.on ? 30 : 14)) {
+      this.lastDraw = now;
+      this.render(now);
+    }
+    this.rafId = requestAnimationFrame((t) => this.frame(t));
   },
 
   render(now) {
-    const gl = this.gl; if (!gl) return;
-    if (!this.w) this.resize();
-    if (!this.w) return;
+    const gl = this.gl;
+    if (!gl || gl.isContextLost()) return;
+    if (!this.w || !this.h) this.resize();
+    if (!this.w || !this.h) return;
     this.buildAtlas();
     if (!this.color) this.color = this.textColor();
     const t = settings.reduceMotion ? 0 : (now - this.t0) / 1000;

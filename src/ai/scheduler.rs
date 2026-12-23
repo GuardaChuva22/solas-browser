@@ -120,6 +120,9 @@ pub struct ScheduledTask {
     pub enabled: bool,
     #[serde(default)]
     pub schedule: ScheduleSpec,
+    /// Agente dono: a tarefa roda com o SOUL, a memória e o cérebro dele (vazio = tarefa comum).
+    #[serde(default)]
+    pub agent_id: String,
     #[serde(default)]
     pub account_id: String,
     #[serde(default)]
@@ -198,6 +201,7 @@ pub fn load_schedules(base_dir: &Path) -> Vec<ScheduledTask> {
 }
 
 pub fn save_schedules(base_dir: &Path, tasks: &[ScheduledTask]) {
+    super::server::mark_schedules_dirty();
     let p = base_dir.join("schedules.json");
     if let Ok(s) = serde_json::to_string_pretty(tasks) {
         let _ = std::fs::write(p, s);

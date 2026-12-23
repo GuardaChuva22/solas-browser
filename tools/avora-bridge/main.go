@@ -58,7 +58,9 @@ func buildConnectors(envMap map[string]string) *connect.Registry {
 			ClientID:     get("AVORA_GOOGLE_CLIENT_ID"),
 			ClientSecret: get("AVORA_GOOGLE_CLIENT_SECRET"),
 		},
-		&connect.Tinder{},
+		&connect.Tinder{
+			WebFetchFile: get("SOLAS_WEBFETCH_FILE"),
+		},
 		&connect.Instagram{},
 		&connect.LinkedIn{
 			ClientID:     get("AVORA_LINKEDIN_CLIENT_ID"),
@@ -75,6 +77,7 @@ func buildConnectors(envMap map[string]string) *connect.Registry {
 		&connect.StoreApp{Apify: apify, Store: "aliexpress"},
 		&connect.Spotify{ClientID: get("AVORA_SPOTIFY_CLIENT_ID")},
 		&connect.ElevenLabs{},
+		&connect.Deepgram{},
 		apify,
 	}
 	return connect.NewRegistry(all...)
@@ -90,7 +93,7 @@ func solasCategory(kind, fallback string) string {
 		return "Finanças e Brasil"
 	case "maps", "produtos", "mercadolivre", "shopee", "aliexpress":
 		return "Compras e mapas"
-	case "spotify", "elevenlabs":
+	case "spotify", "elevenlabs", "deepgram":
 		return "Mídia e áudio"
 	case "apify":
 		return "Automação e dados"
@@ -120,7 +123,9 @@ func readStdin() []byte {
 func writeOut(v any) {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetEscapeHTML(false)
-	_ = enc.Encode(v)
+	if err := enc.Encode(v); err != nil {
+		fmt.Fprintln(os.Stderr, "encode:", err)
+	}
 }
 
 func writeErr(msg string) {
@@ -254,11 +259,16 @@ func cmdCheck() {
 	}
 	acc, err := con.Check(ctx, env)
 	if err != nil {
-		writeOut(map[string]any{
+		failure := map[string]any{
 			"ok":        false,
 			"authError": connect.IsAuth(err),
 			"error":     err.Error(),
-		})
+		}
+		if env.Changed && req.Kind == "elevenlabs" {
+			failure["changed"] = true
+			failure["cred"] = credCopy
+		}
+		writeOut(failure)
 		return
 	}
 	var usage *connect.Usage
@@ -462,16 +472,33 @@ func cmdCall() {
 		// 3. Pooled (Apify/Shopee/AliExpress/ElevenLabs): tenta todas em sequência se acabar o crédito
 		_, isPooled := con.(connect.Pooled)
 		if isPooled {
-			for i := range req.Accounts {
-				seen := false
+			addIdx := func(i int) {
 				for _, idx := range order {
 					if idx == i {
-						seen = true
-						break
+						return
 					}
 				}
-				if !seen {
-					order = append(order, i)
+				order = append(order, i)
+			}
+			if req.Kind == "elevenlabs" {
+				oauthOnly := connect.ElevenOAuthOnly(req.Tool)
+				preferKey := connect.ElevenPreferKey(req.Tool)
+				// Primeira passada: contas do tipo preferido (API Key p/ SFX/STT/etc., OAuth p/ TTS/vozes/MCP)
+				for i, a := range req.Accounts {
+					isLogin := connect.ByLogin(&a.Cred)
+					if (preferKey && !isLogin) || (!preferKey && isLogin) {
+						addIdx(i)
+					}
+				}
+				// Segunda passada: fallback para o outro tipo (exceto ferramentas exclusivas de OAuth)
+				if !oauthOnly {
+					for i := range req.Accounts {
+						addIdx(i)
+					}
+				}
+			} else {
+				for i := range req.Accounts {
+					addIdx(i)
 				}
 			}
 		} else if len(order) == 0 {
@@ -544,8 +571,8 @@ func cmdCall() {
 			return
 		}
 		lastErr = err
-		// Se é pooled e deu erro de crédito (ou auth em conta secundária), tenta a próxima conta
-		if pos+1 < len(order) && (connect.IsCredit(err) || connect.IsAuth(err)) {
+		// Se é pooled e deu erro de crédito/permissão/plano em conta do pool, tenta a próxima conta
+		if pos+1 < len(order) && (connect.IsCredit(err) || connect.IsAuth(err) || errors.Is(err, connect.ErrNoTranscribe) || (req.Kind == "elevenlabs" && connect.IsElevenRetryable(err))) {
 			continue
 		}
 		break
@@ -600,6 +627,48 @@ func cmdOpenVault() {
 	writeOut(map[string]any{"ok": true, "items": out})
 }
 
+// cmdTranscribe: Speech to Text (ElevenLabs Scribe) de um arquivo de áudio local.
+func cmdTranscribe() {
+	var req struct {
+		Kind      string            `json:"kind"`
+		Cred      connect.Cred      `json:"cred"`
+		Env       map[string]string `json:"env"`
+		FilesDir  string            `json:"filesDir"`
+		AudioPath string            `json:"audioPath"`
+		Mime      string            `json:"mime"`
+	}
+	if err := json.Unmarshal(readStdin(), &req); err != nil {
+		writeErr("JSON inválido: " + err.Error())
+	}
+	con, ok := buildConnectors(req.Env).Get(req.Kind)
+	if !ok {
+		writeErr("Conector desconhecido: " + req.Kind)
+	}
+	el, ok := con.(interface {
+		Transcribe(ctx context.Context, env *connect.Env, name, mime string, audio []byte) (string, error)
+	})
+	if !ok {
+		writeErr("Conector sem transcrição: " + req.Kind)
+	}
+	audio, err := os.ReadFile(req.AudioPath)
+	if err != nil {
+		writeErr("Falha ao ler áudio: " + err.Error())
+	}
+	credCopy := req.Cred
+	if credCopy.Extra == nil {
+		credCopy.Extra = map[string]string{}
+	}
+	env := &connect.Env{Cred: &credCopy, Files: localFiles{dir: req.FilesDir}, Loc: loadLocation(""), Now: time.Now}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	text, err := el.Transcribe(ctx, env, filepath.Base(req.AudioPath), req.Mime, audio)
+	if err != nil {
+		writeOut(map[string]any{"ok": false, "authError": connect.IsAuth(err), "error": err.Error()})
+		return
+	}
+	writeOut(map[string]any{"ok": true, "text": text})
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		writeErr("Uso: avora-bridge <info|check|oauth-start|oauth-finish|call|open-vault>")
@@ -617,6 +686,8 @@ func main() {
 		cmdCall()
 	case "open-vault":
 		cmdOpenVault()
+	case "transcribe":
+		cmdTranscribe()
 	default:
 		writeErr("Comando desconhecido: " + os.Args[1])
 	}

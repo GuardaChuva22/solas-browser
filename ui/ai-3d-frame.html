@@ -1,0 +1,658 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; user-select: none; }
+  canvas { display: block; width: 100% !important; height: 100% !important; outline: none; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  body.dark { background: radial-gradient(circle at 50% 38%, rgba(255,255,255,.045), rgba(0,0,0,.22) 78%); }
+  body.light { background: radial-gradient(circle at 50% 38%, rgba(255,255,255,.72), rgba(15,23,42,.06) 82%); }
+</style>
+</head>
+<body class="dark">
+<script src="http://solas.localhost/vendor/three-studio.min.js"></script>
+<script>
+(() => {
+  'use strict';
+  const S = window.THREE_STUDIO;
+  if (!S || !S.THREE) {
+    parent.postMessage({ __solas3d: true, type: 'error', message: 'Falha ao carregar motor 3D (Three.js).' }, '*');
+    return;
+  }
+  const { THREE, OrbitControls, GLTFLoader, OBJLoader, STLLoader, PLYLoader, RoomEnvironment } = S;
+
+  let renderer, scene, camera, controls, pmrem, envTex;
+  let root, grid, groundPlane, keyLight, fillLight, rimLight, hemiLight;
+  let mixer = null, clips = [], activeAction = null, animSpeed = 1, animPlaying = true;
+  let clayMode = false, wireframeAll = false;
+  let explodeOrigins = new Map();
+  let modelCenter = new THREE.Vector3();
+  let userHandlers = { setup: null, update: null, onAction: null };
+  let curParams = {};
+  let curSpec = {};
+  let frameId = 0;
+  let clock = new THREE.Clock();
+  let initialized = false;
+  let clayMat = null;
+  let savedMats = new Map();
+  let isVisible = true;
+  let needsRender = true;
+  let orbitActive = false;
+  let settleUntil = 0;
+  let rendering = false;
+  let lastFrameTs = 0;
+  // Auto-rotação/animação contínua pausa sozinha após um tempo sem interação (economiza GPU/CPU)
+  const IDLE_CONTINUOUS_MS = 12000;
+  let idleUntil = performance.now() + IDLE_CONTINUOUS_MS;
+  const CONTINUOUS_MIN_DT = 1000 / 30; // auto-rotação/animação a no máx. 30 fps
+
+  function post(msg) {
+    try { parent.postMessage({ __solas3d: true, id: curSpec._cardId || '', ...msg }, '*'); } catch {}
+  }
+
+  function initEngine() {
+    if (initialized) return;
+    initialized = true;
+    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: false, powerPreference: 'default' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+    renderer.setSize(window.innerWidth || 640, window.innerHeight || 380);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.domElement.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      if (frameId) { cancelAnimationFrame(frameId); frameId = 0; }
+      post({ type: 'error', code: 'context_lost', message: 'Contexto WebGL perdido (memória de GPU insuficiente).' });
+    });
+    renderer.domElement.addEventListener('webglcontextrestored', () => {
+      needsRender = true;
+      requestDraw();
+    });
+    document.body.appendChild(renderer.domElement);
+
+    scene = new THREE.Scene();
+    camera = new THREE.PerspectiveCamera(42, (window.innerWidth || 640) / Math.max(1, window.innerHeight || 380), 0.01, 2000);
+    camera.position.set(3.2, 2.2, 3.8);
+
+    controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.07;
+    controls.rotateSpeed = 0.82;
+    controls.zoomSpeed = 0.95;
+    controls.panSpeed = 0.8;
+
+    pmrem = new THREE.PMREMGenerator(renderer);
+    const roomEnv = new RoomEnvironment();
+    envTex = pmrem.fromScene(roomEnv, 0.04).texture;
+    roomEnv.dispose();
+    pmrem.dispose();
+    pmrem = null;
+    scene.environment = envTex;
+
+    hemiLight = new THREE.HemisphereLight(0xffffff, 0x334155, 0.55);
+    scene.add(hemiLight);
+
+    keyLight = new THREE.DirectionalLight(0xffffff, 1.45);
+    keyLight.position.set(5, 8, 6);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(512, 512);
+    keyLight.shadow.bias = -0.0005;
+    scene.add(keyLight);
+
+    fillLight = new THREE.DirectionalLight(0xb8d4ff, 0.5);
+    fillLight.position.set(-5, 3, -4);
+    scene.add(fillLight);
+
+    rimLight = new THREE.DirectionalLight(0xffdfc4, 0.45);
+    rimLight.position.set(0, 4, -7);
+    scene.add(rimLight);
+
+    root = new THREE.Group();
+    root.name = 'SolasRoot';
+    scene.add(root);
+
+    groundPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(80, 80),
+      new THREE.ShadowMaterial({ opacity: 0.22 })
+    );
+    groundPlane.rotation.x = -Math.PI / 2;
+    groundPlane.receiveShadow = true;
+    scene.add(groundPlane);
+
+    buildGrid(true);
+
+    window.addEventListener('resize', () => {
+      const w = Math.max(1, window.innerWidth);
+      const h = Math.max(1, window.innerHeight);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+      requestDraw();
+    });
+
+    renderer.domElement.addEventListener('pointerenter', bumpIdle);
+    renderer.domElement.addEventListener('pointermove', () => { if (performance.now() > idleUntil - IDLE_CONTINUOUS_MS + 500) bumpIdle(); }, { passive: true });
+    controls.addEventListener('start', () => { orbitActive = true; bumpIdle(); });
+    controls.addEventListener('change', () => { requestDraw(); });
+    controls.addEventListener('end', () => { orbitActive = false; settleUntil = performance.now() + 900; requestDraw(); });
+  }
+
+  function isInteractive() {
+    return orbitActive || performance.now() < settleUntil;
+  }
+
+  function hasContinuousAnim() {
+    if (isInteractive()) return true;
+    if (performance.now() > idleUntil) return false;
+    return !!(controls?.autoRotate || (mixer && animPlaying));
+  }
+
+  function bumpIdle() {
+    idleUntil = performance.now() + IDLE_CONTINUOUS_MS;
+    requestDraw();
+  }
+
+  // Agenda NO MÁXIMO um requestAnimationFrame por vez. (Antes, o evento 'change' disparado
+  // por controls.update() dentro do renderStep agendava um segundo loop, e os loops dobravam a cada frame.)
+  function requestDraw() {
+    needsRender = true;
+    if (rendering || !initialized || frameId || document.hidden || !isVisible) return;
+    frameId = requestAnimationFrame(renderStep);
+  }
+
+  function renderStep(ts) {
+    frameId = 0;
+    if (!initialized || !renderer || document.hidden || !isVisible) return;
+    const continuous = hasContinuousAnim();
+    if (!needsRender && !continuous) return;
+    // Movimento automático (sem interação do usuário) limitado a ~30 fps
+    if (!needsRender && !isInteractive() && ts - lastFrameTs < CONTINUOUS_MIN_DT) {
+      frameId = requestAnimationFrame(renderStep);
+      return;
+    }
+    lastFrameTs = ts;
+    rendering = true;
+    try {
+      const dt = Math.min(0.05, clock.getDelta());
+      if (mixer && animPlaying) mixer.update(dt * animSpeed);
+      controls.update();
+      needsRender = false;
+      renderer.render(scene, camera);
+    } catch (err) {
+      rendering = false;
+      post({ type: 'error', message: String(err?.message || err || 'Falha ao renderizar cena 3D') });
+      return;
+    }
+    rendering = false;
+    if (!frameId && (needsRender || hasContinuousAnim())) {
+      frameId = requestAnimationFrame(renderStep);
+    } else if (!frameId) {
+      clock.getDelta();
+    }
+  }
+
+  function disposeEngine() {
+    if (frameId) { cancelAnimationFrame(frameId); frameId = 0; }
+    if (!initialized) return;
+    if (root) clearRoot();
+    if (grid) { scene.remove(grid); grid.geometry?.dispose(); grid.material?.dispose(); grid = null; }
+    if (groundPlane) { scene.remove(groundPlane); groundPlane.geometry?.dispose(); groundPlane.material?.dispose(); groundPlane = null; }
+    if (clayMat) { clayMat.dispose(); clayMat = null; }
+    if (envTex) { envTex.dispose(); envTex = null; }
+    if (pmrem) { pmrem.dispose(); pmrem = null; }
+    controls?.dispose();
+    if (renderer) {
+      try { renderer.dispose(); } catch {}
+      try { renderer.forceContextLoss?.(); } catch {}
+      if (renderer.domElement) {
+        renderer.domElement.width = 0;
+        renderer.domElement.height = 0;
+        renderer.domElement.remove();
+      }
+      renderer = null;
+    }
+    initialized = false;
+  }
+
+  function buildGrid(isDark) {
+    if (grid) { scene.remove(grid); grid.geometry?.dispose(); grid.material?.dispose(); }
+    const c1 = isDark ? 0x475569 : 0x94a3b8;
+    const c2 = isDark ? 0x1e293b : 0xcbd5e1;
+    grid = new THREE.GridHelper(20, 20, c1, c2);
+    grid.material.opacity = isDark ? 0.34 : 0.55;
+    grid.material.transparent = true;
+    grid.position.y = -0.001;
+    scene.add(grid);
+  }
+
+  function setTheme(theme) {
+    const isLight = theme === 'light';
+    document.body.classList.toggle('light', isLight);
+    document.body.classList.toggle('dark', !isLight);
+    const show = grid ? grid.visible : true;
+    buildGrid(!isLight);
+    if (grid) grid.visible = show;
+    if (groundPlane) groundPlane.material.opacity = isLight ? 0.14 : 0.24;
+  }
+
+  function setLighting(mode) {
+    if (mode === 'clay') {
+      if (!clayMode) {
+        clayMode = true;
+        if (!clayMat) clayMat = new THREE.MeshStandardMaterial({ color: 0xd8dce3, roughness: 0.72, metalness: 0.05 });
+        savedMats.clear();
+        root.traverse((o) => {
+          if (o.isMesh) {
+            savedMats.set(o, o.material);
+            o.material = clayMat;
+          }
+        });
+      }
+      keyLight.intensity = 1.65;
+      fillLight.intensity = 0.45;
+      rimLight.intensity = 0.35;
+      hemiLight.intensity = 0.45;
+      scene.environment = null;
+      return;
+    }
+    if (clayMode) {
+      clayMode = false;
+      for (const [mesh, mat] of savedMats.entries()) mesh.material = mat;
+      savedMats.clear();
+    }
+    scene.environment = envTex;
+    if (mode === 'dramatic') {
+      keyLight.intensity = 2.4;
+      keyLight.position.set(6, 7, 3);
+      fillLight.intensity = 0.2;
+      rimLight.intensity = 1.15;
+      hemiLight.intensity = 0.22;
+      renderer.toneMappingExposure = 1.0;
+    } else {
+      keyLight.intensity = 1.45;
+      keyLight.position.set(5, 8, 6);
+      fillLight.intensity = 0.55;
+      rimLight.intensity = 0.45;
+      hemiLight.intensity = 0.55;
+      renderer.toneMappingExposure = 1.08;
+    }
+  }
+
+  function disposeObject(obj) {
+    obj.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) {
+        const arr = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of arr) {
+          for (const k in m) {
+            if (m[k] && m[k].isTexture) m[k].dispose();
+          }
+          m.dispose?.();
+        }
+      }
+    });
+  }
+
+  function clearRoot() {
+    if (clayMode) { clayMode = false; savedMats.clear(); }
+    while (root.children.length) {
+      const ch = root.children[0];
+      root.remove(ch);
+      disposeObject(ch);
+    }
+    explodeOrigins.clear();
+    if (mixer) { mixer.stopAllAction(); mixer = null; }
+    clips = [];
+    activeAction = null;
+  }
+
+  function snapshotExplodeOrigins() {
+    explodeOrigins.clear();
+    const box = new THREE.Box3().setFromObject(root);
+    if (box.isEmpty()) return;
+    box.getCenter(modelCenter);
+    root.traverse((o) => {
+      if (o.isMesh) {
+        const mb = new THREE.Box3().setFromObject(o);
+        const mc = new THREE.Vector3();
+        mb.getCenter(mc);
+        const dir = mc.sub(modelCenter);
+        if (dir.lengthSq() < 1e-6) dir.set(0, 1, 0);
+        else dir.normalize();
+        explodeOrigins.set(o, { pos: o.position.clone(), dir, dist: box.getSize(new THREE.Vector3()).length() * 0.42 });
+      }
+    });
+  }
+
+  function fitCamera(customCam) {
+    const box = new THREE.Box3().setFromObject(root);
+    if (box.isEmpty()) {
+      camera.position.set(3.2, 2.2, 3.8);
+      controls.target.set(0, 0, 0);
+      controls.update();
+      return;
+    }
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+
+    // Coloca grade e plano de sombra na base do objeto
+    if (grid) {
+      grid.position.y = box.min.y - 0.002;
+      const gScale = Math.max(0.2, maxDim / 3.5);
+      grid.scale.setScalar(gScale);
+    }
+    if (groundPlane) {
+      groundPlane.position.y = box.min.y - 0.003;
+    }
+
+    if (customCam && Array.isArray(customCam.pos)) {
+      camera.position.set(customCam.pos[0] || 3, customCam.pos[1] || 2, customCam.pos[2] || 4);
+      const t = Array.isArray(customCam.target) ? customCam.target : [center.x, center.y, center.z];
+      controls.target.set(t[0] || 0, t[1] || 0, t[2] || 0);
+    } else {
+      const fov = camera.fov * (Math.PI / 180);
+      const dist = (maxDim / (2 * Math.tan(fov / 2))) * 1.68;
+      camera.position.set(center.x + dist * 0.72, center.y + dist * 0.52, center.z + dist * 0.85);
+      controls.target.copy(center);
+    }
+    camera.near = Math.max(0.005, maxDim / 500);
+    camera.far = Math.max(100, maxDim * 80);
+    camera.updateProjectionMatrix();
+    controls.update();
+  }
+
+  function collectMeta() {
+    let triangles = 0;
+    const meshes = [];
+    root.traverse((o) => {
+      if (o.isMesh) {
+        if (o.name) meshes.push(o.name);
+        const g = o.geometry;
+        if (g) {
+          if (g.index) triangles += g.index.count / 3;
+          else if (g.attributes?.position) triangles += g.attributes.position.count / 3;
+        }
+      }
+    });
+    return {
+      triangles: Math.round(triangles),
+      meshes: meshes.slice(0, 60),
+      animations: clips.map((c, i) => ({ index: i, name: c.name || `Animação ${i + 1}`, duration: c.duration })),
+    };
+  }
+
+  function enableShadows(obj) {
+    obj.traverse((o) => {
+      if (o.isMesh) {
+        o.castShadow = true;
+        o.receiveShadow = true;
+      }
+    });
+  }
+
+  async function loadModel(url, extHint = '') {
+    const cleanExt = (extHint || String(url || '').split(/[?#]/)[0].split('.').pop() || '').toLowerCase();
+    return new Promise((resolve, reject) => {
+      const finish = (obj, anims = []) => {
+        enableShadows(obj);
+        root.add(obj);
+        if (anims && anims.length) {
+          mixer = new THREE.AnimationMixer(obj);
+          clips = anims;
+          activeAction = mixer.clipAction(clips[0]);
+          activeAction.play();
+        }
+        snapshotExplodeOrigins();
+        resolve(obj);
+      };
+      if (cleanExt === 'glb' || cleanExt === 'gltf' || !cleanExt) {
+        new GLTFLoader().load(url, (gltf) => finish(gltf.scene, gltf.animations || []), undefined, reject);
+      } else if (cleanExt === 'obj') {
+        new OBJLoader().load(url, (obj) => {
+          obj.traverse((o) => {
+            if (o.isMesh && !o.material) {
+              o.material = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.45, metalness: 0.15 });
+            }
+          });
+          finish(obj);
+        }, undefined, reject);
+      } else if (cleanExt === 'stl') {
+        new STLLoader().load(url, (geo) => {
+          geo.computeVertexNormals();
+          const mat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.38, metalness: 0.25 });
+          const mesh = new THREE.Mesh(geo, mat);
+          mesh.name = 'STLModel';
+          finish(mesh);
+        }, undefined, reject);
+      } else if (cleanExt === 'ply') {
+        new PLYLoader().load(url, (geo) => {
+          geo.computeVertexNormals();
+          const hasColors = !!geo.attributes?.color;
+          const mat = new THREE.MeshStandardMaterial({ color: hasColors ? 0xffffff : 0x94a3b8, vertexColors: hasColors, roughness: 0.45, metalness: 0.15 });
+          const mesh = new THREE.Mesh(geo, mat);
+          mesh.name = 'PLYModel';
+          finish(mesh);
+        }, undefined, reject);
+      } else {
+        new GLTFLoader().load(url, (gltf) => finish(gltf.scene, gltf.animations || []), undefined, reject);
+      }
+    });
+  }
+
+  function findTargets(name) {
+    const q = String(name || '').toLowerCase();
+    const exact = [], partial = [];
+    root.traverse((o) => {
+      const n = (o.name || '').toLowerCase();
+      if (!n) return;
+      if (n === q) exact.push(o);
+      else if (n.includes(q)) partial.push(o);
+    });
+    return exact.length ? exact : partial;
+  }
+
+  function applyMatProp(obj, prop, val) {
+    obj.traverse((o) => {
+      if (!o.isMesh || !o.material) return;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of mats) {
+        if (prop === 'color' && m.color) m.color.set(val);
+        else if (prop === 'emissive' && m.emissive) m.emissive.set(val);
+        else if (prop === 'wireframe') m.wireframe = !!val;
+        else if (prop === 'opacity') { m.transparent = Number(val) < 0.999; m.opacity = Number(val); }
+        else if (prop === 'metalness' && 'metalness' in m) m.metalness = Number(val);
+        else if (prop === 'roughness' && 'roughness' in m) m.roughness = Number(val);
+        m.needsUpdate = true;
+      }
+    });
+  }
+
+  function applyBinding(bind, val) {
+    if (!bind) return;
+    const b = String(bind).trim();
+    if (b === 'scene.explode') {
+      const t = Number(val) || 0;
+      for (const [mesh, info] of explodeOrigins.entries()) {
+        mesh.position.copy(info.pos).addScaledVector(info.dir, info.dist * t);
+      }
+      return;
+    }
+    if (b === 'scene.grid') { if (grid) grid.visible = !!val; return; }
+    if (b === 'scene.autoRotate') { controls.autoRotate = !!val; return; }
+    if (b === 'scene.autoRotateSpeed') { controls.autoRotateSpeed = Number(val) || 1.5; return; }
+    if (b === 'scene.lighting') { setLighting(String(val || 'studio')); return; }
+    if (b === 'anim.speed') { animSpeed = Number(val); return; }
+    if (b === 'anim.playing') { animPlaying = !!val; return; }
+    if (b === 'anim.clip') { playClip(Number(val)); return; }
+    if (b.startsWith('material.')) {
+      applyMatProp(root, b.slice(9), val);
+      return;
+    }
+    if (b.startsWith('morph:')) {
+      const morphName = b.slice(6);
+      root.traverse((o) => {
+        if (o.isMesh && o.morphTargetDictionary && o.morphTargetInfluences) {
+          const idx = o.morphTargetDictionary[morphName];
+          if (idx != null) o.morphTargetInfluences[idx] = Number(val);
+        }
+      });
+      return;
+    }
+    if (b.startsWith('mesh:')) {
+      const rest = b.slice(5);
+      const dot = rest.indexOf('.');
+      if (dot < 0) return;
+      const mName = rest.slice(0, dot);
+      const prop = rest.slice(dot + 1);
+      const targets = findTargets(mName);
+      for (const o of targets) {
+        if (prop === 'visible') o.visible = !!val;
+        else if (prop === 'scale') o.scale.setScalar(Number(val) || 1);
+        else if (prop.startsWith('material.')) applyMatProp(o, prop.slice(9), val);
+        else if (prop.startsWith('rotation.')) o.rotation[prop.slice(9)] = Number(val) || 0;
+        else if (prop.startsWith('position.')) o.position[prop.slice(9)] = Number(val) || 0;
+        else if (prop.startsWith('scale.')) o.scale[prop.slice(6)] = Number(val) || 1;
+      }
+    }
+  }
+
+  function playClip(idx) {
+    if (!mixer || !clips.length) return;
+    const i = Math.max(0, Math.min(clips.length - 1, Number(idx) || 0));
+    if (activeAction) activeAction.stop();
+    activeAction = mixer.clipAction(clips[i]);
+    activeAction.reset().play();
+    animPlaying = true;
+  }
+
+  function makeCtx() {
+    return {
+      THREE, scene, root, camera, controls,
+      loadModel, clearRoot, fitCamera, setLighting,
+      enableShadows: () => enableShadows(root),
+      snapshotExplode: snapshotExplodeOrigins,
+    };
+  }
+
+  async function runInit(spec) {
+    initEngine();
+    curSpec = spec || {};
+    curParams = { ...(spec.initialParams || {}) };
+    userHandlers = { setup: null, update: null, onAction: null };
+    clearRoot();
+
+    setTheme(spec.theme || 'dark');
+    if (grid) grid.visible = spec.grid !== false;
+    controls.autoRotate = !!spec.autoRotate;
+    controls.autoRotateSpeed = Number(spec.autoRotateSpeed) || 1.6;
+    if (spec.lighting) setLighting(spec.lighting);
+
+    try {
+      if (spec.modelUrl) {
+        await loadModel(spec.modelUrl, spec.modelExt || '');
+      }
+      if (spec.script && typeof spec.script === 'string') {
+        const fn = new Function('THREE', 'ctx', `
+          "use strict";
+          ${spec.script}
+          return {
+            setup: typeof setup === 'function' ? setup : null,
+            update: typeof update === 'function' ? update : null,
+            onAction: typeof onAction === 'function' ? onAction : null
+          };
+        `);
+        const ctx = makeCtx();
+        const res = fn(THREE, ctx);
+        userHandlers = res || {};
+        if (userHandlers.setup) await userHandlers.setup(ctx, curParams);
+        if (userHandlers.update) await userHandlers.update(curParams, ctx);
+        enableShadows(root);
+        snapshotExplodeOrigins();
+      }
+      // Aplica bindings declarativos iniciais
+      if (Array.isArray(spec.controls)) {
+        for (const c of spec.controls) {
+          if (c.bind && c.id in curParams) applyBinding(c.bind, curParams[c.id]);
+        }
+      }
+      const meta = collectMeta();
+      if (meta.triangles > 200000 && renderer) {
+        renderer.shadowMap.enabled = false;
+        root.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; } });
+      }
+      fitCamera(spec.camera);
+      idleUntil = performance.now() + IDLE_CONTINUOUS_MS;
+      requestDraw();
+      post({ type: 'ready', meta });
+    } catch (err) {
+      post({ type: 'error', message: String(err?.message || err || 'Erro ao inicializar cena 3D') });
+    }
+  }
+
+  window.addEventListener('message', async (e) => {
+    const d = e.data;
+    if (!d || typeof d !== 'object') return;
+    if (d.type === 'ping') {
+      post({ type: 'pong' });
+      return;
+    }
+    if (d.type === 'visibility') {
+      isVisible = d.visible !== false;
+      if (isVisible) requestDraw();
+      else if (frameId) { cancelAnimationFrame(frameId); frameId = 0; }
+      return;
+    }
+    if (d.type === 'dispose') {
+      disposeEngine();
+      return;
+    }
+    if (d.type === 'init') {
+      await runInit(d.spec);
+    } else if (d.type === 'param') {
+      curParams[d.id] = d.value;
+      try {
+        if (d.bind) applyBinding(d.bind, d.value);
+        if (userHandlers.update) {
+          await userHandlers.update({ ...curParams }, makeCtx());
+          enableShadows(root);
+        }
+        requestDraw();
+      } catch (err) {
+        post({ type: 'error', message: String(err?.message || err) });
+      }
+    } else if (d.type === 'action') {
+      const a = d.action;
+      if (a === 'resetCamera') fitCamera(curSpec.camera);
+      else if (a === 'toggleGrid') { if (grid) grid.visible = !grid.visible; }
+      else if (a === 'toggleAutoRotate') { controls.autoRotate = !controls.autoRotate; idleUntil = performance.now() + IDLE_CONTINUOUS_MS; }
+      else if (a === 'toggleWireframe') { wireframeAll = !wireframeAll; applyMatProp(root, 'wireframe', wireframeAll); }
+      else if (a === 'setTheme') setTheme(d.value);
+      else if (a === 'setLighting') setLighting(d.value);
+      else if (a === 'playClip') playClip(d.value);
+      else if (a === 'toggleAnim') { animPlaying = !animPlaying; idleUntil = performance.now() + IDLE_CONTINUOUS_MS; }
+      else if (a === 'screenshot') {
+        renderer.render(scene, camera);
+        post({ type: 'screenshot', dataUrl: renderer.domElement.toDataURL('image/png'), mode: d.mode || 'copy' });
+      } else if (userHandlers.onAction) {
+        try { await userHandlers.onAction(a, { ...curParams }, makeCtx()); }
+        catch (err) { post({ type: 'error', message: String(err?.message || err) }); }
+      }
+      requestDraw();
+    }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && isVisible) requestDraw();
+  });
+  window.addEventListener('pagehide', disposeEngine);
+  window.addEventListener('beforeunload', disposeEngine);
+
+  post({ type: 'booted' });
+})();
+</script>
+</body>
+</html>

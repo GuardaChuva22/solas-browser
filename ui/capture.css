@@ -43,6 +43,7 @@ body.has-sel #sel { display: block; }
 body.drawing .hd, body.dragging .hd { opacity: 0; }
 
 #size {
+  backdrop-filter: blur(10px);
   position: absolute; left: 0; bottom: calc(100% + 7px); white-space: nowrap;
   padding: 3px 8px; border-radius: 6px; font: 600 11px/1.3 var(--font); font-variant-numeric: tabular-nums;
   color: #fff; background: rgba(18, 18, 18, .78); box-shadow: 0 0 0 1px rgba(255, 255, 255, .08), 0 4px 14px rgba(0, 0, 0, .35);
