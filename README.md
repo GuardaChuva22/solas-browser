@@ -190,7 +190,7 @@ Acompanhe o consumo real por processo em **Menu ⋯ → Desempenho e memória**.
 
 ## Instalação
 
-1. Baixe **`Solas-v0.5.0-windows-x64.zip`** (recomendado — já inclui `solas.exe` + `avora-bridge.exe` na mesma pasta para os conectores nativos da Área de IA) ou **`solas.exe`** na [página de versões](https://github.com/GuardaChuva22/solas-browser/releases/latest).
+1. Baixe **`Solas-v0.5.1-windows-x64.zip`** (recomendado — já inclui `solas.exe` + `avora-bridge.exe` na mesma pasta para os conectores nativos da Área de IA) ou **`solas.exe`** na [página de versões](https://github.com/GuardaChuva22/solas-browser/releases/latest).
 2. Extraia (se baixou o `.zip`) e abra o `solas.exe`. Não precisa instalar.
 
 Feito e testado no **Windows 11 (x64)**; o Windows 10 também funciona. Requer o [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), que já vem instalado no Windows 11.

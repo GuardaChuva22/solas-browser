@@ -2843,6 +2843,7 @@ void main() {
     const byId = new Map(AI.conversations.map(c => [c.id, c]));
     const waiting = new Set([...AI.questions.values()].filter(item => !item.thread?.childId).map(item => item.convId));
     const waitingRoots = new Set([...waiting].map(id => byId.get(id)?.parentId || id));
+    const runningRoots = new Set([...AI.runningConvs].map(id => byId.get(id)?.parentId || id));
     const matchesFilter = id => {
       const key = 'c:' + id;
       switch (filter) {
@@ -2961,6 +2962,14 @@ void main() {
         },
       }, svg(ICONS.ellipsis));
 
+      // Trabalho em andamento que não está à vista: projeto fechado ou chat atrás do "Mostrar mais".
+      const STEP = 5;
+      const limit = q ? Infinity : (AI.projShown.get(p.id) || STEP);
+      const hidden = convs.filter((c, i) => i >= limit && !keepVisible(c));
+      const busy = (isExpanded ? hidden : convs).some((c) => runningRoots.has(c.id))
+        || (!isExpanded && staff.some((a) => a.running || AI.runningConvs.has(a.dmConvId)));
+      const asking = !isExpanded && (convs.some((c) => waitingRoots.has(c.id)) || staff.some((a) => waiting.has(a.dmConvId)));
+
       const key = sideKey('proj', p.id);
       const unread = isExpanded ? 0 : staff.reduce((n, a) => n + (a.dmUnread || 0), 0);
       const projRow = h(`div.ai-proj-row${isActiveProj ? '.active' : ''}`, {
@@ -2988,7 +2997,7 @@ void main() {
       },
         makeProjIconEl(p),
         h('span.ai-proj-name', null, p.name),
-        !isExpanded && (convs.some((c) => waitingRoots.has(c.id)) || staff.some((a) => waiting.has(a.dmConvId))) ? questionDot() : null,
+        asking ? questionDot() : busy ? h('span.ai-spinner', { title: 'IA trabalhando neste projeto', role: 'img', 'aria-label': 'IA trabalhando neste projeto' }) : null,
         unread ? h('span.ai-ag-unread.dm', { title: `${unread} mensagem(ns) nova(s) de agentes` }, String(unread)) : null,
         h('div.ai-proj-acts', null, newChatBtn, moreBtn),
       );
@@ -3005,9 +3014,6 @@ void main() {
         if (target(chats)) fill(convsEl, chats, [], rowFor);
         else if (!staff.length && !target(agents)) convsEl.append(h('div.ai-proj-empty-hint', null, 'Nenhum chat ainda'));
       } else {
-        const STEP = 5;
-        const limit = q ? Infinity : (AI.projShown.get(p.id) || STEP);
-        const hidden = convs.filter((c, i) => i >= limit && !keepVisible(c));
         const hiddenSet = new Set(hidden);
         fill(convsEl, chats, convs.filter((c) => !hiddenSet.has(c)), (c) => rowFor(c, chats));
         const moreButton = (label, next) => h('button.ai-proj-more', {

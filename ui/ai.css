@@ -3880,12 +3880,13 @@ body.reduce .ai-skel-dot { animation: none !important; }
   width: 13px; height: 13px; display: block; object-fit: contain;
 }
 .ai-ref-ico img { border-radius: 3px; }
+.ai-ref-pill.conn .ai-ref-ico, .ai-ref-pill.conn .ai-ref-ico :is(svg, img) { width: 16px; height: 16px; }
 .ai-ref-initial {
   font: 700 10.5px/1 var(--font-d);
   color: var(--ref-c, var(--ai-text2));
 }
 .ai-ref-lbl {
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.4;
 }
 
 /* Conector: cápsula arredondada com cor oficial da marca */
@@ -4100,6 +4101,7 @@ body.reduce .ai-skel-dot { animation: none !important; }
   width: 16px; height: 16px; display: block; object-fit: contain;
 }
 .ai-mention-ico img { border-radius: 4px; }
+.ai-mention-ico.conn :is(svg, img) { width: 18px; height: 18px; }
 .ai-mention-ico.skill svg {
   color: var(--ref-c, #8b5cf6);
   stroke: currentColor; fill: none; stroke-width: 1.9;
@@ -4348,6 +4350,8 @@ body.reduce .ai-skel-dot { animation: none !important; }
 .ai-ag-top-proj .ai-proj-ico svg { width: 12.5px; height: 12.5px; }
 /* contador do projeto fechado: some no hover e dá lugar às ações */
 .ai-proj-row > .ai-ag-unread { margin-right: 4px; }
+.ai-proj-row > .ai-spinner { width: 12px; height: 12px; border-width: 1.6px; margin-right: 6px; }
+.ai-proj-row:not(:hover, :focus-within):has(> .ai-spinner) .ai-proj-acts { display: none; }
 .ai-proj-row:hover > .ai-ag-unread, .ai-proj-row:not(:hover):has(> .ai-ag-unread) .ai-proj-acts { display: none; }
 
 /* hierarquia: o que está no projeto fica recuado, preso a ele por uma linha na cor do projeto */

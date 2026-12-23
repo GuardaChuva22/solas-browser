@@ -1319,8 +1319,15 @@ impl App {
             self.wf[i].wv = Some(wv);
             self.wf[i].ready = false;
         }
+        // Falhou várias vezes seguidas: a página travou ou caiu, abre de novo.
+        if req.tries == 4 && self.wf[i].ready {
+            if let Some(wv) = self.wf[i].wv.as_ref() {
+                wv.load_url(site.home);
+            }
+            self.wf[i].ready = false;
+        }
         if !self.wf[i].ready {
-            self.wf[i].queue.push(req);
+            self.wf[i].queue.push(webfetch::Req { tries: req.tries + u8::from(req.tries == 4), ..req });
             return;
         }
         let Some(wv) = self.wf[i].wv.as_ref() else { return };
@@ -1333,11 +1340,22 @@ impl App {
             ),
         };
         let reply = req.reply.clone();
+        let again = req.can_retry().then(|| (self.proxy.clone(), webfetch::Req { tries: req.tries + 1, ..req.clone() }));
         let res = unsafe {
             wv.webview().CallDevToolsProtocolMethod(
                 &HSTRING::from(method),
                 &HSTRING::from(params),
                 &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |err, out| {
+                    // O site recarrega sozinho logo após abrir (anti-robô) e derruba o script: refaz.
+                    if err.is_err() {
+                        if let Some((p, r)) = again {
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(1500));
+                                let _ = p.send_event(Ev::WebFetch(r));
+                            });
+                            return Ok(());
+                        }
+                    }
                     let _ = reply.send(if is_cdp {
                         webfetch::cdp_result(err.is_ok(), &out)
                     } else {

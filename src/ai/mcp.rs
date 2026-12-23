@@ -2351,6 +2351,43 @@ pub fn current_studio_mcp_exe() -> Option<PathBuf> {
         .map(|d| d.join("StudioMCP.exe"))
 }
 
+/// `uvx` do Solas: usa o do usuário se houver; senão baixa o uv oficial (Astral) uma única vez.
+fn ensure_uvx() -> Result<PathBuf, String> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _g = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    // instalador oficial: fica aqui mesmo quando o PATH do Solas ainda é o antigo
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        let p = PathBuf::from(home).join(".local").join("bin").join("uvx.exe");
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    let base = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA não definido")?;
+    let dir = PathBuf::from(base).join("Solas").join("data").join("ai").join("tools").join("uv");
+    let exe = dir.join("uvx.exe");
+    if exe.is_file() && dir.join("uv.exe").is_file() {
+        return Ok(exe);
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let arch = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
+    let zip = dir.join("uv.zip");
+    super::stt::download(
+        &format!("https://github.com/astral-sh/uv/releases/latest/download/uv-{arch}-pc-windows-msvc.zip"),
+        &zip,
+        "uv",
+        &|_, _| {},
+    )?;
+    // tar do Windows (bsdtar) abre .zip; o do Git, que pode vir antes no PATH, não
+    let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32").join("tar.exe");
+    let st = Command::new(tar).arg("-xf").arg(&zip).arg("-C").arg(&dir).creation_flags(CREATE_NO_WINDOW).status();
+    let _ = std::fs::remove_file(&zip);
+    if st.is_ok_and(|s| s.success()) && exe.is_file() {
+        Ok(exe)
+    } else {
+        Err("não consegui extrair o uv".into())
+    }
+}
+
 fn resolve_stdio_command(command: &str, args: &[String]) -> (String, Vec<String>) {
     let trimmed = command.trim();
     if trimmed.to_ascii_lowercase().ends_with("studiomcp.exe") {
@@ -2393,6 +2430,12 @@ fn resolve_stdio_command(command: &str, args: &[String]) -> (String, Vec<String>
         trimmed.to_string()
     };
 
+    let resolved = if resolved == trimmed && matches!(trimmed.to_ascii_lowercase().as_str(), "uvx" | "uvx.exe") {
+        ensure_uvx().map(|p| p.to_string_lossy().into_owned()).unwrap_or(resolved)
+    } else {
+        resolved
+    };
+
     let lo = resolved.to_ascii_lowercase();
     if lo.ends_with(".cmd") || lo.ends_with(".bat") {
         let mut full = vec!["/c".to_string(), resolved];
@@ -2403,10 +2446,55 @@ fn resolve_stdio_command(command: &str, args: &[String]) -> (String, Vec<String>
     }
 }
 
+/// Pasta do cache do npx citada num erro de módulo ausente (instalação interrompida no meio).
+fn broken_npx_dir(stderr: &str) -> Option<PathBuf> {
+    if !stderr.contains("MODULE_NOT_FOUND") && !stderr.contains("Cannot find module") {
+        return None;
+    }
+    // o Node imprime o caminho às vezes com as barras escapadas
+    let text = stderr.replace("\\\\", "\\");
+    let mark = "\\npm-cache\\_npx\\";
+    let at = text.find(mark)?;
+    let start = text[..at].rfind(['\'', '"', '\n', '(']).map_or(0, |i| i + 1);
+    let from = text[start..at].find(":\\").map_or(start, |i| start + i.saturating_sub(1));
+    let hash: String = text[at + mark.len()..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+    (hash.len() >= 12).then(|| PathBuf::from(format!("{}{}{}", &text[from..at], mark, hash)))
+}
+
+/// Última linha útil do stderr, para o erro dizer o motivo real.
+fn stderr_reason(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let pick = lines
+        .iter()
+        .rev()
+        .find(|l| l.contains("Error:") || l.contains("error:") || l.starts_with("npm error"))
+        .or(lines.last());
+    pick.map(|l| truncate_str(l, 220)).unwrap_or_default()
+}
+
 fn stdio_probe_mcp(
     command: &str,
     args: &[String],
     env: &HashMap<String, String>,
+) -> Result<ProbeOk, String> {
+    let mut stderr = String::new();
+    let first = stdio_probe_once(command, args, env, &mut stderr);
+    if first.is_err() {
+        // Cache do npx corrompido: apaga só esse pacote e baixa de novo, uma vez.
+        if let Some(dir) = broken_npx_dir(&stderr).filter(|d| d.is_dir()) {
+            if std::fs::remove_dir_all(&dir).is_ok() {
+                return stdio_probe_once(command, args, env, &mut String::new());
+            }
+        }
+    }
+    first
+}
+
+fn stdio_probe_once(
+    command: &str,
+    args: &[String],
+    env: &HashMap<String, String>,
+    stderr_out: &mut String,
 ) -> Result<ProbeOk, String> {
     let (bin, final_args) = resolve_stdio_command(command, args);
     let mut cmd = Command::new(&bin);
@@ -2423,8 +2511,31 @@ fn stdio_probe_mcp(
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Não consegui iniciar '{}': {}", command, e))?;
+        .map_err(|e| match (e.kind(), command.trim()) {
+            (std::io::ErrorKind::NotFound, "npx" | "node") => "Este conector precisa do Node.js. Instale em nodejs.org e tente de novo.".to_string(),
+            (std::io::ErrorKind::NotFound, "uvx") => "Não consegui baixar o uv, que este conector usa. Confira a internet e tente de novo.".to_string(),
+            _ => format!("Não consegui iniciar '{}': {}", command, e),
+        })?;
     let pid = child.id();
+
+    // Lê o stderr sempre: cheio, ele trava o servidor; e é nele que está o motivo da falha.
+    let err_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let err_thread = child.stderr.take().map(|mut e| {
+        let buf = err_buf.clone();
+        std::thread::spawn(move || {
+            let mut b = [0u8; 4096];
+            while let Ok(n) = e.read(&mut b) {
+                if n == 0 {
+                    break;
+                }
+                if let Ok(mut v) = buf.lock() {
+                    v.extend_from_slice(&b[..n]);
+                    let extra = v.len().saturating_sub(64 << 10);
+                    v.drain(..extra);
+                }
+            }
+        })
+    });
 
     let mut stdin = child
         .stdin
@@ -2435,17 +2546,22 @@ fn stdio_probe_mcp(
         .take()
         .ok_or_else(|| "Falha ao abrir stdout do servidor MCP.".to_string())?;
 
-    // Watchdog de 30s (npx pode baixar o pacote na primeira vez)
+    // Watchdog: npx/uvx baixam o pacote na primeira vez (o do Firebase leva ~1 min), e matar a
+    // instalação no meio corrompe o cache. Os demais respondem em segundos.
+    let limit_s: u64 = if matches!(command.trim(), "npx" | "uvx") { 240 } else { 30 };
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let timed_c = timed_out.clone();
     let done_flag = Arc::new(AtomicBool::new(false));
     let done_c = done_flag.clone();
     std::thread::spawn(move || {
-        for _ in 0..300 {
+        for _ in 0..limit_s * 10 {
             if done_c.load(Ordering::Relaxed) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
         if !done_c.load(Ordering::Relaxed) {
+            timed_c.store(true, Ordering::Relaxed);
             kill_process_tree(pid);
         }
     });
@@ -2500,7 +2616,23 @@ fn stdio_probe_mcp(
     if !got_init {
         done_flag.store(true, Ordering::Relaxed);
         kill_process_tree(pid);
-        return Err("O servidor MCP local não respondeu ao handshake initialize (verifique se Node/uvx está instalado e as credenciais são válidas).".into());
+        // o processo já morreu: o resto do stderr chega na hora
+        for _ in 0..20 {
+            if err_thread.as_ref().is_none_or(|t| t.is_finished()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        *stderr_out = err_buf.lock().map(|v| String::from_utf8_lossy(&v).into_owned()).unwrap_or_default();
+        if timed_out.load(Ordering::Relaxed) {
+            return Err(format!("O conector não respondeu em {limit_s}s. Confira a internet e tente de novo."));
+        }
+        let why = stderr_reason(stderr_out);
+        return Err(if why.is_empty() {
+            "O conector fechou antes de responder.".into()
+        } else {
+            format!("O conector fechou antes de responder: {why}")
+        });
     }
 
     let _ = writeln!(
@@ -6955,5 +7087,41 @@ mod slim_tests {
         assert!(!out.contains("archived") && !out.contains("checklists_count"));
         println!("{} -> {} ({}%)", raw.len(), out.len(), out.len() * 100 / raw.len());
         assert!(out.len() * 10 < raw.len() * 6);
+    }
+}
+
+#[cfg(test)]
+mod stdio_tests {
+    use super::*;
+
+    #[test]
+    fn acha_cache_npx_quebrado() {
+        let want = PathBuf::from(r"C:\Users\A B\AppData\Local\npm-cache\_npx\ba4f1959e38407b5");
+        let raw = "Error: Cannot find module './x'\n  requireStack: [\n    'C:\\\\Users\\\\A B\\\\AppData\\\\Local\\\\npm-cache\\\\_npx\\\\ba4f1959e38407b5\\\\node_modules\\\\w.js'";
+        assert_eq!(broken_npx_dir(raw), Some(want.clone()));
+        let plain = "Error: Cannot find module 'C:\\Users\\A B\\AppData\\Local\\npm-cache\\_npx\\ba4f1959e38407b5\\node_modules\\w.js'";
+        assert_eq!(broken_npx_dir(plain), Some(want));
+        assert_eq!(broken_npx_dir("Error: outro erro em C:\\x\\npm-cache\\_npx\\ba4f1959e38407b5"), None);
+        assert_eq!(broken_npx_dir("Cannot find module C:\\npm-cache\\_npx\\..\\.."), None);
+    }
+
+    /// Rede: `cargo test conecta_de_verdade -- --ignored`
+    #[test]
+    #[ignore]
+    fn conecta_de_verdade_firebase() {
+        let a: Vec<String> = ["-y", "firebase-tools@latest", "mcp"].map(String::from).into();
+        assert!(!stdio_probe_mcp("npx", &a, &HashMap::new()).unwrap().tools.is_empty());
+    }
+
+    #[test]
+    #[ignore]
+    fn conecta_de_verdade_polymarket() {
+        assert!(!stdio_probe_mcp("uvx", &["polymarket-mcp".into()], &HashMap::new()).unwrap().tools.is_empty());
+    }
+
+    #[test]
+    #[ignore]
+    fn conecta_de_verdade_fetch() {
+        assert!(!stdio_probe_mcp("uvx", &["mcp-server-fetch".into()], &HashMap::new()).unwrap().tools.is_empty());
     }
 }

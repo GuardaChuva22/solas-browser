@@ -78,6 +78,8 @@ body.noglass { --chrome-bg: var(--bg); }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: default; }
 input { font: inherit; color: inherit; }
 svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+/* Logos oficiais de marca: só as cores do próprio SVG, sem o contorno dos ícones do app */
+svg.brand-svg { fill: initial; stroke: initial; stroke-width: initial; stroke-linecap: initial; stroke-linejoin: initial; shape-rendering: geometricPrecision; }
 svg.ico { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 svg.ico-fill { fill: currentColor; stroke: none; }
 :focus { outline: none; }

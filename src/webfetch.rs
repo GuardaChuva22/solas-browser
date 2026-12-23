@@ -65,7 +65,7 @@ fn site_of_host(host: &str) -> Option<usize> {
     SITES.iter().position(|s| s.hosts.contains(&host))
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Req {
     pub url: String,
     pub method: String,
@@ -77,6 +77,18 @@ pub struct Req {
     pub cdp: Option<(String, String)>,
     /// (status, content-type, corpo)
     pub reply: mpsc::Sender<(u16, String, String)>,
+    /// quantas vezes já foi refeito porque a página recarregou no meio
+    pub tries: u8,
+}
+
+/// Tentativas extras quando a página navega durante o `fetch`.
+pub const MAX_TRIES: u8 = 6;
+
+impl Req {
+    /// Só leitura pode ser refeita: um POST interrompido talvez já tenha chegado ao site.
+    pub fn can_retry(&self) -> bool {
+        self.cdp.is_none() && self.tries < MAX_TRIES && matches!(self.method.as_str(), "GET" | "HEAD")
+    }
 }
 
 fn secret() -> String {
@@ -197,6 +209,7 @@ fn handle(mut stream: TcpStream, key: &str, send: &impl Fn(Req)) -> std::io::Res
             site,
             cdp: Some((cdp_method.to_string(), params.to_string())),
             reply: tx,
+            tries: 0,
         });
         180
     } else {
@@ -211,6 +224,7 @@ fn handle(mut stream: TcpStream, key: &str, send: &impl Fn(Req)) -> std::io::Res
             site,
             cdp: None,
             reply: tx,
+            tries: 0,
         });
         60
     };
@@ -221,7 +235,7 @@ fn handle(mut stream: TcpStream, key: &str, send: &impl Fn(Req)) -> std::io::Res
 }
 
 /// Script executado na página (Runtime.evaluate com awaitPromise). Espera passar o desafio do
-/// Cloudflare se ele aparecer e devolve {s, ct, b} em JSON.
+/// Cloudflare se ele aparecer (e, em envios, a página recém-aberta assentar) e devolve {s, ct, b} em JSON.
 pub fn script(req: &Req) -> String {
     let q = json!({
         "url": req.url,
@@ -231,6 +245,7 @@ pub fn script(req: &Req) -> String {
     });
     format!(
         r#"(async()=>{{const q={q};const wait=ms=>new Promise(z=>setTimeout(z,ms));
+if(q.method!=='GET'&&q.method!=='HEAD')while(performance.now()<5000)await wait(250);
 for(let i=0;i<8;i++){{if(/just a moment|um momento/i.test(document.title)){{await wait(1500);continue}}
 let r,t;try{{r=await fetch(q.url,{{method:q.method,headers:q.headers,body:q.body??undefined,credentials:'include',cache:'no-store'}});t=await r.text()}}catch(e){{await wait(800);continue}}
 if(r.status===403&&/_cf_chl|Just a moment/i.test(t)){{await wait(2000);continue}}
@@ -263,6 +278,6 @@ pub fn parse_result(ok: bool, raw: &str) -> (u16, String, String) {
     let msg = v["exceptionDetails"]["exception"]["description"]
         .as_str()
         .or(v["exceptionDetails"]["text"].as_str())
-        .unwrap_or(if ok { "resposta vazia" } else { "a página do site ainda está carregando" });
+        .unwrap_or(if ok { "resposta vazia" } else { "a página do site recarregou no meio da consulta; tente de novo" });
     (503, "application/json".into(), json!({ "message": format!("Solas: {}", msg) }).to_string())
 }

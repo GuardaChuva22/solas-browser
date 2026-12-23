@@ -9,6 +9,7 @@
 .rd-ico { display: grid; place-items: center; flex: none; width: 22px; height: 22px; color: var(--ai-text2); }
 .rd-ico svg, .rd-ico img { width: 17px; height: 17px; }
 .rd-brand { display: contents; }
+.rd-ico .rd-brand :is(svg, img) { width: 18px; height: 18px; }
 .rd-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .rd-main b { font: 600 12.5px/1.3 var(--font); color: var(--ai-text); }
 .rd-main small { font: 400 11px/1.35 var(--font); color: var(--ai-text3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

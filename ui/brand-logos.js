@@ -358,12 +358,13 @@ const BRAND_LOGOS = (() => {
     return color(kind).toUpperCase() === '#ECECEE';
   }
 
+  // `.brand-svg` anula o contorno que o CSS global põe em todo <svg> (deixava rebarba nas logos).
   function iconHtml(kind, name) {
     const k = String(kind || '').toLowerCase();
     if (MONO[k]) {
-      return `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="${MONO[k][1]}" d="${MONO[k][0]}"/></svg>`;
+      return `<svg class="brand-svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="${MONO[k][1]}" d="${MONO[k][0]}"/></svg>`;
     }
-    if (FULL[k]) return FULL[k];
+    if (FULL[k]) return FULL[k].replace('<svg ', '<svg class="brand-svg" ');
     if (IMG[k]) return `<img src="${IMG[k]}" alt="" draggable="false">`;
     if (GENERIC[k] && typeof ICONS !== 'undefined' && ICONS[GENERIC[k]]) return ICONS[GENERIC[k]];
     const ch = (String(name || kind || 'M').trim()[0] || 'M').toUpperCase();
