@@ -23,7 +23,7 @@ func TestDeepgram(t *testing.T) {
 		case "/v1/auth/grant":
 			_, _ = io.WriteString(w, `{"access_token":"jwt","expires_in":30}`)
 		case "/v1/projects":
-			_, _ = io.WriteString(w, `{"projects":[{"project_id":"p1","name":"Easy"}]}`)
+			_, _ = io.WriteString(w, `{"projects":[{"project_id":"p1","name":"Projeto"}]}`)
 		case "/v1/projects/p1/balances":
 			_, _ = io.WriteString(w, `{"balances":[{"balance_id":"b","amount":150.5,"units":"usd"}]}`)
 		case "/v1/listen":
@@ -43,7 +43,7 @@ func TestDeepgram(t *testing.T) {
 	env := &Env{Cred: &Cred{Token: "chave1234"}}
 	ctx := context.Background()
 
-	if acc, err := d.Check(ctx, env); err != nil || acc != "Easy · …1234" {
+	if acc, err := d.Check(ctx, env); err != nil || acc != "Projeto · …1234" {
 		t.Fatalf("check = %q, %v", acc, err)
 	}
 	if u, err := d.Usage(ctx, env); err != nil || u.Used != 50 || u.Limit != 200 {

@@ -422,6 +422,11 @@ struct App {
     /// onde os cards foram postos (x, y, w, h físicos): reaplicado se o Windows mexer por DPI
     media_rect: (i32, i32, i32, i32),
     float_rect: (i32, i32, i32, i32),
+    /// notificações seguradas enquanto outro programa está em tela cheia
+    held_toasts: std::collections::VecDeque<Value>,
+    /// cards prontos que não foram postos na tela pelo mesmo motivo
+    float_parked: bool,
+    media_parked: bool,
     /// tamanho lógico do painel de cores (para refazer ao trocar de monitor arrastando)
     picker_lsz: (f64, f64),
     /// lente do conta-gotas e o tamanho lógico dela
@@ -2601,6 +2606,7 @@ impl App {
         use tao::platform::windows::WindowExtWindows;
         self.poll_downloads();
         self.wa_tick();
+        self.release_held();
         for tab in self.tabs.values() { tab.sh.access.maintenance(tab); }
         let reason = if self.auto_eco { power::heavy_reason(self.window.hwnd() as isize) } else { None };
         if reason.is_some() {
@@ -2889,6 +2895,8 @@ impl App {
             .with_profile_name(comp::UI_PROFILE)
             .with_custom_protocol("solas".into(), move |_, req: Request<Vec<u8>>| serve(&st, req.uri().path()))
             .with_url(format!("solas://localhost/{page}"))
+            // o padrão do wry foca a página ao criar: um card roubaria o foco do jogo
+            .with_focused(false)
             .with_transparent(transparent)
             .with_background_color(if transparent { (0, 0, 0, 0) } else { (0, 0, 0, 255) })
             .with_ipc_handler(move |req: Request<String>| {
@@ -3097,7 +3105,37 @@ impl App {
         true
     }
 
+    /// Saiu da tela cheia: mostra o que ficou segurado.
+    fn release_held(&mut self) {
+        if (self.held_toasts.is_empty() && !self.float_parked && !self.media_parked) || power::fullscreen_app() {
+            return;
+        }
+        if std::mem::take(&mut self.float_parked) {
+            if let Some(f) = self.float.as_ref() {
+                let (x, y, w, h) = self.float_rect;
+                system::place_topmost(f.hwnd(), x, y, w, h, true, false);
+            }
+        }
+        if std::mem::take(&mut self.media_parked) {
+            if let Some(m) = self.media.as_ref() {
+                let (x, y, w, h) = self.media_rect;
+                system::place_topmost(m.hwnd(), x, y, w, h, true, false);
+            }
+        }
+        for v in self.held_toasts.drain(..) {
+            let _ = self.proxy.send_event(Ev::Toast(v.to_string()));
+        }
+    }
+
     fn float_show(&mut self, target: &EventLoopWindowTarget<Ev>, kind: &'static str, mut payload: Value, anchor: Option<(i32, i32)>) {
+        if kind == "toast" && power::fullscreen_app() {
+            // o card empilha até 4: guarda só as mais recentes
+            if self.held_toasts.len() >= 4 {
+                self.held_toasts.pop_front();
+            }
+            self.held_toasts.push_back(payload);
+            return;
+        }
         if !self.ensure_float(target) {
             return;
         }
@@ -3134,6 +3172,7 @@ impl App {
                 let rw = v["w"].as_f64().unwrap_or(0.0);
                 let rh = v["h"].as_f64().unwrap_or(0.0);
                 if rw <= 0.0 || rh <= 0.0 {
+                    self.float_parked = false;
                     system::hide(f.hwnd());
                     return;
                 }
@@ -3162,8 +3201,11 @@ impl App {
                     position: tao::dpi::PhysicalPosition::new(0, 0).into(),
                     size: tao::dpi::PhysicalSize::new(w as u32, h as u32).into(),
                 });
-                system::place_topmost(f.hwnd(), x, y, w, h, true, menu);
                 self.float_rect = (x, y, w, h);
+                self.float_parked = !menu && power::fullscreen_app();
+                if !self.float_parked {
+                    system::place_topmost(f.hwnd(), x, y, w, h, true, menu);
+                }
                 if menu {
                     system::force_foreground(f.hwnd());
                     f.win.set_focus();
@@ -3177,6 +3219,7 @@ impl App {
                 }
             }
             "hide" => {
+                self.float_parked = false;
                 if let Some(f) = self.float.as_ref() {
                     system::hide(f.hwnd());
                 }
@@ -3545,6 +3588,7 @@ impl App {
                 if w <= 0 || h <= 0 {
                     system::hide(m.hwnd());
                     self.media_h = 0;
+                    self.media_parked = false;
                     self.media_wa = None;
                     return;
                 }
@@ -3555,7 +3599,10 @@ impl App {
                     size: tao::dpi::PhysicalSize::new(w as u32, h as u32).into(),
                 });
                 let r = (wa.right - w - mg, wa.bottom - h - mg, w, h);
-                system::place_topmost(m.hwnd(), r.0, r.1, r.2, r.3, true, false);
+                self.media_parked = power::fullscreen_app();
+                if !self.media_parked {
+                    system::place_topmost(m.hwnd(), r.0, r.1, r.2, r.3, true, false);
+                }
                 self.media_rect = r;
                 self.media_h = h;
             }
@@ -5115,6 +5162,8 @@ fn asset(path: &str) -> Option<(Cow<'static, [u8]>, &'static str)> {
         "ai-guard.js" => include_bytes!("../ui/ai-guard.js"),
         "ai-brain.css" => include_bytes!("../ui/ai-brain.css"),
         "ai-brain.js" => include_bytes!("../ui/ai-brain.js"),
+        "ai-work.css" => include_bytes!("../ui/ai-work.css"),
+        "ai-work.js" => include_bytes!("../ui/ai-work.js"),
         "ai-docs.css" => include_bytes!("../ui/ai-docs.css"),
         "ai-docs.js" => include_bytes!("../ui/ai-docs.js"),
         "ai-reader.css" => include_bytes!("../ui/ai-reader.css"),
@@ -5628,6 +5677,9 @@ fn main() {
         media_h: 0,
         media_wa: None,
         media_rect: (0, 0, 0, 0),
+        held_toasts: Default::default(),
+        float_parked: false,
+        media_parked: false,
         float_rect: (0, 0, 0, 0),
         picker_lsz: (0.0, 0.0),
         lens: None,
@@ -5859,7 +5911,7 @@ fn main() {
                 Ev::Replace(media) => {
                     let (sub, (x, y, w, h)) = if media { (app.media.as_ref(), app.media_rect) } else { (app.float.as_ref(), app.float_rect) };
                     if let Some(s) = sub {
-                        if system::is_visible(s.hwnd()) {
+                        if system::is_visible(s.hwnd()) && !power::fullscreen_app() {
                             let _ = s.wv.set_bounds(Rect {
                                 position: tao::dpi::PhysicalPosition::new(0, 0).into(),
                                 size: tao::dpi::PhysicalSize::new(w as u32, h as u32).into(),

@@ -939,6 +939,11 @@ const AiUI = (() => {
       title: 'Notas, páginas, imagens e arquivos seus e dos agentes',
       onclick: () => setView(AI.view === 'docs' ? 'chat' : 'docs'),
     }, svg(ICONS.book), h('span', null, 'Documentos'));
+    const workBadge = h('span.ai-nav-badge', { hidden: true }, '0');
+    const workNavBtn = h('button.ai-nav-btn', {
+      title: 'Tarefas em paralelo, cada uma na sua cópia do projeto',
+      onclick: () => setView(AI.view === 'work' ? 'chat' : 'work'),
+    }, svg(ICONS.layoutGrid), h('span', null, 'Quadro'), workBadge);
     const skillsNavBadge = h('span.ai-nav-badge', { hidden: true }, '0');
     const skillsNavBtn = h('button.ai-nav-btn', {
       title: 'Skills universais para todos os agentes e provedores',
@@ -958,7 +963,7 @@ const AiUI = (() => {
       title: 'Instruções e configurações dos agentes',
       onclick: () => setView(AI.view === 'settings' ? 'chat' : 'settings'),
     }, svg(ICONS.sliders), h('span', null, 'Configurações'));
-    const sideNav = h('nav.ai-side-nav', { 'aria-label': 'Área de IA' }, docsNavBtn, schedNavBtn, skillsNavBtn, connNavBtn);
+    const sideNav = h('nav.ai-side-nav', { 'aria-label': 'Área de IA' }, workNavBtn, docsNavBtn, schedNavBtn, skillsNavBtn, connNavBtn);
 
     const refreshBtn = h('button.ai-mini-ib', {
       title: 'Atualizar limites',
@@ -1262,8 +1267,9 @@ const AiUI = (() => {
     const setPage = h('div.ai-conn-page', { hidden: true }, h('div.ai-conn-inner.slim'));
     const docsPage = h('div.ai-conn-page.dx-page', { hidden: true }, h('div.ai-conn-inner'));
     Docs.wirePage(docsPage);
+    const workPage = h('div.ai-conn-page.wk-page', { hidden: true }, h('div.ai-conn-inner'));
     const srvPage = h('div.ai-conn-page', { hidden: true }, h('div.ai-conn-inner.slim'));
-    const main = h('section.ai-main', null, topBar, bodyArea, docsPage, schedPage, skillsPage, connPage, srvPage, setPage);
+    const main = h('section.ai-main', null, topBar, bodyArea, workPage, docsPage, schedPage, skillsPage, connPage, srvPage, setPage);
     const shell = h('div.ai-shell', null, side, main);
 
     drawerEl.append(shell, attachResizeHandle());
@@ -1271,7 +1277,7 @@ const AiUI = (() => {
     refs = {
       side, schedNavBtn, schedNavBadge, skillsNavBtn, skillsNavBadge, connNavBtn, connNavBadge, searchBtn, searchWrap, searchInput, searchField, searchFilter, searchCount, gaugeStrip, refreshBtn, convList, manageCount,
       main, topBar, bodyArea, compFoot, outline, feed, feedInner, jumpBtn, attachTray, dropOverlay, dropRippleCanvas, questionSlot, queueSlot, composer, replySlot, input: textarea, compBar, voiceBar, onboardSlot,
-      docsPage, docsNavBtn, schedPage, skillsPage, connPage, connHeadEl, connTopSlot, connSearchInput, connCatalogEl, connDetectEl,
+      workPage, workNavBtn, workBadge, docsPage, docsNavBtn, schedPage, skillsPage, connPage, connHeadEl, connTopSlot, connSearchInput, connCatalogEl, connDetectEl,
       setPage, setNavBtn, srvPage, srvNavBtn, srvNavDot,
     };
 
@@ -1597,11 +1603,12 @@ void main() {
   }
 
   function setView(view) {
-    const next = ['docs', 'connections', 'settings', 'schedules', 'skills', 'server'].includes(view) ? view : 'chat';
+    const next = ['work', 'docs', 'connections', 'settings', 'schedules', 'skills', 'server'].includes(view) ? view : 'chat';
     if (AI.view === next && refs.connPage) {
       if (next === 'connections') renderConnectionsPage();
       else if (next === 'schedules') renderSchedulesPage();
       else if (next === 'skills') renderSkillsPage();
+      else if (next === 'work') Work.renderBoard();
       return;
     }
     closePopover(); closeMentionMenu(); closeCtx();
@@ -1609,6 +1616,8 @@ void main() {
     AI.view = next;
     if (refs.docsPage) refs.docsPage.hidden = next !== 'docs';
     refs.docsNavBtn?.classList.toggle('active', next === 'docs');
+    if (refs.workPage) refs.workPage.hidden = next !== 'work';
+    refs.workNavBtn?.classList.toggle('active', next === 'work');
     if (refs.bodyArea) refs.bodyArea.hidden = next !== 'chat';
     if (refs.schedPage) refs.schedPage.hidden = next !== 'schedules';
     if (refs.skillsPage) refs.skillsPage.hidden = next !== 'skills';
@@ -1623,7 +1632,11 @@ void main() {
     renderConvList();
     renderTopBar();
     if (schedTickTimer) { clearInterval(schedTickTimer); schedTickTimer = 0; }
-    if (next === 'docs') {
+    if (next === 'work') {
+      aiSend('jobsGet');
+      Work.renderBoard();
+      if (drawerEl?.classList.contains('tiny')) { AI._tinySideOpen = false; syncLayoutVars(); }
+    } else if (next === 'docs') {
       Docs.enter();
       if (drawerEl?.classList.contains('tiny')) { AI._tinySideOpen = false; syncLayoutVars(); }
     } else if (next === 'schedules') {
@@ -1725,6 +1738,7 @@ void main() {
     else if (AI.view === 'schedules') renderSchedulesPage();
     else if (AI.view === 'skills') renderSkillsPage();
     else if (AI.view === 'docs') Docs.render();
+    else if (AI.view === 'work') Work.renderBoard();
     renderRailButton();
   }
 
@@ -3103,6 +3117,7 @@ void main() {
           : count(AI.schedules.filter((t) => t.enabled).length, 'ativo', 'ativos')],
         skills: ['Skills', count((AI.skills || []).filter((x) => x.enabled).length, 'ativa', 'ativas')],
         connections: ['Conexões', count(AI.connections.filter((c) => c.connected && c.enabled && !isGoogleApp(c)).length, 'ativa', 'ativas')],
+        work: ['Quadro', ''],
         docs: ['Documentos', count(Docs.count(), 'guardado', 'guardados')],
         settings: ['Configurações da IA', ''],
         server: ['Servidor', ''],
@@ -3362,6 +3377,7 @@ void main() {
       else refs.feedInner.insertBefore(el, at);
     }
     DM.endFeed();
+    Work.sync();
     renderOutline();
     scrollBottomIfPinned();
   }
@@ -3982,6 +3998,7 @@ void main() {
           h('time.ai-msg-meta', { title: new Date(msg.ts * 1000).toLocaleString('pt-BR') }, fmtMsgTime(msg.ts)),
           bubble ? footBtn(ICONS.copy, 'Copiar', () => copyText(msg.content)) : null,
           bubble ? footBtn(ICONS.pencil, 'Usar de novo no campo de mensagem', () => { setComposerText(msg.content); refs.input.focus(); saveDraftSoon(); }) : null,
+          Work.backBtn(msg),
         ) : null,
       );
     }
@@ -4082,6 +4099,17 @@ void main() {
     connIcon: (kind) => h('span.rd-brand', { html: connIconHtmlFor(kind, AI.connections.find((c) => c.kind === kind)?.name) }),
   });
 
+  const Work = createAiWork({
+    AI, aiSend, refs: () => refs, openEditor, closeModal, editorSend, fmInvalid, fmText, fmArea, fmMore, fmModel,
+    fmBlock: (...a) => fmBlock(...a), fmRow: (...a) => fmRow(...a), fmToggle: (...a) => fmToggle(...a),
+    findAccount, connectedAccounts, openConversation, openLightbox, setView, mediaUrl: aiMediaUrl, cwd: effectiveCwd,
+    sourceFields: (f, again) => Radar.sourceFields(f, again), pin: () => scrollBottomIfPinned(),
+    ago: (ts) => fmtRelTime(ts).replace(/^(\d+[a-z])/, 'há $1'),
+    renderSettings: () => renderSettingsPage(), renderSchedules: () => renderSchedulesPage(),
+    compose: (t) => { setComposerText(t); refs.input?.focus(); saveDraftSoon(); },
+    openUrl: (url) => newTab(url),
+  });
+
   const DM = createAiDm({
     AI, originChip: Radar.originChip, approvals: Guard.inline, recalled: Brain.chip, saveDoc: Docs.saveMsg, place: Radar.place, refs: () => refs, activeAgent, makeAgentAvatarEl, connectedAccounts, buildMessageEl, buildActivityEl, syncActivityTimeline,
     buildMediaGalleryEl, questionHistory, renderMarkdown, wireMarkdownInteractions, patchMdPreservingRich, isMsgStreaming,
@@ -4177,6 +4205,7 @@ void main() {
         else if (oldFoot && !newFoot) oldFoot.remove();
       }
       dirtyMsgIds.clear();
+      Work.sync();
       scrollBottomIfPinned();
   }
 
@@ -5884,6 +5913,7 @@ void main() {
     Radar.close();
     Guard.close();
     Brain.close();
+    Work.close();
     AI.connSheetKind = '';
     AI.connConfirmDis = '';
     if (AI.modalEl) { AI.modalEl.remove(); AI.modalEl = null; }
@@ -7717,6 +7747,8 @@ void main() {
         return `Todo dia ${spec.dayOfMonth || 1} · ${hhmm}`;
       case 'once':
         return spec.onceAt ? `Única · ${fmtDateTimeShort(spec.onceAt)}` : 'Execução única';
+      case 'event':
+        return Work.evText(spec.event);
       case 'cron':
         return `Cron · ${(spec.cronExpr || '* * * * *').trim()}`;
       default:
@@ -7969,11 +8001,12 @@ void main() {
     const who = owner ? owner.name
       : t.agentId ? 'Agente removido'
         : findModelInfo(acc, t.model)?.name || t.model || '';
-    const sub = [t.schedule?.kind === 'cron' ? fmtScheduleSummary(t.schedule) : fmtScheduleSummary(t.schedule).replace(' · ', ' às '), who, findProject(t.projectId)?.name,
+    const sub = [['cron', 'event'].includes(t.schedule?.kind) ? fmtScheduleSummary(t.schedule) : fmtScheduleSummary(t.schedule).replace(' · ', ' às '), who, findProject(t.projectId)?.name,
       t.permMode === 'readonly' ? 'só leitura' : ''].filter(Boolean).join(' · ');
 
     const side = isRunning ? h('span.ai-ls-side.live', null, 'Rodando')
       : !t.enabled ? h('span.ai-ls-side', null, 'Pausado')
+        : t.schedule?.kind === 'event' ? h('span.ai-ls-side', { title: Work.trigError(t) }, Work.trigState(t))
         : h('span.ai-ls-side', { title: t.nextRunAt ? fmtDateTimeShort(t.nextRunAt) : '' }, t.nextRunAt ? fmtFutureTime(t.nextRunAt) : 'Sem próxima');
 
     const acts = AI.schedConfirmDel === t.id
@@ -8013,6 +8046,7 @@ void main() {
 
     item.append(h('div.ai-ls-more', null,
       h('p.ai-ls-prompt', null, t.prompt),
+      t.enabled && t.schedule?.kind === 'event' && Work.trigError(t) ? h('div.ai-ls-err', null, svg(ICONS.triangleAlert), h('span', null, Work.trigError(t))) : null,
       failed && t.lastError ? h('div.ai-ls-err', null, svg(ICONS.triangleAlert), h('span', null, t.lastError)) : null,
       h('div.ai-ls-cap', null, h('span', null, runs.length ? 'Últimas execuções' : 'Ainda não rodou'),
         runs.length ? h('button.ai-fm-link', { type: 'button', onclick: () => { aiSend('clearScheduleRuns', { id: t.id }); toast('Histórico limpo'); } }, 'Limpar') : null),
@@ -8057,6 +8091,7 @@ void main() {
         dayOfMonth: s.dayOfMonth || 1,
         onceAt: s.onceAt || inOneHour,
         cronExpr: s.cronExpr || '0 9 * * 1-5',
+        event: s.event ? structuredClone(s.event) : null,
       },
       agentId: existing ? existing.agentId || '' : opts?.agentId || '',
       ownBrain: !!(existing?.agentId && existing.accountId),
@@ -8091,6 +8126,8 @@ void main() {
     if (!m.prompt.trim()) { fmInvalid('prompt', 'Escreva o que a IA deve fazer'); return; }
     if (sp.kind === 'weekly' && !sp.daysOfWeek.length) { fmInvalid('when', 'Escolha pelo menos um dia'); return; }
     if (sp.kind === 'cron' && !cronOk(sp)) { fmInvalid('when', 'O cron precisa de 5 campos, ex.: 0 9 * * 1-5'); return; }
+    const evBad = sp.kind === 'event' && Work.evBad(sp.event);
+    if (evBad) { fmInvalid('when', evBad); return; }
     if (sp.kind === 'once' && !m.isEdit && !clientPreviewNextRun(sp)) { fmInvalid('when', 'Escolha um horário que ainda não passou'); return; }
     const byAgent = m.agentId && !m.ownBrain;
     editorSend(m.isEdit ? 'updateSchedule' : 'createSchedule', {
@@ -8161,6 +8198,12 @@ void main() {
     const sp = m.schedule;
     const status = h('div.ai-fm-when-st');
     const paint = () => {
+      if (sp.kind === 'event') {
+        const bad = Work.evBad(sp.event);
+        status.classList.toggle('bad', !!bad);
+        status.replaceChildren(svg(bad ? ICONS.triangleAlert : ICONS.zap), h('span', null, bad || 'Vigiar não gasta cota. Funciona com o Solas aberto, até 12 vezes por hora'));
+        return;
+      }
       const next = sp.kind === 'cron' ? null : clientPreviewNextRun(sp);
       const bad = sp.kind === 'cron' ? !cronOk(sp) : !next;
       const txt = sp.kind === 'cron'
@@ -8179,11 +8222,16 @@ void main() {
       ['monthly', 'Todo mês'],
       ['interval', 'A cada'],
       ['once', 'Uma vez só'],
+      ['event', 'Quando acontecer'],
       ['cron', 'Cron', { hint: 'avançado' }],
-    ], sp.kind, (v) => { sp.kind = v; render(); }, { width: 146, label: 'Frequência' })];
+    ], sp.kind, (v) => { sp.kind = v; render(); }, { width: 164, label: 'Frequência' })];
     let extra = null;
 
-    if (sp.kind === 'daily') line.push(word('às'), time());
+    if (sp.kind === 'event') {
+      const w = Work.whenFields(sp, render, paint);
+      line.push(...w.line);
+      extra = w.extra;
+    } else if (sp.kind === 'daily') line.push(word('às'), time());
     else if (sp.kind === 'weekly') {
       line.push(word('às'), time());
       const set = (days) => { sp.daysOfWeek = days; render(); };
@@ -8554,6 +8602,7 @@ void main() {
           ins.enabled = v;
           put({ enabled: v });
         })),
+      pgSec('Trabalho dos agentes', Work.settings()),
       pgSec('O que os agentes leem',
         h('div.ai-pg-folds', null,
           textFold({
@@ -11489,7 +11538,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
   /* ───────────────────────────── Eventos IPC ───────────────────────────── */
 
   function recv(ev, d) {
-    if (Radar.recv(ev, d) || Guard.recv(ev, d) || Brain.recv(ev, d) || Docs.recv(ev, d)) return;
+    if (Work.recv(ev, d) || Radar.recv(ev, d) || Guard.recv(ev, d) || Brain.recv(ev, d) || Docs.recv(ev, d)) return;
     switch (ev) {
       case 'datePhoto': AiDate.onPhoto(d); break;
 

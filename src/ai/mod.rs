@@ -23,11 +23,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub mod agents;
 mod autonomy;
 mod brain;
+mod changes;
 mod docs;
 pub(crate) use docs::save_capture;
 mod guard;
+mod jobs;
 mod missions;
 mod oneshot;
+mod pc;
 mod radar;
 mod context;
 pub mod instructions;
@@ -42,6 +45,8 @@ mod date_photo;
 pub mod scheduler;
 pub mod server;
 mod sidebar;
+mod sound;
+mod triggers;
 pub mod skills;
 mod lmstudio;
 pub mod stt;
@@ -2351,6 +2356,8 @@ impl AiClient {
         guard::start(client.clone());
         docs::start(client.clone());
         missions::start(client.clone());
+        triggers::start(client.clone());
+        jobs::start(client.clone());
         brain::start(client.clone());
         client
     }
@@ -3337,6 +3344,7 @@ impl AiClient {
             }
             "listSchedules" => {
                 self.emit_schedules();
+                triggers::emit(self);
             }
             "createSchedule" => {
                 self.op_create_schedule(v);
@@ -3414,6 +3422,9 @@ impl AiClient {
             op if op.starts_with("guard") => guard::handle(self, op, v),
             op if op.starts_with("brain") => brain::handle(self, op, v),
             op if op.starts_with("doc") => docs::handle(self, op, v),
+            op if op.starts_with("changes") => changes::handle(self, op, v),
+            op if op.starts_with("jobs") => jobs::handle(self, op, v),
+            op @ ("pcGet" | "pcSet") => pc::handle(self, op, v),
             "clearAgentDm" => {
                 let id = v["agentId"].as_str().unwrap_or("");
                 self.op_clear_agent_dm(id);
@@ -4796,7 +4807,7 @@ impl AiClient {
         queue_id: &str,
         legacy_thread: bool,
     ) -> bool {
-        let background = !parent_id.is_empty() || !queue_id.is_empty();
+        let background = !parent_id.is_empty() || !queue_id.is_empty() || conv_id.starts_with("job_");
         let trimmed = text.trim();
         let request_tab = !background && questions::asks_for_tab(trimmed);
         let attachments: Vec<AiAttachment> = attachments
@@ -5036,7 +5047,7 @@ impl AiClient {
             }
 
             if conv_id.is_empty() || !st.conversations.contains_key(&conv_id) {
-                if parent_id.is_empty() {
+                if parent_id.is_empty() && !conv_id.starts_with("job_") {
                     conv_id = agent_opt
                         .as_ref()
                         .filter(|a| !a.dm_conv_id.is_empty())
@@ -5286,6 +5297,8 @@ impl AiClient {
             let mut acc = acc;
             let mut assistant_msg_id = assistant_msg_id;
             let mut prompt = history_context;
+            jobs::turn_started(&client, &conv_id);
+            let photo = changes::begin(&base_dir, &conv_id, &assistant_msg_id, &work_dir, perm_mode == "readonly" || acc.provider == "lmstudio" || stopped_early);
             // Fora da trava: lembrar leva uma fração de segundo e não segura a janela.
             if let Some(aid) = eff_agent_id_opt.as_deref().filter(|_| !stopped_early) {
                 prompt = brain::enrich(&client, aid, &conv_id, &assistant_msg_id, &asked, prompt);
@@ -5348,6 +5361,9 @@ impl AiClient {
             };
 
             let elapsed = now_millis().saturating_sub(started_at);
+            // Antes de liberar a conversa: o próximo turno não pode começar no meio da foto.
+            let changed = photo.finish(&client, &assistant_msg_id);
+            let mut ended = None;
 
             if let Ok(mut st) = state.lock() {
                 // Um novo turno pode ter começado depois de Parar.
@@ -5399,6 +5415,7 @@ impl AiClient {
                     let (ctx_used, ctx_window) = (conv.ctx_used, conv.ctx_window);
                     let turn_error = final_msg.as_ref().and_then(|m| m.error.clone());
                     let success = !stopped && turn_error.is_none();
+                    ended = Some((turn_error.clone(), stopped));
                     let reply = final_msg.as_ref().map(|m| m.content.as_str()).unwrap_or_default();
                     let returned = questions::finish_child(&mut st, &base_dir, &emit, &conv_id, reply, success);
                     let list = Self::summaries_locked(&st);
@@ -5432,6 +5449,7 @@ impl AiClient {
 
             // Atualiza quota real dessa assinatura após o uso!
             Self::refresh_quota_worker(state, base_dir, emit, acc.id, true);
+            if let Some((error, stopped)) = ended { jobs::turn_done(&client, &conv_id, &assistant_msg_id, error, stopped, changed.as_ref()); }
         });
         true
     }
@@ -5441,6 +5459,8 @@ impl AiClient {
     fn parse_schedule_spec(v: &Value) -> scheduler::ScheduleSpec {
         let s = &v["schedule"];
         let kind = s["kind"].as_str().unwrap_or("daily").trim().to_string();
+        // Inválido vira nulo, e validate_spec explica o motivo.
+        let event = if kind == "event" { triggers::normalize(&s["event"]).unwrap_or_else(|e| json!({ "error": e })) } else { Value::Null };
         let interval_value = s["intervalValue"].as_u64().unwrap_or(30).max(1);
         let interval_unit = s["intervalUnit"].as_str().unwrap_or("minutes").trim().to_string();
         let time_hhmm = s["timeHhmm"].as_str().unwrap_or("09:00").trim().to_string();
@@ -5470,6 +5490,7 @@ impl AiClient {
             day_of_month,
             once_at,
             cron_expr,
+            event,
         }
     }
 
@@ -6228,6 +6249,7 @@ impl AiClient {
         std::thread::spawn(move || {
             let started_ms = now_millis();
             let prompt_with_ctx = if agent_id.is_empty() { prompt_with_ctx } else { brain::enrich(&client, &agent_id, &conv_id, &assistant_msg_id, &task.prompt, prompt_with_ctx) };
+            let photo = changes::begin(&base_dir, &conv_id, &assistant_msg_id, &work_dir, task.perm_mode == "readonly" || acc.provider == "lmstudio");
             let (emit, tool_order) = wrap_tool_order(&state, &emit, &assistant_msg_id);
             let aid = Some(agent_id.as_str()).filter(|s| !s.is_empty());
             let result = if acc.provider == "lmstudio" {
@@ -6295,6 +6317,7 @@ impl AiClient {
                 )
             };
 
+            photo.finish(&client, &assistant_msg_id);
             let after = client.after_run(&task, &acc, &conv_id, &trigger_str, &origin, &result);
             if let (false, Ok(o)) = (task.agent_id.is_empty(), &result) { brain::settle(&base_dir, &assistant_msg_id, &task.prompt, &o.final_text); }
             let elapsed = now_millis().saturating_sub(started_ms);
@@ -9192,6 +9215,13 @@ fn format_tool_display(raw_name: &str, input: &Value) -> (String, String) {
         let title = if crate::browser::dev_action(action) { "DevTools IA" } else { "Navegar no Solas" };
         return (title.into(), action.into());
     }
+    // O link do som é temporário e assinado: só a pasta aparece e fica gravada.
+    if raw_name.ends_with("solas_save_sound") {
+        return ("Salvar som".into(), input["dir"].as_str().unwrap_or_default().into());
+    }
+    if raw_name.ends_with("solas_pc") {
+        return ("Usar o Windows".into(), input["action"].as_str().unwrap_or_default().into());
+    }
     if raw_name == "solas_title" || raw_name.ends_with("__solas_title") {
         return ("Nomear conversa".into(), input["title"].as_str().unwrap_or_default().into());
     }
@@ -9393,7 +9423,7 @@ fn agy_tool_display(raw_name: &str, params: &Value) -> (String, String) {
             }
         }
         _ => {
-            if raw_name.ends_with("solas_browser") || raw_name == "solas_title" || raw_name.ends_with("__solas_title")
+            if raw_name.ends_with("solas_browser") || raw_name.ends_with("solas_pc") || raw_name.ends_with("solas_save_sound") || raw_name == "solas_title" || raw_name.ends_with("__solas_title")
                 || raw_name == "solas_thread" || raw_name.ends_with("__solas_thread")
                 || raw_name == "solas_ask" || raw_name.ends_with("__solas_ask")
                 || raw_name == "solas_skill_read"

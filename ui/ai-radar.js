@@ -168,6 +168,25 @@ const createAiRadar = (d) => {
     );
   }
 
+  /** Escolha de app e leitura, usada também pelos gatilhos das automações. */
+  function sourceFields(f, again) {
+    if (!R.sources) { R.wait = again; aiSend('radarSources'); return h('span.ai-spinner'); }
+    if (!f.app && R.sources.length) Object.assign(f, pickSource(R.sources[0].app));
+    if (!R.sources.length) return UI.empty('Nenhum app conectado. Conecte um em Conexões.');
+    const src = sourceOf(f.app), tool = src?.tools.find((t) => t.name === f.tool), req = new Set(tool?.schema?.required || []);
+    f.args ||= {};
+    const props = Object.entries(tool?.schema?.properties || {}).filter(([k, s]) => s && s.type !== 'object' && (req.has(k) || f.args[k] !== undefined));
+    return h('div.wk-src', null,
+      h('div.ai-sched-grid2', null,
+        label('App', UI.select(R.sources.map((s) => [s.app, s.name]), f.app, (v) => { Object.assign(f, pickSource(v)); again(); }, { label: 'App' })),
+        label('O que observar', UI.select((src?.tools || []).map((t) => [t.name, t.title || t.name]), f.tool, (v) => { f.tool = v; f.args = {}; again(); }, { label: 'O que observar' }))),
+      ...props.map(([k, s]) => argField(f, k, s)));
+  }
+  function pickSource(app) {
+    const s = sourceOf(app), p = PRESETS.find((x) => x.app === app && s?.tools.some((t) => t.name === x.tool));
+    return { app, label: s?.name || app, tool: p?.tool || s?.tools[0]?.name || '', args: structuredClone(p?.args || {}) };
+  }
+
   function fillRules() {
     const { rules, agentId } = R.host;
     if (!R.data) return;
@@ -274,7 +293,7 @@ const createAiRadar = (d) => {
     if (ev === 'radar') {
       R.data = v; refresh();
       if (AI.shellBuilt && AI.view === 'chat' && d.activeAgent()) d.renderTopBar();
-    } else if (ev === 'radarSources') { R.sources = v.sources || []; if (R.host && R.data && !R.form) fillAdd(); }
+    } else if (ev === 'radarSources') { R.sources = v.sources || []; const go = R.wait; R.wait = null; go?.(); if (R.host && R.data && !R.form) fillAdd(); }
     else if (ev === 'radarSaved') { R.form = null; Sound.play('star'); toast('Vigia ligada'); if (R.host && R.data) fillAdd(); }
     else if (ev === 'radarError') { Sound.play('error'); toast(v.msg); }
     else if (ev === 'agentPing') ping(v);
@@ -294,5 +313,5 @@ const createAiRadar = (d) => {
     send({ t: 'agentNotify', title: v.name, sub: text.slice(0, 140), avatar: v.avatar || '', color: v.color || '', agentId: v.agentId });
   }
 
-  return { render, recv, originChip, topActions, sidesOf, newSide, place, isRun, close: () => { R.host = null; R.form = null; R.confirm = ''; } };
+  return { render, recv, sourceFields, originChip, topActions, sidesOf, newSide, place, isRun, close: () => { R.host = null; R.form = null; R.confirm = ''; } };
 };

@@ -55,11 +55,10 @@ pub(super) struct Config {
     learn: bool,
     watches: Vec<Watch>,
     agents: BTreeMap<String, Rules>,
-    seeded: bool,
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { on: true, account_id: String::new(), model: String::new(), every_min: 30, learn: true, watches: vec![], agents: BTreeMap::new(), seeded: false }
+        Self { on: true, account_id: String::new(), model: String::new(), every_min: 30, learn: true, watches: vec![], agents: BTreeMap::new() }
     }
 }
 
@@ -122,7 +121,7 @@ struct Signal {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-struct Track {
+pub(super) struct Track {
     baseline: bool,
     seen: HashMap<String, (u64, u64)>,
     last: u64,
@@ -167,7 +166,7 @@ fn edit_state<R>(base: &Path, f: impl FnOnce(&mut State) -> R) -> R {
     r
 }
 
-fn min_every(app: &str) -> u64 { if METERED.contains(&app) { 360 } else { 2 } }
+pub(super) fn min_every(app: &str) -> u64 { if METERED.contains(&app) { 360 } else { 2 } }
 
 pub(super) fn quiet_now(base: &Path, agent: &str) -> bool {
     quiet(&load::<Config>(base, CFG).agents.get(agent).cloned().unwrap_or_default(), local(now_secs()).1)
@@ -314,6 +313,8 @@ fn text_items(raw: &str) -> Vec<Item> {
     let head = |l: &str| l.starts_with("- ") || l.starts_with("• ") || l.starts_with("* ") || (l.starts_with('[') && !l.starts_with("[conta:"));
     let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("[conta:")).collect();
     let marked = lines.iter().any(|l| head(l));
+    // "Nenhum match encontrado" é lista vazia, não uma novidade.
+    if !marked && lines.first().is_some_and(|l| l.starts_with("Nenhum")) { return vec![]; }
     let mut blocks: Vec<String> = Vec::new();
     for l in lines {
         if !marked || head(l) {
@@ -400,6 +401,13 @@ fn read_watch(base: &Path, w: &Watch) -> Result<Vec<Item>, String> {
     Ok(out)
 }
 
+/// Uma leitura avulsa para os gatilhos: devolve só o que é novo.
+pub(super) fn poll(base: &Path, t: &mut Track, app: &str, tool: &str, args: &Value, now: u64) -> Result<Vec<String>, String> {
+    let w = Watch { app: app.into(), tool: tool.into(), args: args.clone(), ..Default::default() };
+    let list = read_watch(base, &w)?;
+    Ok(diff(t, list, now).into_iter().map(|i| i.text).collect())
+}
+
 /// Novidades desde a última leitura. A primeira só tira a foto inicial.
 fn diff(t: &mut Track, list: Vec<Item>, now: u64) -> Vec<Item> {
     let mut fresh = Vec::new();
@@ -480,7 +488,7 @@ fn gate(score: f32, examples: u32, sample: u64) -> Gate {
 
 pub(super) fn start(client: AiClient) {
     let _ = std::thread::Builder::new().name("solas-ai-radar".into()).spawn(move || {
-        seed(&client);
+        migrate(&client);
         // Sinais que estavam no meio do caminho quando o Solas fechou voltam para a fila.
         edit_state(&client.base_dir, |s| for x in s.signals.iter_mut().filter(|x| x.status == "waking") { x.status = "wake".into(); });
         let mut last_cfg = None;
@@ -511,29 +519,12 @@ fn split_google(w: &mut Watch) {
     }
 }
 
-/// Liga o gatilho já pedido: Tinder conectado + agente de conversa. O resto o usuário escolhe.
-fn seed(client: &AiClient) {
-    let base = &client.base_dir;
-    let cfg: Config = load(base, CFG);
+/// Acerta vigias de versões antigas. Nenhuma nasce sozinha: quem escolhe o que vigiar é o usuário.
+fn migrate(client: &AiClient) {
+    let cfg: Config = load(&client.base_dir, CFG);
     if cfg.watches.iter().any(|w| w.app == "google") {
-        edit_cfg(base, |c| c.watches.iter_mut().for_each(split_google));
+        edit_cfg(&client.base_dir, |c| c.watches.iter_mut().for_each(split_google));
     }
-    if cfg.seeded { return; }
-    let wing = client.state.lock().ok().and_then(|st| st.agents.iter()
-        .find(|a| { let t = fold(&format!("{} {}", a.name, a.role)); t.contains("wingman") || t.contains("papo pro") })
-        .map(|a| a.id.clone()));
-    let has = mcp::McpHubRuntime::new(base.clone()).sources().iter().any(|s| s["app"] == "tinder");
-    edit_cfg(base, |c| {
-        c.seeded = true;
-        if let Some(id) = wing.filter(|_| has) {
-            c.watches.push(Watch {
-                id: new_id("watch"), agent_id: id, app: "tinder".into(), tool: "tinder_matches".into(),
-                args: json!({ "filtro": "todos", "quantidade": 60 }), label: "Tinder".into(), mode: "always".into(), every_min: 5,
-                instructions: "Leia a conversa e sugira uma ou duas respostas prontas para copiar, no tom dele. Se for match novo, sugira a abertura com base no perfil.".into(),
-                enabled: true,
-            });
-        }
-    });
 }
 
 fn agent_ok(client: &AiClient, id: &str) -> bool {
@@ -934,7 +925,7 @@ pub(super) fn tool_def() -> Value {
     json!({
         "name": "agent_watch_manage",
         "title": "Manage Watches (triggers)",
-        "description": "Your radar: watch ANY connected app or a web topic and get woken when something new shows up. Solas polls the tool by itself (no tokens) and compares with the last reading. Use when the user says 'fica de olho em…', 'me avisa quando…'. Find the app, tool and arguments with solas_tools first; only read-only tools that return a list are accepted, sorted by most recent when possible. For web news use app='web' with arguments {\"q\":\"topic\"}. mode 'smart' (default) filters noise with a light model; 'always' wakes you on every new item (use for few, important events).",
+        "description": "Your radar: watch ANY connected app or a web topic and get woken when something new shows up. Solas polls the tool by itself (no tokens) and compares with the last reading. Use when the user says 'fica de olho em…', 'me avisa quando…'. Find the app, tool and arguments with solas_tools first; only read-only tools that return a list are accepted, sorted by most recent when possible. For web news use app='web' with arguments {\"q\":\"topic\"}. mode 'smart' (default) filters noise with a light model; 'always' wakes you on every new item (use for few, important events). New Tinder matches: app='tinder', tool='tinder_matches', arguments {\"filtro\":\"novos\"}, mode='always'. A test reading with 0 items means nothing is pending now, not a failure.",
         "inputSchema": { "type": "object", "required": ["action"], "properties": {
             "action": { "type": "string", "enum": ["list", "create", "update", "delete"] },
             "id": { "type": "string", "description": "Watch id (update/delete)" },
@@ -990,7 +981,7 @@ pub(super) fn tool(base: &Path, agent: &str, a: &Value) -> (String, bool) {
     };
     match put_watch(base, w) {
         Ok(w) => (format!("Vigia **{}** ativa (`{}`), a cada {} min. Leitura de teste ok: {} itens hoje; aviso só o que aparecer de novo.{}", w.label, w.id, w.every_min, n,
-            if n == 0 { " Atenção: veio vazia; confira se os argumentos estão certos." } else { "" }), false),
+            if n == 0 { " A leitura funcionou; só não há nada pendente agora (conversas já respondidas e matches antigos não contam). Isso é normal e a vigia vai avisar no próximo item novo: não a troque por agendamento. Revise os argumentos só se deveria haver algo pendente." } else { "" }), false),
         Err(e) => (e, true),
     }
 }
@@ -1015,6 +1006,33 @@ mod tests {
         let d = diff(&mut t, items(&TINDER.replace("oi sumido", "topa sair?")), 3);
         assert_eq!(d.len(), 1);
         assert!(d[0].text.contains("topa sair?"));
+    }
+
+    #[test]
+    #[ignore = "lê o Tinder conectado"]
+    fn tinder_ao_vivo() {
+        let base = super::super::home_dir().join(r"AppData\Local\Solas\data\ai");
+        for f in ["novos", "todos"] {
+            let raw = mcp::McpHubRuntime::new(base.clone()).read("tinder", "tinder_matches", json!({ "filtro": f, "quantidade": 60 }));
+            match raw {
+                Ok(r) => println!("{f}: {} matches lidos, {} contam para o radar", r.matches("match_id ").count(), items(&r).len()),
+                Err(e) => println!("{f}: erro {e}"),
+            }
+        }
+    }
+
+    /// Começar sem nada pendente não impede de avisar o primeiro match novo.
+    #[test]
+    fn tinder_vazio_avisa_o_primeiro_match() {
+        let old = "Matches do Tinder (1 · filtro: novos):\n- Bia, 25 · match_id bbb222\n  Match em: 01/12/2026 10:00 (há 21d) · Última atividade: —\n  • Bia, 25\n";
+        for start in ["Nenhum match encontrado (filtro: novos).", old] {
+            let mut t = Track::default();
+            assert!(items(start).is_empty());
+            diff(&mut t, items(start), 1);
+            let d = diff(&mut t, items(TINDER), 2);
+            assert!(d.iter().any(|i| i.key == "ccc333"));
+            assert!(diff(&mut t, items(start), 3).is_empty());
+        }
     }
 
     #[test]
@@ -1049,9 +1067,9 @@ mod tests {
         let mut b = Brain::default();
         for _ in 0..25 {
             b.train(&s("Vagas do LinkedIn para você"), false, 1.0);
-            b.train(&s("Dannilo mandou o contrato novo"), true, 1.0);
+            b.train(&s("Bruno mandou o contrato novo"), true, 1.0);
         }
-        let (bad, good) = (b.score(&s("LinkedIn: novas vagas")), b.score(&s("Dannilo respondeu sobre o contrato")));
+        let (bad, good) = (b.score(&s("LinkedIn: novas vagas")), b.score(&s("Bruno respondeu sobre o contrato")));
         assert!(bad < 0.3 && good > 0.7, "{bad} {good}");
         assert_eq!(gate(0.01, 5, 1), Gate::Queue);
         assert_eq!(gate(0.01, 80, 1), Gate::Drop);

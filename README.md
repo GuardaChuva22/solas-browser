@@ -190,7 +190,7 @@ Acompanhe o consumo real por processo em **Menu ⋯ → Desempenho e memória**.
 
 ## Instalação
 
-1. Baixe **`Solas-v0.5.6-windows-x64.zip`** (recomendado) ou **`solas.exe`** na [página de versões](https://github.com/GuardaChuva22/solas-browser/releases/latest).
+1. Baixe **`Solas-v0.5.7-windows-x64.zip`** (recomendado) ou **`solas.exe`** na [página de versões](https://github.com/GuardaChuva22/solas-browser/releases/latest).
 2. Extraia (se baixou o `.zip`) e abra o `solas.exe`. Na primeira vez ele cria os atalhos no Menu Iniciar (aparece na pesquisa do Windows) e na Área de Trabalho. Aberto direto do `.zip` ou da pasta Downloads, ele antes se copia para `%LOCALAPPDATA%\Programs\Solas`.
 
 Feito e testado no **Windows 11 (x64)**; o Windows 10 também funciona. Requer o [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), que já vem instalado no Windows 11.

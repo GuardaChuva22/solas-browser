@@ -23,7 +23,7 @@ func TestTinderProfileMatchesDoubleDateAndMessages(t *testing.T) {
 		}
 		switch {
 		case r.URL.Path == "/v2/profile":
-			fmt.Fprint(w, `{"data":{"user":{"_id":"me1234567890123456789012","name":"Caio","bio":"Dev e música","birth_date":"1998-05-10T00:00:00.000Z","gender":0,"age_filter_min":20,"age_filter_max":30,"distance_filter":30,"gender_filter":1,"discoverable":true,"city":{"name":"Paraíso"},"photos":[{"url":"https://img/1.jpg"},{"url":"https://img/2.jpg"},{"url":"https://img/3.jpg"}]},"likes":{"likes_remaining":42},"super_likes":{"remaining":2},"boost":{"remaining":1}}}`)
+			fmt.Fprint(w, `{"data":{"user":{"_id":"me1234567890123456789012","name":"Ana","bio":"Dev e música","birth_date":"1998-05-10T00:00:00.000Z","gender":0,"age_filter_min":20,"age_filter_max":30,"distance_filter":30,"gender_filter":1,"discoverable":true,"city":{"name":"Paraíso"},"photos":[{"url":"https://img/1.jpg"},{"url":"https://img/2.jpg"},{"url":"https://img/3.jpg"}]},"likes":{"likes_remaining":42},"super_likes":{"remaining":2},"boost":{"remaining":1}}}`)
 		case r.URL.Path == "/v2/matches" && r.URL.Query().Get("message") == "1":
 			if r.URL.Query().Get("include_conversations") != "true" {
 				t.Errorf("expected include_conversations=true, got %q", r.URL.RawQuery)
@@ -71,7 +71,7 @@ func TestTinderProfileMatchesDoubleDateAndMessages(t *testing.T) {
 	}
 
 	msgs, err := d.Call(context.Background(), env, "tinder_mensagens", Args{"match_id": "dd-group-match-01"})
-	if err != nil || !strings.Contains(msgs, "Ana (sua dupla): Bora sair?") || !strings.Contains(msgs, "Você: Bora!") || !strings.Contains(msgs, "Bia: [gif] https://giphy/1.gif") {
+	if err != nil || !strings.Contains(msgs, "Ana (sua dupla): Bora sair?") || !strings.Contains(msgs, "Você: Bora!") || !strings.Contains(msgs, "O usuário é Ana (id me1234567890123456789012)") || !strings.Contains(msgs, "Bia: [gif] https://giphy/1.gif") {
 		t.Fatalf("mensagens: %q %v", msgs, err)
 	}
 	if strings.Index(msgs, "Ana (sua dupla): Bora sair?") > strings.Index(msgs, "Você: Bora!") || strings.Index(msgs, "Você: Bora!") > strings.Index(msgs, "Bia: [gif]") {
@@ -100,7 +100,7 @@ func TestTinderAutoRefreshFromSolas(t *testing.T) {
 		if r.Header.Get("persistent-device-id") != "dev-xyz" {
 			t.Errorf("missing device_id header")
 		}
-		fmt.Fprint(w, `{"data":{"user":{"_id":"me1","name":"Caio"}}}`)
+		fmt.Fprint(w, `{"data":{"user":{"_id":"me1","name":"Ana"}}}`)
 	}))
 	defer apiSrv.Close()
 
@@ -123,7 +123,7 @@ func TestTinderAutoRefreshFromSolas(t *testing.T) {
 	d := &Tinder{BaseURL: apiSrv.URL, WebFetchFile: cfgPath}
 	env := &Env{Cred: &Cred{Token: "expired-tok"}}
 	name, err := d.Check(context.Background(), env)
-	if err != nil || name != "Caio" || !env.Changed || env.Cred.Token != "fresh-tok" || env.Cred.Extra["device_id"] != "dev-xyz" {
+	if err != nil || name != "Ana" || !env.Changed || env.Cred.Token != "fresh-tok" || env.Cred.Extra["device_id"] != "dev-xyz" {
 		t.Fatalf("got name=%q err=%v changed=%v cred=%+v", name, err, env.Changed, env.Cred)
 	}
 }

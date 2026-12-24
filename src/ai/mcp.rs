@@ -3439,8 +3439,9 @@ impl McpManager {
                 l.push_str(&format!(" ({})", e.apps.join(", ")));
             }
             let accs: Vec<&str> = r.accounts.iter().map(|a| a.account.as_str()).filter(|a| !a.is_empty()).collect();
-            if accs.len() > 1 && own.is_some() {
-                l.push_str(&format!(" · {} accounts: {}", accs.len(), accs.join(", ")));
+            // Com uma conta só também: sem isso a IA não sabe qual @ é o do usuário e pega o de outra pessoa.
+            if !accs.is_empty() && own.is_some() {
+                l.push_str(&format!(" · the user's own {}: {}", if accs.len() > 1 { "accounts" } else { "account" }, accs.join(", ")));
             }
             if let Some(h) = agent_hint(&e.kind) {
                 l.push_str(&format!("
@@ -6487,6 +6488,9 @@ pub fn run_mcp_hub_stdio(
                     if let Some(arr) = tools.as_array_mut() {
                         arr.push(super::questions::tool());
                         arr.push(crate::browser::tool());
+                        if super::pc::enabled(base_dir) { arr.push(super::pc::tool()); }
+                        // Este servidor só existe no Codex, dono do plugin de sons.
+                        if questions_only { arr.push(super::sound::tool()); }
                         arr.push(super::questions::title_tool());
                         arr.push(super::questions::thread_tool());
                         if provider == Some("antigravity") { arr.push(super::questions::inbox_tool()); }
@@ -6503,13 +6507,19 @@ pub fn run_mcp_hub_stdio(
                 let result = super::questions::browser_call(channel.as_deref().unwrap(), &req["params"]["arguments"]);
                 json!({"jsonrpc":"2.0","id":id_val,"result":result})
             }
+            "tools/call" if req["params"]["name"] == "solas_pc" && channel.is_some() => {
+                super::brain::outside("tela do PC");
+                json!({"jsonrpc":"2.0","id":id_val,"result":super::pc::call(channel.as_deref().unwrap(), &req["params"]["arguments"])})
+            }
             "tools/call" => {
                 let tname = req["params"]["name"].as_str().unwrap_or("");
                 let targs = req["params"]
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                let (text, is_err) = if tname == "solas_title" {
+                let (text, is_err) = if tname == "solas_save_sound" {
+                    super::sound::call(channel.as_deref().unwrap_or_default(), &targs)
+                } else if tname == "solas_title" {
                     super::questions::title_call(channel.as_deref().unwrap_or_default(), &targs)
                 } else if tname == "solas_thread" {
                     super::questions::thread_call(channel.as_deref().unwrap_or_default(), &targs)
@@ -7110,8 +7120,8 @@ mod slim_tests {
     #[test]
     fn tabula_lista_do_clickup() {
         let item = |i: u32| json!({"id": format!("t{i}"), "type": "task", "name": format!("Tarefa {i}"),
-            "hierarchy": {"project": {"id": "9013", "name": "Shared"}, "category": {"id": "9014", "name": "Easy"}},
-            "status": "to do", "assignees": [{"id": 1, "username": "Caio"}], "archived": false, "checklists_count": 0});
+            "hierarchy": {"project": {"id": "9013", "name": "Shared"}, "category": {"id": "9014", "name": "Clients"}},
+            "status": "to do", "assignees": [{"id": 1, "username": "Ana"}], "archived": false, "checklists_count": 0});
         let raw = json!({"overview": "x", "results": (0..50).map(item).collect::<Vec<_>>()}).to_string();
         let out = slim_output("clickup", "clickup_search", raw.clone());
         let v: Value = serde_json::from_str(&out).unwrap();

@@ -14,7 +14,10 @@ use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTAT
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowRect, GA_ROOT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsZoomed,
+    GA_ROOT, GWL_STYLE, WS_CAPTION,
+};
 
 /// Motivo da economia, ou `None` se o PC está livre.
 pub fn heavy_reason(own: isize) -> Option<&'static str> {
@@ -44,6 +47,31 @@ pub fn heavy_reason(own: isize) -> Option<&'static str> {
             }
         }
         None
+    }
+}
+
+/// Outro programa está em tela cheia (jogo, vídeo, apresentação)? Pôr uma janela por
+/// cima de um jogo em tela cheia exclusiva faz o Windows minimizá-lo.
+pub fn fullscreen_app() -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        let root = GetAncestor(fg, GA_ROOT);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(root, Some(&mut pid));
+        if root.0.is_null() || pid == std::process::id() || is_shell(root) {
+            return false;
+        }
+        if let Ok(state) = SHQueryUserNotificationState() {
+            if state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE {
+                return true;
+            }
+        }
+        // janela comum maximizada também cobre o monitor quando não há barra de tarefas nele
+        let caption = GetWindowLongPtrW(root, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
+        !(caption && IsZoomed(root).as_bool()) && covers_monitor(root)
     }
 }
 

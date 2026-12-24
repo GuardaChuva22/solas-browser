@@ -937,7 +937,8 @@ pub fn mcp_agent_tools_for(base_dir: &Path, agent_id: &str) -> Vec<Value> {
                 "scheduleId": { "type": "string", "description": "Task ID or exact name (for update/toggle/delete)." },
                 "name": { "type": "string", "description": "Short task title." },
                 "prompt": { "type": "string", "description": "Prompt the AI will run on each trigger." },
-                "kind": { "type": "string", "enum": ["interval", "daily", "weekly", "monthly", "once", "cron"], "description": "Schedule type (default 'daily')." },
+                "kind": { "type": "string", "enum": ["interval", "daily", "weekly", "monthly", "once", "cron", "event"], "description": "Schedule type (default 'daily'). 'event' runs when something happens: fill `event`." },
+                "event": { "type": "object", "description": "For kind='event'. {source:'folder',path,pattern:'*.pdf',sub,changed} | {source:'page',url,contains,everyMin} | {source:'app',app,tool,args,label,everyMin} (read-only connector tool) | {source:'hook'} (local POST address, shown to the user in Agendados)." },
                 "intervalValue": { "type": "integer", "minimum": 1 },
                 "intervalUnit": { "type": "string", "enum": ["minutes", "hours", "days"] },
                 "timeHhmm": { "type": "string", "description": "Local 24h time 'HH:MM' (for daily/weekly/monthly)." },
@@ -1626,6 +1627,10 @@ pub fn handle_mcp_agent_tool(
                     sp.once_at = Some(at);
                 }
                 if let Some(c) = args["cronExpr"].as_str() { sp.cron_expr = c.trim().to_string(); }
+                if args["event"].is_object() {
+                    sp.kind = "event".into();
+                    sp.event = super::triggers::normalize(&args["event"]).unwrap_or_else(|e| json!({ "error": e }));
+                }
                 sp
             };
 
@@ -1784,9 +1789,9 @@ mod memory_tests {
     fn accents_plural_and_near_duplicates() {
         let mut l = Vec::new();
         let mut add = |t: &str| { add_memory_entry(&mut l, "fact", t, vec![], 3, false, "x", "x", 10); };
-        add("Caio fecha o relatório semanal na sexta");
-        add("O Caio fecha o relatorio semanal na sexta.");
-        add("Caio não fecha o relatório semanal na sexta");
+        add("Ana fecha o relatório semanal na sexta");
+        add("A Ana fecha o relatorio semanal na sexta.");
+        add("Ana não fecha o relatório semanal na sexta");
         assert_eq!(l.len(), 2);
     }
 }

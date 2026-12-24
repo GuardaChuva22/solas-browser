@@ -683,7 +683,7 @@ fn push_schedules(base: &Path) -> Result<(), String> {
     SCHED_DIRTY.store(false, Ordering::SeqCst);
     let list: Vec<Value> = if c.run_schedules {
         let missions = super::missions::for_hub(base);
-        super::scheduler::load_schedules(base).iter().map(|t| (t.clone(), None)).chain(missions.into_iter().map(|(t, at)| (t, Some(at)))).filter_map(|(t, mission)| {
+        super::scheduler::load_schedules(base).iter().filter(|t| t.schedule.kind != "event").map(|t| (t.clone(), None)).chain(missions.into_iter().map(|(t, at)| (t, Some(at)))).filter_map(|(t, mission)| {
             let mut t = t;
             t.runs.clear();
             let mut extra = None;

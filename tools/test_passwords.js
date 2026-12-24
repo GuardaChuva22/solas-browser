@@ -52,7 +52,7 @@ const PAGES = {
       const shot = async (f) => { if (shots) fs.writeFileSync(path.join(shots, f), Buffer.from((await cmd('Page.captureScreenshot')).result.data, 'base64')); };
       return { ev, key, sent, shot, until };
     };
-    const items = '[{id:"1",user:"caio@x.com",sub:"Site"},{id:"2",user:"outra@x.com",sub:"Site"}]';
+    const items = '[{id:"1",user:"ana@x.com",sub:"Site"},{id:"2",user:"outra@x.com",sub:"Site"}]';
     const tests = {
       async 'preenche ao abrir e abre o menu (CSP + Trusted Types)'() {
         const t = await page('/login');

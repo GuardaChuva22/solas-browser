@@ -66,6 +66,9 @@ pub struct ScheduleSpec {
     /// Expressão cron 5 campos: "min hour dom month dow"
     #[serde(default)]
     pub cron_expr: String,
+    /// kind == "event": o que dispara (ver triggers.rs)
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub event: serde_json::Value,
 }
 
 impl Default for ScheduleSpec {
@@ -79,6 +82,7 @@ impl Default for ScheduleSpec {
             day_of_month: 1,
             once_at: None,
             cron_expr: "0 9 * * 1-5".to_string(),
+            event: serde_json::Value::Null,
         }
     }
 }
@@ -574,6 +578,10 @@ pub fn validate_spec(spec: &ScheduleSpec) -> Result<(), String> {
             Ok(())
         }
         "cron" => validate_cron(&spec.cron_expr),
+        "event" => match spec.event["error"].as_str() {
+            Some(e) => Err(e.to_string()),
+            None => super::triggers::normalize(&spec.event).map(|_| ()),
+        },
         _ => Err("Tipo de agendamento inválido.".to_string()),
     }
 }

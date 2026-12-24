@@ -60,6 +60,7 @@ pub(super) fn instructions(state: &Mutex<InnerState>, cid: &str) -> String {
             } else {
                 text.push_str("\nThis is an isolated delegated thread. Complete only its task. Do not delegate further. Your final answer will be returned to the parent. Include relevant findings, changes and limitations.");
             }
+            if c.provider == "codex" { text.push_str(super::sound::INSTRUCTIONS); }
             if c.provider == "antigravity" {
                 text.push_str("\nOn long tasks check solas_inbox between major steps for urgent user updates. Apply them before proceeding.");
             }
@@ -147,6 +148,16 @@ pub(super) fn browser_call(channel: &str, args: &Value) -> Value {
         serde_json::from_str(&data).ok()
     };
     exchange().unwrap_or_else(|| browser::result(Err("Canal indisponível, turno encerrado ou resposta excedeu o limite. Confira list antes de repetir ações.".into())))
+}
+
+/// "ok" | "readonly" | "off" | "ended"
+pub(super) fn pc_state(channel: &str) -> Option<String> {
+    exchange(channel, json!({"pc":true}))?["pc"].as_str().map(str::to_owned)
+}
+
+/// "ok" | "readonly" | "ended": se este turno pode gravar arquivos.
+pub(super) fn write_state(channel: &str) -> Option<String> {
+    exchange(channel, json!({"pc":"write"}))?["pc"].as_str().map(str::to_owned)
 }
 
 pub(super) fn thread_call(channel: &str, args: &Value) -> (String, bool) {
@@ -502,6 +513,15 @@ impl Questions {
             };
             let cid = cid.clone();
             let mid = mid.clone();
+            if req["pc"] == true || req["pc"] == "write" {
+                // Só responde enquanto este turno estiver vivo; Parar derruba a permissão na hora.
+                let live = st.active_runs.contains_key(&cid) && st.conversations.get(&cid).and_then(|c| c.messages.last()).is_some_and(|m| m.id == mid);
+                let write = st.questions.leases.get(&cid).is_some_and(|l| l.1);
+                let state = if !live { "ended" } else if req["pc"] == true && !super::pc::enabled(dir) { "off" } else if !write { "readonly" } else { "ok" };
+                drop(st);
+                let _ = writeln!(socket, "{}", json!({ "pc": state }));
+                return;
+            }
             if let Some(args) = req.get("browser") {
                 let Some(proxy) = st.questions.browser.clone() else { return };
                 let Some((lease, write)) = st.questions.leases.get(&cid) else { return };

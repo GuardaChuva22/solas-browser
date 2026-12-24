@@ -42,6 +42,13 @@ Solas renders rich interactive previews directly in the chat feed whenever helpf
 ## Threads (sub-conversations)
 Use the Solas tool solas_thread for delegated conversations when available. List or read existing threads and use send with their childId for follow-ups. Creating or continuing a thread asks for approval and returns the result. Do not simulate this with Markdown."##;
 
+/// Vale sempre que há instruções, mesmo com o texto personalizado: a IA nunca adivinha quem é o usuário.
+const IDENTITY: &str = "## Who the user is
+- The user's own handles, e-mails, phones and names are only those listed for their connected accounts, marked by a connector as the account owner, or stated by the user in this conversation or in their saved memory/instructions.
+- Anyone else found in chats, matches, contacts, files, skills or search results is another person, even with the same first name, city or friends as the user (e.g. a Double Date partner or a DM contact).
+- Never write someone's @, phone, e-mail, city or other personal detail as if it were the user's by inference. If a message needs one you cannot confirm, ask the user or leave it out.
+- Examples and voice profiles inside skills may describe someone else: take the style, never the identity.";
+
 pub const DEFAULT_ULTRA_EFFICIENT: &str = r#"## ULTRA-EFFICIENT MODE (ACTIVE — MANDATORY — NEVER IGNORE)
 The user enabled Ultra-Efficient Mode. Optimize strictly for minimum tokens, minimum tool calls, and maximum speed without sacrificing accuracy:
 - Be concise and direct. Zero filler, zero preamble, zero repetition, zero unnecessary summaries.
@@ -149,6 +156,8 @@ pub fn render(base_dir: &Path, apps: &str, cwd: &str, agent: &str) -> Option<Str
                     .replace("{cwd}", if cwd.is_empty() { "(none)" } else { cwd })
                     .replace("{agent}", agent),
             );
+            out.push_str("\n\n");
+            out.push_str(IDENTITY);
             if let Some(srv) = super::server::instructions_snippet(base_dir) {
                 out.push_str("
 
@@ -190,4 +199,20 @@ fn today() -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
     format!("{:04}-{:02}-{:02}", y, m, d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identidade_vai_junto_ate_com_texto_personalizado() {
+        let dir = std::env::temp_dir().join(format!("solas-instr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(render(&dir, "", "", "x").unwrap().contains("Who the user is"));
+        std::fs::write(dir.join("instructions.json"), r#"{"enabled":true,"custom":"oi"}"#).unwrap();
+        let t = render(&dir, "", "", "x").unwrap();
+        assert!(t.starts_with("oi") && t.contains("Who the user is"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

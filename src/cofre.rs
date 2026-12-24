@@ -1122,7 +1122,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut c = Cofre::load(&dir);
         c.create("senha-mestra").unwrap();
-        assert!(c.add_login("https://site.com/login", "caio@x.com", "s3nha", "Solas"));
+        assert!(c.add_login("https://site.com/login", "ana@x.com", "s3nha", "Solas"));
         c.persist();
         assert!(!Cofre::load(&dir).unlocked());
         c.trust(true);

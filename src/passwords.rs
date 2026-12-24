@@ -128,7 +128,7 @@ impl Login {
     fn is(&self, user: &str) -> bool {
         self.names.iter().any(|n| n.trim().eq_ignore_ascii_case(user.trim()))
     }
-    /// CPF/telefone com ou sem pontuação; "caio" e "caio@x.com".
+    /// CPF/telefone com ou sem pontuação; "ana" e "ana@x.com".
     fn is_like(&self, user: &str) -> bool {
         let digits = |s: &str| -> Option<String> {
             let d: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
@@ -477,19 +477,19 @@ mod tests {
 
     #[test]
     fn smart_save() {
-        let saved = [l("1", "caio@x.com", "a"), l("2", "123.456.789-00", "b")];
-        assert!(decide(&saved, "Caio@x.com ", "a", "") == Decision::Known);
-        assert!(decide(&saved, "caio", "a", "") == Decision::Known);
+        let saved = [l("1", "ana@x.com", "a"), l("2", "123.456.789-00", "b")];
+        assert!(decide(&saved, "Ana@x.com ", "a", "") == Decision::Known);
+        assert!(decide(&saved, "ana", "a", "") == Decision::Known);
         assert!(decide(&saved, "12345678900", "b", "") == Decision::Known);
         assert!(decide(&saved, "", "b", "") == Decision::Known);
-        assert!(decide(&saved, "caio@x.com", "novo", "") == Decision::Update(vec!["1".into()]));
+        assert!(decide(&saved, "ana@x.com", "novo", "") == Decision::Update(vec!["1".into()]));
         assert!(decide(&saved, "", "novo", "b") == Decision::Update(vec!["2".into()]));
         assert!(decide(&saved, "", "novo", "") == Decision::New);
         assert!(decide(&saved, "outra@x.com", "a", "") == Decision::New);
-        assert!(decide(&[], "caio", "a", "") == Decision::New);
+        assert!(decide(&[], "ana", "a", "") == Decision::New);
         // cópia velha em um dos dois lugares: atualiza só ela
-        let two = [l("v:1", "caio@x.com", "novo"), l("9", "caio@x.com", "velho")];
-        assert!(decide(&two, "caio@x.com", "novo", "") == Decision::Update(vec!["9".into()]));
+        let two = [l("v:1", "ana@x.com", "novo"), l("9", "ana@x.com", "velho")];
+        assert!(decide(&two, "ana@x.com", "novo", "") == Decision::Update(vec!["9".into()]));
     }
 
     #[test]
