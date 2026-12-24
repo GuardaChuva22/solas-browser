@@ -3219,7 +3219,7 @@ impl McpManager {
 
     fn load_saved(base_dir: &Path) -> HashMap<String, SavedConnection> {
         let path = base_dir.join("connections.json");
-        let Ok(raw) = std::fs::read_to_string(&path) else {
+        let Some(raw) = crate::store::read(&path) else {
             return HashMap::new();
         };
         let list: Vec<SavedConnection> = serde_json::from_str(&raw).unwrap_or_default();
@@ -3231,7 +3231,7 @@ impl McpManager {
         let mut list: Vec<&SavedConnection> = saved.values().collect();
         list.sort_by(|a, b| a.kind.cmp(&b.kind));
         if let Ok(s) = serde_json::to_string_pretty(&list) {
-            let _ = std::fs::write(base_dir.join("connections.json"), s);
+            let _ = crate::store::save(&base_dir.join("connections.json"), s);
         }
     }
 

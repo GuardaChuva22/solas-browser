@@ -316,7 +316,7 @@ pub fn read_sync_signal(base_dir: &Path) -> Option<AgentSyncSignal> {
 
 pub fn load_agents(base_dir: &Path) -> Vec<AiAgent> {
     let p = base_dir.join("agents.json");
-    let Ok(raw) = std::fs::read_to_string(&p) else {
+    let Some(raw) = crate::store::read(&p) else {
         return Vec::new();
     };
     let mut list: Vec<AiAgent> = serde_json::from_str(&raw).unwrap_or_default();
@@ -337,7 +337,7 @@ pub fn save_agents(base_dir: &Path, list: &[AiAgent]) {
     let _ = std::fs::create_dir_all(agents_dir(base_dir));
     let p = base_dir.join("agents.json");
     if let Ok(s) = serde_json::to_string_pretty(list) {
-        let _ = std::fs::write(p, s);
+        let _ = crate::store::save(&p, s);
     }
 }
 
@@ -357,7 +357,7 @@ pub fn sync_agent_markdown_files(base_dir: &Path, agent: &AiAgent) {
         agent.effort,
         agent.soul.trim()
     );
-    let _ = std::fs::write(dir.join("SOUL.md"), soul_md);
+    let _ = crate::store::write(&dir.join("SOUL.md"), soul_md);
 
     let mut skills_md = format!("# Skills de {}\n\n", agent.name);
     if agent.skills.is_empty() {
@@ -371,7 +371,7 @@ pub fn sync_agent_markdown_files(base_dir: &Path, agent: &AiAgent) {
             skills_md.push_str(&format!("{}\n\n", sk.instructions.trim()));
         }
     }
-    let _ = std::fs::write(dir.join("SKILLS.md"), skills_md);
+    let _ = crate::store::write(&dir.join("SKILLS.md"), skills_md);
 }
 
 pub fn delete_agent_files(base_dir: &Path, agent_id: &str) {
@@ -409,7 +409,7 @@ pub(super) fn write_memory_md(base_dir: &Path, owner: &str, entries: &[MemoryEnt
             ));
         }
     }
-    let _ = std::fs::write(path, out);
+    let _ = crate::store::write(&path, out);
 }
 
 pub fn load_inbox(base_dir: &Path, agent_id: &str) -> Vec<AgentInboxNote> {
@@ -424,7 +424,7 @@ pub fn save_inbox(base_dir: &Path, agent_id: &str, notes: &[AgentInboxNote]) {
     let dir = agent_dir(base_dir, agent_id);
     let _ = std::fs::create_dir_all(&dir);
     if let Ok(s) = serde_json::to_string_pretty(notes) {
-        let _ = std::fs::write(dir.join("inbox.json"), s);
+        let _ = crate::store::write(&dir.join("inbox.json"), s);
     }
 }
 

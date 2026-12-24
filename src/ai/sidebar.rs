@@ -8,8 +8,7 @@ use std::sync::Mutex;
 static LOCK: Mutex<()> = Mutex::new(());
 
 pub(super) fn load(base: &Path) -> Map<String, Value> {
-    std::fs::read_to_string(base.join("sidebar.json"))
-        .ok()
+    crate::store::read(&base.join("sidebar.json"))
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
@@ -19,7 +18,7 @@ fn change(base: &Path, f: impl FnOnce(&mut Map<String, Value>)) {
     let mut all = load(base);
     f(&mut all);
     if let Ok(s) = serde_json::to_string_pretty(&all) {
-        let _ = std::fs::write(base.join("sidebar.json"), s);
+        let _ = crate::store::save(&base.join("sidebar.json"), s);
     }
 }
 

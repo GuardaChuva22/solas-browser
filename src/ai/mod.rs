@@ -33,6 +33,7 @@ mod oneshot;
 mod pc;
 mod radar;
 mod context;
+mod convs;
 pub mod instructions;
 pub mod mcp;
 pub mod media;
@@ -342,6 +343,11 @@ pub struct AiMessage {
     pub attachments: Vec<AiAttachment>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub media: Vec<AiMediaItem>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starred: bool,
+    /// Outras respostas para a mesma pergunta (tentar de novo).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alts: Vec<AiMessage>,
 }
 
 fn default_project_icon() -> String {
@@ -2301,7 +2307,7 @@ impl AiClient {
         let rotation_disabled = Self::load_rotation_disabled(&base_dir);
         let projects = Self::load_projects(&base_dir);
         let agents_list = agents::load_agents(&base_dir);
-        let mut conversations = Self::load_conversations(&base_dir);
+        let mut conversations = convs::load(&base_dir);
         for c in conversations.values_mut() {
             titles::migrate(c);
             for item in &mut c.queue { item["sending"] = json!(false); }
@@ -2449,7 +2455,7 @@ impl AiClient {
 
     fn load_accounts(base_dir: &Path) -> Vec<AiAccount> {
         let p = base_dir.join("accounts.json");
-        let Ok(raw) = std::fs::read_to_string(&p) else {
+        let Some(raw) = crate::store::read(&p) else {
             return Vec::new();
         };
         let mut list: Vec<AiAccount> = serde_json::from_str(&raw).unwrap_or_default();
@@ -2473,13 +2479,13 @@ impl AiClient {
     fn save_accounts_locked(base_dir: &Path, accounts: &[AiAccount]) {
         let p = base_dir.join("accounts.json");
         if let Ok(s) = serde_json::to_string_pretty(accounts) {
-            let _ = std::fs::write(p, s);
+            let _ = crate::store::save(&p, s);
         }
     }
 
     fn load_rotation_disabled(base_dir: &Path) -> HashSet<String> {
         let p = base_dir.join("rotation.json");
-        let Ok(raw) = std::fs::read_to_string(&p) else {
+        let Some(raw) = crate::store::read(&p) else {
             return HashSet::new();
         };
         serde_json::from_str::<Vec<String>>(&raw)
@@ -2491,13 +2497,13 @@ impl AiClient {
         let p = base_dir.join("rotation.json");
         let list: Vec<&String> = set.iter().collect();
         if let Ok(s) = serde_json::to_string_pretty(&list) {
-            let _ = std::fs::write(p, s);
+            let _ = crate::store::save(&p, s);
         }
     }
 
     fn load_projects(base_dir: &Path) -> Vec<AiProject> {
         let p = base_dir.join("projects.json");
-        let Ok(raw) = std::fs::read_to_string(&p) else {
+        let Some(raw) = crate::store::read(&p) else {
             return Vec::new();
         };
         serde_json::from_str(&raw).unwrap_or_default()
@@ -2506,32 +2512,14 @@ impl AiClient {
     fn save_projects_locked(base_dir: &Path, projects: &[AiProject]) {
         let p = base_dir.join("projects.json");
         if let Ok(s) = serde_json::to_string_pretty(projects) {
-            let _ = std::fs::write(p, s);
+            let _ = crate::store::save(&p, s);
         }
-    }
-
-    fn load_conversations(base_dir: &Path) -> HashMap<String, AiConversation> {
-        let mut map = HashMap::new();
-        let dir = base_dir.join("convs");
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for ent in rd.flatten() {
-                let p = ent.path();
-                if p.extension().and_then(|e| e.to_str()) == Some("json") {
-                    if let Ok(raw) = std::fs::read_to_string(&p) {
-                        if let Ok(c) = serde_json::from_str::<AiConversation>(&raw) {
-                            map.insert(c.id.clone(), c);
-                        }
-                    }
-                }
-            }
-        }
-        map
     }
 
     fn save_conversation(base_dir: &Path, conv: &AiConversation) {
         let p = base_dir.join("convs").join(format!("{}.json", conv.id));
         if let Ok(s) = serde_json::to_string_pretty(conv) {
-            let _ = std::fs::write(p, s);
+            let _ = crate::store::write(&p, s);
         }
     }
 
@@ -2544,6 +2532,7 @@ impl AiClient {
         let mut out: Vec<AiConvSummary> = st
             .conversations
             .values()
+            .filter(|c| !c.id.starts_with("cmp_"))
             .map(|c| {
                 let preview = c
                     .messages
@@ -3152,8 +3141,7 @@ impl AiClient {
                     st.live.remove(&id);
                     st.questions.end(&id, &self.emit);
                     questions::finish_child(&mut st, &self.base_dir, &self.emit, &id, "Thread excluída.", false);
-                    st.conversations.remove(&id);
-                    Self::delete_conversation_file(&self.base_dir, &id);
+                    if convs::bin(&mut st, &self.base_dir, &id) { self.emit_ev("convBinned", json!({ "convId": id })); }
                 }
                 self.emit_conversations();
             }
@@ -3424,6 +3412,7 @@ impl AiClient {
             op if op.starts_with("doc") => docs::handle(self, op, v),
             op if op.starts_with("changes") => changes::handle(self, op, v),
             op if op.starts_with("jobs") => jobs::handle(self, op, v),
+            op if op.starts_with("conv") => convs::handle(self, op, v),
             op @ ("pcGet" | "pcSet") => pc::handle(self, op, v),
             "clearAgentDm" => {
                 let id = v["agentId"].as_str().unwrap_or("");
@@ -3842,6 +3831,8 @@ impl AiClient {
         );
         self.op_detect_system();
         self.op_refresh_all_quotas(false);
+        convs::ready(self);
+        convs::handle(self, "convPrompts", &Value::Null);
     }
 
     fn op_detect_system(&self) {
@@ -4807,7 +4798,7 @@ impl AiClient {
         queue_id: &str,
         legacy_thread: bool,
     ) -> bool {
-        let background = !parent_id.is_empty() || !queue_id.is_empty() || conv_id.starts_with("job_");
+        let background = !parent_id.is_empty() || !queue_id.is_empty() || conv_id.starts_with("job_") || conv_id.starts_with("cmp_");
         let trimmed = text.trim();
         let request_tab = !background && questions::asks_for_tab(trimmed);
         let attachments: Vec<AiAttachment> = attachments
@@ -4922,7 +4913,7 @@ impl AiClient {
             role: "user".into(),
             content: trimmed.to_string(),
             thinking: String::new(),
-            tools: Vec::new(), questions: Vec::new(), interjections: Vec::new(), source_thread_id: String::new(), origin: Value::Null,
+            tools: Vec::new(), questions: Vec::new(), interjections: Vec::new(), starred: false, alts: Vec::new(), source_thread_id: String::new(), origin: Value::Null,
             account_id: acc.id.clone(),
             account_label: acc.label.clone(),
             provider: acc.provider.clone(),
@@ -4938,12 +4929,12 @@ impl AiClient {
         };
 
         let assistant_msg_id = new_id("msg");
-        let assistant_placeholder = AiMessage {
+        let mut assistant_placeholder = AiMessage {
             id: assistant_msg_id.clone(),
             role: "assistant".into(),
             content: String::new(),
             thinking: String::new(),
-            tools: Vec::new(), questions: Vec::new(), interjections: Vec::new(), source_thread_id: String::new(), origin: Value::Null,
+            tools: Vec::new(), questions: Vec::new(), interjections: Vec::new(), starred: false, alts: Vec::new(), source_thread_id: String::new(), origin: Value::Null,
             account_id: acc.id.clone(),
             account_label: acc.label.clone(),
             provider: acc.provider.clone(),
@@ -5047,7 +5038,7 @@ impl AiClient {
             }
 
             if conv_id.is_empty() || !st.conversations.contains_key(&conv_id) {
-                if parent_id.is_empty() && !conv_id.starts_with("job_") {
+                if parent_id.is_empty() && !conv_id.starts_with("job_") && !conv_id.starts_with("cmp_") {
                     conv_id = agent_opt
                         .as_ref()
                         .filter(|a| !a.dm_conv_id.is_empty())
@@ -5209,6 +5200,7 @@ impl AiClient {
                 user_msg.source_thread_id = item["sourceThreadId"].as_str().unwrap_or_default().into();
                 turns::snapshot(conv, &self.emit);
             }
+            assistant_placeholder.alts = convs::take_versions(&conv_id);
             conv.messages.push(user_msg.clone());
             conv.messages.push(assistant_placeholder.clone());
             Self::save_conversation(&self.base_dir, conv);
@@ -5736,7 +5728,7 @@ impl AiClient {
             };
             let silent = agent.is_some() && err.is_none() && autonomy::is_silent(&output);
             let mk = |role: &str, content: String, ts: u64, error: Option<String>| AiMessage {
-                id: new_id("msg"), role: role.into(), content, thinking: String::new(), tools: Vec::new(), questions: Vec::new(), interjections: Vec::new(), source_thread_id: String::new(), origin: Value::Null,
+                id: new_id("msg"), role: role.into(), content, thinking: String::new(), tools: Vec::new(), questions: Vec::new(), interjections: Vec::new(), starred: false, alts: Vec::new(), source_thread_id: String::new(), origin: Value::Null,
                 account_id: s("accountId"), account_label: label.clone(), provider: provider.clone(), model: s("model"),
                 effort: s("effort"), ts, duration_ms: finished.saturating_sub(started) * 1000,
                 tokens_in: r["tokensIn"].as_u64().unwrap_or(0), tokens_out: r["tokensOut"].as_u64().unwrap_or(0),
@@ -6098,7 +6090,7 @@ impl AiClient {
                 role: "user".into(),
                 content: task.prompt.clone(),
                 thinking: String::new(),
-                tools: Vec::new(), questions: Vec::new(), interjections: Vec::new(), source_thread_id: String::new(), origin: Value::Null,
+                tools: Vec::new(), questions: Vec::new(), interjections: Vec::new(), starred: false, alts: Vec::new(), source_thread_id: String::new(), origin: Value::Null,
                 account_id: acc.id.clone(),
                 account_label: acc.label.clone(),
                 provider: acc.provider.clone(),
@@ -6119,7 +6111,7 @@ impl AiClient {
                 role: "assistant".into(),
                 content: String::new(),
                 thinking: String::new(),
-                tools: Vec::new(), questions: Vec::new(), interjections: Vec::new(), source_thread_id: String::new(), origin: Value::Null,
+                tools: Vec::new(), questions: Vec::new(), interjections: Vec::new(), starred: false, alts: Vec::new(), source_thread_id: String::new(), origin: Value::Null,
                 account_id: acc.id.clone(),
                 account_label: acc.label.clone(),
                 provider: acc.provider.clone(),

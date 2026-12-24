@@ -217,7 +217,7 @@ pub fn skill_folder(base_dir: &Path, slug: &str) -> PathBuf {
 
 pub fn load_skills(base_dir: &Path) -> Vec<SolasSkill> {
     let p = base_dir.join("skills.json");
-    let Ok(raw) = std::fs::read_to_string(&p) else {
+    let Some(raw) = crate::store::read(&p) else {
         return Vec::new();
     };
     let mut list: Vec<SolasSkill> = serde_json::from_str(&raw).unwrap_or_default();
@@ -238,7 +238,7 @@ pub fn save_skills(base_dir: &Path, list: &[SolasSkill]) {
     let _ = std::fs::create_dir_all(skills_dir(base_dir));
     let p = base_dir.join("skills.json");
     if let Ok(s) = serde_json::to_string_pretty(list) {
-        let _ = std::fs::write(p, s);
+        let _ = crate::store::save(&p, s);
     }
 }
 

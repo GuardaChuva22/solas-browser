@@ -41,6 +41,7 @@ mod popup;
 mod power;
 mod shield;
 mod site;
+mod store;
 mod system;
 mod default_browser;
 mod webfetch;
@@ -235,8 +236,7 @@ impl Dirs {
         d
     }
     fn read(&self, key: &str) -> Value {
-        std::fs::read_to_string(self.data.join(format!("{key}.json")))
-            .ok()
+        store::read(&self.data.join(format!("{key}.json")))
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or(Value::Null)
     }
@@ -4430,14 +4430,7 @@ impl App {
                 let key = s("key");
                 if SAVE_KEYS.contains(&key.as_str()) && !incognito() {
                     let path = self.dirs.data.join(format!("{key}.json"));
-                    let data = v["data"].to_string();
-                    // Escrita atômica, fora da thread da interface.
-                    std::thread::spawn(move || {
-                        let tmp = path.with_extension("tmp");
-                        if std::fs::write(&tmp, data).is_ok() {
-                            let _ = std::fs::rename(&tmp, &path);
-                        }
-                    });
+                    store::later(path, v["data"].to_string());
                 }
             }
             // Favoritos mudados na janela anônima (outro processo): ficam numa caixa de entrada
@@ -6212,6 +6205,7 @@ fn main() {
             _ => {}
         }
         if *cf == ControlFlow::Exit {
+            store::flush();
             drop(g);
             app_rc.borrow_mut().take();
             if let Some(d) = &inc_dir {

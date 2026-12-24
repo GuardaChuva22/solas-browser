@@ -170,7 +170,7 @@ pub struct ScheduledTask {
 
 pub fn load_schedules(base_dir: &Path) -> Vec<ScheduledTask> {
     let p = base_dir.join("schedules.json");
-    let Ok(raw) = std::fs::read_to_string(&p) else {
+    let Some(raw) = crate::store::read(&p) else {
         return Vec::new();
     };
     let mut list: Vec<ScheduledTask> = serde_json::from_str(&raw).unwrap_or_default();
@@ -208,7 +208,7 @@ pub fn save_schedules(base_dir: &Path, tasks: &[ScheduledTask]) {
     super::server::mark_schedules_dirty();
     let p = base_dir.join("schedules.json");
     if let Ok(s) = serde_json::to_string_pretty(tasks) {
-        let _ = std::fs::write(p, s);
+        let _ = crate::store::save(&p, s);
     }
 }
 

@@ -93,15 +93,14 @@ impl Default for Instructions {
 }
 
 pub fn load(base_dir: &Path) -> Instructions {
-    std::fs::read_to_string(base_dir.join("instructions.json"))
-        .ok()
+    crate::store::read(&base_dir.join("instructions.json"))
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
 
 pub fn save(base_dir: &Path, i: &Instructions) {
     if let Ok(s) = serde_json::to_string_pretty(i) {
-        let _ = std::fs::write(base_dir.join("instructions.json"), s);
+        let _ = crate::store::save(&base_dir.join("instructions.json"), s);
     }
 }
 

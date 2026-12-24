@@ -529,7 +529,7 @@ mod tests {
         delta("turnThinking", "C");
         tool("z", "done");
         AiClient::save_conversation(&dir, &state.lock().unwrap().conversations["c"]);
-        let stored = AiClient::load_conversations(&dir);
+        let stored = crate::ai::convs::load(&dir);
         let msg = &stored["c"].messages[0];
         assert_eq!(msg.thinking, "A🌊\n\nBC");
         assert_eq!(msg.interjections[0]["thinkingAt"], 3);

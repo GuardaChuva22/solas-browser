@@ -933,7 +933,7 @@ mod tests {
         );
         assert!(!instructions(&state, "chat").contains("solas_title"));
         let _ = title_call(&ch, &json!({"title":"Duplicado"}));
-        let chats = AiClient::load_conversations(&dir);
+        let chats = crate::ai::convs::load(&dir);
         assert_eq!(chats["chat"].title, "Fila de mensagens");
         assert_eq!(chats["chat"].messages[0].content, "Resposta");
         assert_eq!(chats["chat"].updated_at, 2);

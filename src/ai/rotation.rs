@@ -394,7 +394,7 @@ mod tests {
                 "Pedido original"
             )
             .is_none());
-        let stored = AiClient::load_conversations(&dir);
+        let stored = crate::ai::convs::load(&dir);
         let c = &stored["chat"];
         assert_eq!(c.messages.len(), 3);
         assert_eq!(c.messages.last().unwrap().account_id, old.id);
