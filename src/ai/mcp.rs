@@ -344,14 +344,42 @@ pub(super) fn dpapi_unprotect(stored: &str) -> String {
 
 // ───────────────────────────── ponte nativa AVORA (avora-bridge.exe) ─────────────────────────────
 
+static BRIDGE_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/avora-bridge.gz"));
+
+/// Tamanho da ponte embutida (0 = compilado sem Go).
+fn bridge_len() -> u64 { env!("BRIDGE_LEN").parse().unwrap_or(0) }
+
+/// Extrai a ponte embutida para `<LocalAppData>/Solas/tools/bridge-<id>/`, uma vez por versão.
+fn embedded_bridge(base_dir: &Path) -> Option<PathBuf> {
+    let len = bridge_len();
+    if len == 0 { return None; }
+    let tools = base_dir.parent()?.parent()?.join("tools");
+    let name = concat!("bridge-", env!("BRIDGE_ID"));
+    let dst = tools.join(name).join("avora-bridge.exe");
+    let ready = || std::fs::metadata(&dst).is_ok_and(|m| m.len() == len);
+    if ready() { return Some(dst); }
+    std::fs::create_dir_all(dst.parent()?).ok()?;
+    let mut raw = Vec::with_capacity(len as usize);
+    std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(BRIDGE_GZ), &mut raw).ok()?;
+    // Outro processo do Solas pode estar extraindo junto: cada um grava o seu e troca de uma vez.
+    let tmp = dst.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&tmp, raw).ok()?;
+    if std::fs::rename(&tmp, &dst).is_err() { let _ = std::fs::remove_file(&tmp); }
+    for old in std::fs::read_dir(&tools).into_iter().flatten().flatten() {
+        let n = old.file_name().to_string_lossy().into_owned();
+        if n.starts_with("bridge-") && n != name { let _ = std::fs::remove_dir_all(old.path()); }
+    }
+    ready().then_some(dst)
+}
+
 pub(super) fn find_avora_bridge(base_dir: &Path) -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let cand = dir.join("avora-bridge.exe");
-            if cand.is_file() {
-                return Some(cand);
-            }
-        }
+    let beside = std::env::current_exe().ok().map(|e| e.with_file_name("avora-bridge.exe")).filter(|p| p.is_file());
+    // A que está ao lado só vale se for desta versão; senão, a embutida.
+    if let Some(p) = beside.as_ref().filter(|p| bridge_len() == 0 || std::fs::metadata(p).is_ok_and(|m| m.len() == bridge_len())) {
+        return Some(p.clone());
+    }
+    if let Some(p) = embedded_bridge(base_dir).or(beside) {
+        return Some(p);
     }
     // <LocalAppData>/Solas/data/ai -> ../../tools/avora-bridge.exe
     if let Some(root) = base_dir.parent().and_then(|p| p.parent()) {
@@ -442,8 +470,13 @@ fn parse_bridge_tools(v: &Value) -> Vec<McpToolInfo> {
 
 fn avora_catalog_with_tools(base_dir: &Path) -> Vec<(McpCatalogEntry, Vec<McpToolInfo>)> {
     let env_map = load_avora_env(base_dir);
-    let Ok(resp) = run_avora_bridge(base_dir, "info", &json!({ "env": env_map })) else {
-        return Vec::new();
+    let resp = match run_avora_bridge(base_dir, "info", &json!({ "env": env_map })) {
+        Ok(v) => v,
+        Err(e) => {
+            // Sem a ponte, Tinder, Google, Instagram e outros somem das Conexões: deixa rastro.
+            if let Some(data) = base_dir.parent() { crate::install::log(data, &format!("conectores nativos: {e}")); }
+            return Vec::new();
+        }
     };
     let Some(arr) = resp["connectors"].as_array() else {
         return Vec::new();

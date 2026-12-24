@@ -201,6 +201,10 @@ impl App {
 
     pub fn popup_run(&mut self, target: &EventLoopWindowTarget<Ev>) {
         let job = self.pop_jobs.borrow_mut().pop_front();
+        // Conta desde o pedido: num PC lento a janela demora a ligar e pareceria página de extensão.
+        if matches!(job, Some(Job::Open(_))) {
+            self.popup_at = Some(Instant::now());
+        }
         match job {
             Some(Job::Open(p)) if p.window.is_some() => self.popup_window(target, p),
             Some(Job::Open(p)) => self.popup_tab(p),
@@ -490,7 +494,7 @@ impl App {
     /// Um pop-up acabou de abrir e o alvo dele pode ainda não ser conhecido: atualiza antes de julgar
     /// que uma página solta é de extensão. Devolve false se não há o que esperar.
     pub fn popup_settling(&self) -> bool {
-        if !self.popup_at.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+        if !self.popup_at.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
             return false;
         }
         for (id, core, sh) in self.pages() {

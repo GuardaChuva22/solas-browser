@@ -93,8 +93,8 @@ enum Ev {
     /// abrir o popup de uma extensão: id e ponto físico (canto superior direito)
     ExtPopup(String, i32, i32),
     ExtIpc(String),
-    /// uma extensão abriu uma página fora do Solas (alvo do DevTools, endereço, já conferida)
-    ExtPage(String, String, bool),
+    /// uma extensão abriu uma página fora do Solas (alvo do DevTools, endereço, vezes conferida)
+    ExtPage(String, String, u8),
     /// o motor destruiu a página (ex.: `chrome.windows.remove`): fecha a aba dela, se ainda existir
     TargetGone(String),
     /// há pedido de janela nova na fila (ver `popup.rs`)
@@ -2163,7 +2163,7 @@ impl App {
                                 let v: Value = serde_json::from_str(&out.to_string()).unwrap_or_default();
                                 match v["targetInfos"].as_array().into_iter().flatten().find(|t| t["targetId"] == id.as_str()) {
                                     Some(t) if loose(t) => {
-                                        let _ = proxy.send_event(Ev::ExtPage(id.clone(), t["url"].as_str().unwrap_or("").to_string(), false));
+                                        let _ = proxy.send_event(Ev::ExtPage(id.clone(), t["url"].as_str().unwrap_or("").to_string(), 0));
                                     }
                                     _ => {
                                         seen.borrow_mut().remove(&id);
@@ -6014,17 +6014,17 @@ fn main() {
                 Ev::ExtPopup(id, x, y) => app.ext_popup(target, id, x, y),
                 Ev::ExtIpc(m) => app.ext_ipc(&m),
                 Ev::TargetGone(target) => app.target_gone(target),
-                Ev::ExtPage(target, url, checked) => {
+                Ev::ExtPage(target, url, tries) => {
                     // Aba nossa vista solta por um instante (acontece nas da IA ao navegar): fechar e
                     // reabrir aqui jogaria a aba da IA no espaço do usuário.
                     if app.own_targets.borrow().contains(&target) || app.browser_has_url(&url) {
                         return;
                     }
-                    if !checked && app.popup_settling() {
+                    if tries < 6 && app.popup_settling() {
                         let p = app.proxy.clone();
                         std::thread::spawn(move || {
                             std::thread::sleep(Duration::from_millis(300));
-                            let _ = p.send_event(Ev::ExtPage(target, url, true));
+                            let _ = p.send_event(Ev::ExtPage(target, url, tries + 1));
                         });
                         return;
                     }

@@ -190,7 +190,7 @@ Acompanhe o consumo real por processo em **Menu ⋯ → Desempenho e memória**.
 
 ## Instalação
 
-1. Baixe **`Solas-v0.5.3-windows-x64.zip`** (recomendado — já inclui `solas.exe` + `avora-bridge.exe` na mesma pasta para os conectores nativos da Área de IA) ou **`solas.exe`** na [página de versões](https://github.com/GuardaChuva22/solas-browser/releases/latest).
+1. Baixe **`Solas-v0.5.4-windows-x64.zip`** (recomendado) ou **`solas.exe`** na [página de versões](https://github.com/GuardaChuva22/solas-browser/releases/latest).
 2. Extraia (se baixou o `.zip`) e abra o `solas.exe`. Na primeira vez ele cria os atalhos no Menu Iniciar (aparece na pesquisa do Windows) e na Área de Trabalho. Aberto direto do `.zip` ou da pasta Downloads, ele antes se copia para `%LOCALAPPDATA%\Programs\Solas`.
 
 Feito e testado no **Windows 11 (x64)**; o Windows 10 também funciona. Requer o [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), que já vem instalado no Windows 11.
@@ -234,17 +234,14 @@ Feito e testado no **Windows 11 (x64)**; o Windows 10 também funciona. Requer o
 
 ## Compilar
 
-Requer [Rust](https://rustup.rs) (stable) no Windows e, opcionalmente, [Go](https://go.dev) para compilar o motor de conectores nativos (`avora-bridge.exe`).
+Requer [Rust](https://rustup.rs) (stable) no Windows e [Go](https://go.dev): o build compila e embute o motor de conectores nativos (sem Go, o Solas compila, mas sem eles).
 
 ```powershell
 cargo build --release
 
-# Opcional: compilar a ponte de conectores nativos da Área de IA
-cd tools\avora-bridge
-go build -ldflags="-s -w" -o ..\..\target\release\avora-bridge.exe .
-
-# Opcional: a mesma ponte para o Solas Hub no servidor (arm64 ou amd64), ao lado do avora-bridge.exe
+# Opcional: a mesma ponte para o Solas Hub no servidor (arm64 ou amd64), ao lado do solas.exe
 $env:GOOS="linux"; $env:GOARCH="arm64"; $env:CGO_ENABLED="0"
+cd tools\avora-bridge
 go build -trimpath -ldflags="-s -w" -o ..\..\target\release\avora-bridge-linux-arm64 .
 Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED
 ```

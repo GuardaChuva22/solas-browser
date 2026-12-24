@@ -770,9 +770,9 @@ fn push_connections(base: &Path) -> Result<(), String> {
     ssh_run(base, &c, "umask 077; node ~/.solas-hub/hub.js put-conns", json!({ "connections": conns, "env": env }).to_string().as_bytes()).map(|_| ())
 }
 
-fn linux_bridge(base: &Path, c: &ServerCfg) -> Option<PathBuf> {
+fn linux_bridge(c: &ServerCfg) -> Option<PathBuf> {
     let arch = match c.info["arch"].as_str()? { "aarch64" | "arm64" => "arm64", "x86_64" => "amd64", _ => return None };
-    let p = super::mcp::find_avora_bridge(base)?.with_file_name(format!("avora-bridge-linux-{arch}"));
+    let p = std::env::current_exe().ok()?.with_file_name(format!("avora-bridge-linux-{arch}"));
     p.is_file().then_some(p)
 }
 
@@ -784,7 +784,7 @@ fn upgrade(base: &Path) -> Result<bool, String> {
     if !c.connected || st["alive"].as_bool() != Some(true) || st["running"].as_array().is_some_and(|r| !r.is_empty()) || st["queued"].as_u64().unwrap_or(0) > 0 {
         return Ok(false);
     }
-    let bin = linux_bridge(base, &c);
+    let bin = linux_bridge(&c);
     let stamp = bin.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| format!("{}-{}", want, m.len())).unwrap_or_else(|| want.to_string());
     if c.hub["stamp"] == stamp.as_str() && st["version"] == want {
         return Ok(false);
