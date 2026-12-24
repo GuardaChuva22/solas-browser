@@ -147,6 +147,7 @@ const SettingsUI = (() => {
     { id: 'integracoes', name: 'IA e mensagens', icon: ICONS.sparkles, groups: () => [
       { title: 'Área de IA', rows: [
         link('Assinaturas de IA', 'Contas do Claude Code e do Codex com medidor de quota ao vivo', 'Abrir Área de IA', () => AiUI.open(), 'claude codex agente'),
+        toggle('aiDone', 'Avisar quando a resposta ficar pronta', 'Um card no canto da tela, só para respostas longas e com o Solas fora da frente', {}, 'notificação ia aviso'),
       ] },
       { title: 'WhatsApp', rows: [
         link('WhatsApp na gaveta', 'A página oficial, com a sessão guardada só neste PC', 'Abrir WhatsApp', () => WhatsappUI.open()),

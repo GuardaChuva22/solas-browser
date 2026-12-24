@@ -81,6 +81,9 @@ enum Ev {
     /// pedido do proxy local de fetch pelo navegador (conectores atrás de anti-robô)
     WebFetch(webfetch::Req),
     WebFetchReady(usize),
+    /// documento exportado: página oculta carregou / PDF gravado
+    PdfReady,
+    PdfDone(bool),
     Ipc(String),
     Tab(String, TabEv),
     ShieldReady(PathBuf, bool),
@@ -471,6 +474,8 @@ struct App {
     pw_fill: bool,
     // ── fetch pelo navegador (uma WebView2 oculta por site de webfetch::SITES) ──
     wf: Vec<WfSite>,
+    /// exportação em PDF em andamento: página oculta, HTML temporário e destino
+    pdf: Option<(comp::CompWebView, PathBuf, PathBuf)>,
     // ── spoofer de localização por site ──
     geo: Rc<RefCell<geo::GeoStore>>,
 }
@@ -1284,6 +1289,68 @@ impl App {
 
     fn emit_win(&self) {
         self.emit(json!({"t":"win","max":self.window.is_maximized(),"fs":self.fullscreen}));
+    }
+
+    // ───── exportar conversa ─────
+
+    /// Grava em Downloads sem sobrescrever nada. O PDF sai do próprio motor, numa página oculta.
+    fn export_doc(&mut self, name: &str, kind: &str, data: &str) {
+        let ext = match kind { "md" | "html" | "pdf" => kind, _ => return };
+        if ext == "pdf" && self.pdf.is_some() { self.export_note(None, "Já há um PDF sendo gerado."); return; }
+        let dir = system::downloads_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let base = system::file_name(name, "Conversa");
+        let to = (1..500).map(|i| dir.join(if i == 1 { format!("{base}.{ext}") } else { format!("{base} ({i}).{ext}") })).find(|p| !p.exists());
+        let Some(to) = to else { self.export_note(None, "Há arquivos demais com esse nome em Downloads."); return };
+        if ext != "pdf" {
+            match std::fs::write(&to, data) {
+                Ok(()) => self.export_note(Some(&to), ""),
+                Err(e) => self.export_note(None, &e.to_string()),
+            }
+            return;
+        }
+        let html = std::env::temp_dir().join(format!("solas-pdf-{}.html", std::process::id()));
+        if let Err(e) = std::fs::write(&html, data) { self.export_note(None, &e.to_string()); return; }
+        let Ok(wv) = self.comp.create_webview(&self.env, (255, 255, 255, 255), false, true) else {
+            self.export_note(None, "Não consegui abrir a página do PDF.");
+            return;
+        };
+        let p = self.proxy.clone();
+        unsafe {
+            let core = wv.webview();
+            // Documento de terceiros: nada de scripts.
+            if let Ok(s) = core.Settings() { let _ = s.SetIsScriptEnabled(false); }
+            let mut tok = Default::default();
+            let _ = core.add_NavigationCompleted(&NavigationCompletedEventHandler::create(Box::new(move |_, _| { let _ = p.send_event(Ev::PdfReady); Ok(()) })), &mut tok);
+        }
+        wv.set_bounds(0, 0, 900, 1200);
+        if let Ok(u) = url::Url::from_file_path(&html) { wv.load_url(u.as_str()); }
+        self.pdf = Some((wv, html, to));
+    }
+
+    fn pdf_print(&mut self) {
+        let Some((wv, _, to)) = &self.pdf else { return };
+        let p = self.proxy.clone();
+        let sent = unsafe {
+            wv.webview().cast::<ICoreWebView2_7>().and_then(|w| w.PrintToPdf(&HSTRING::from(to.as_os_str()), None,
+                &webview2_com::PrintToPdfCompletedHandler::create(Box::new(move |r, ok| { let _ = p.send_event(Ev::PdfDone(r.is_ok() && ok)); Ok(()) }))))
+        };
+        if sent.is_err() { self.pdf_done(false); }
+    }
+
+    fn pdf_done(&mut self, ok: bool) {
+        let Some((wv, html, to)) = self.pdf.take() else { return };
+        drop(wv);
+        let _ = std::fs::remove_file(html);
+        if ok { self.export_note(Some(&to), "") } else { self.export_note(None, "O motor não conseguiu gerar o PDF.") }
+    }
+
+    fn export_note(&self, path: Option<&std::path::Path>, err: &str) {
+        let card = match path {
+            Some(p) => json!({ "title": "Conversa exportada", "sub": p.file_name().unwrap_or_default().to_string_lossy(), "icon": "check", "clickCmd": "reveal", "clickArg": p.to_string_lossy(), "sound": "star", "ms": 6500 }),
+            None => json!({ "title": "Não deu para exportar", "sub": err, "icon": "error", "sound": "error" }),
+        };
+        let _ = self.proxy.send_event(Ev::Toast(card.to_string()));
     }
 
     // ───── fetch pelo navegador (proxy local para conectores) ─────
@@ -3267,6 +3334,10 @@ impl App {
                         self.show_main();
                         self.emit(json!({"t":"ai", "ev":"openQuestion", "d":{"convId":s("arg")}}));
                     }
+                    "openConv" => {
+                        self.show_main();
+                        self.emit(json!({"t":"ai", "ev":"openConv", "d":{"convId":s("arg")}}));
+                    }
                     "openAgent" => {
                         self.show_main();
                         self.emit(json!({"t":"ai", "ev":"openAgent", "d":{"agentId":s("arg")}}));
@@ -4853,6 +4924,13 @@ impl App {
                 self.ai.handle(&v);
             }
             "ai" => self.ai.handle(&v),
+            "aiDone" => {
+                let _ = self.proxy.send_event(Ev::Toast(json!({
+                    "app": "ai", "appLabel": "Resposta pronta", "title": s("title"), "sub": s("sub"),
+                    "clickCmd": "openConv", "clickArg": s("convId"), "sound": "recv", "ms": 8000
+                }).to_string()));
+            }
+            "exportDoc" => self.export_doc(&s("name"), &s("kind"), &s("data")),
             "agentNotify" => {
                 let (title, id) = (s("title"), s("agentId"));
                 if !title.is_empty() && !id.is_empty() {
@@ -5157,6 +5235,8 @@ fn asset(path: &str) -> Option<(Cow<'static, [u8]>, &'static str)> {
         "ai-brain.js" => include_bytes!("../ui/ai-brain.js"),
         "ai-work.css" => include_bytes!("../ui/ai-work.css"),
         "ai-work.js" => include_bytes!("../ui/ai-work.js"),
+        "ai-chat.css" => include_bytes!("../ui/ai-chat.css"),
+        "ai-chat.js" => include_bytes!("../ui/ai-chat.js"),
         "ai-docs.css" => include_bytes!("../ui/ai-docs.css"),
         "ai-docs.js" => include_bytes!("../ui/ai-docs.js"),
         "ai-reader.css" => include_bytes!("../ui/ai-reader.css"),
@@ -5703,6 +5783,7 @@ fn main() {
         pw_offer: !inc && settings["pwOffer"].as_bool().unwrap_or(true),
         pw_fill: settings["pwFill"].as_bool().unwrap_or(true),
         wf: webfetch::SITES.iter().map(|_| WfSite::default()).collect(),
+        pdf: None,
         geo,
     });
     if let Some(app) = app_rc.borrow_mut().as_mut() {
@@ -5865,6 +5946,8 @@ fn main() {
                     app.open_external_links();
                 }
                 Ev::WebFetch(r) => app.web_fetch(r),
+                Ev::PdfReady => app.pdf_print(),
+                Ev::PdfDone(ok) => app.pdf_done(ok),
                 Ev::WebFetchReady(i) => {
                     if let Some(site) = app.wf.get_mut(i) {
                         site.ready = true;

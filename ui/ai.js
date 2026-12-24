@@ -944,6 +944,11 @@ const AiUI = (() => {
       title: 'Tarefas em paralelo, cada uma na sua cópia do projeto',
       onclick: () => setView(AI.view === 'work' ? 'chat' : 'work'),
     }, svg(ICONS.layoutGrid), h('span', null, 'Quadro'), workBadge);
+    const libNavBtn = h('button.ai-nav-btn', {
+      title: 'Prompts, respostas favoritas, uso e lixeira',
+      onclick: () => setView(AI.view === 'library' ? 'chat' : 'library'),
+    }, svg(ICONS.star), h('span', null, 'Biblioteca'));
+    const undoSlot = h('div.ai-undo-slot');
     const skillsNavBadge = h('span.ai-nav-badge', { hidden: true }, '0');
     const skillsNavBtn = h('button.ai-nav-btn', {
       title: 'Skills universais para todos os agentes e provedores',
@@ -963,7 +968,7 @@ const AiUI = (() => {
       title: 'Instruções e configurações dos agentes',
       onclick: () => setView(AI.view === 'settings' ? 'chat' : 'settings'),
     }, svg(ICONS.sliders), h('span', null, 'Configurações'));
-    const sideNav = h('nav.ai-side-nav', { 'aria-label': 'Área de IA' }, workNavBtn, docsNavBtn, schedNavBtn, skillsNavBtn, connNavBtn);
+    const sideNav = h('nav.ai-side-nav', { 'aria-label': 'Área de IA' }, workNavBtn, docsNavBtn, libNavBtn, schedNavBtn, skillsNavBtn, connNavBtn);
 
     const refreshBtn = h('button.ai-mini-ib', {
       title: 'Atualizar limites',
@@ -988,12 +993,13 @@ const AiUI = (() => {
       placeholder: 'Buscar…',
       onInput: value => {
         AI.searchQuery = value;
+        Chat.search(value);
         convList.scrollTop = 0;
         renderConvList();
       },
     });
     const searchInput = searchField.input;
-    searchInput.setAttribute('aria-label', 'Buscar por título, prévia, projeto ou agente');
+    searchInput.setAttribute('aria-label', 'Buscar no título e no conteúdo das conversas');
     const searchFilter = UI.select([
       ['all', 'Todas'], ['waiting', 'Aguardando resposta'], ['running', 'Em andamento'],
       ['queued', 'Com fila'], ['draft', 'Com rascunho'], ['pinned', 'Fixadas'], ['thread', 'Threads'],
@@ -1041,7 +1047,7 @@ const AiUI = (() => {
       }
     });
     const manageCount = null;
-    const side = h('aside.ai-side', null, sideTop, sideNav, convList, sideFoot);
+    const side = h('aside.ai-side', null, sideTop, sideNav, convList, undoSlot, sideFoot);
 
     // ── Área Principal ──
     const topBar = h('header.ai-topbar');
@@ -1269,7 +1275,10 @@ const AiUI = (() => {
     Docs.wirePage(docsPage);
     const workPage = h('div.ai-conn-page.wk-page', { hidden: true }, h('div.ai-conn-inner'));
     const srvPage = h('div.ai-conn-page', { hidden: true }, h('div.ai-conn-inner.slim'));
-    const main = h('section.ai-main', null, topBar, bodyArea, workPage, docsPage, schedPage, skillsPage, connPage, srvPage, setPage);
+    const libPage = h('div.ai-conn-page.lb-page', { hidden: true }, h('div.ai-conn-inner'));
+    const cmpPage = h('div.ai-conn-page.cp-page', { hidden: true }, h('div.ai-conn-inner'));
+    Chat.wire(libPage, cmpPage);
+    const main = h('section.ai-main', null, topBar, bodyArea, workPage, docsPage, libPage, cmpPage, schedPage, skillsPage, connPage, srvPage, setPage);
     const shell = h('div.ai-shell', null, side, main);
 
     drawerEl.append(shell, attachResizeHandle());
@@ -1277,7 +1286,7 @@ const AiUI = (() => {
     refs = {
       side, schedNavBtn, schedNavBadge, skillsNavBtn, skillsNavBadge, connNavBtn, connNavBadge, searchBtn, searchWrap, searchInput, searchField, searchFilter, searchCount, gaugeStrip, refreshBtn, convList, manageCount,
       main, topBar, bodyArea, compFoot, outline, feed, feedInner, jumpBtn, attachTray, dropOverlay, dropRippleCanvas, questionSlot, queueSlot, composer, replySlot, input: textarea, compBar, voiceBar, onboardSlot,
-      workPage, workNavBtn, workBadge, docsPage, docsNavBtn, schedPage, skillsPage, connPage, connHeadEl, connTopSlot, connSearchInput, connCatalogEl, connDetectEl,
+      libPage, libNavBtn, cmpPage, undoSlot, workPage, workNavBtn, workBadge, docsPage, docsNavBtn, schedPage, skillsPage, connPage, connHeadEl, connTopSlot, connSearchInput, connCatalogEl, connDetectEl,
       setPage, setNavBtn, srvPage, srvNavBtn, srvNavDot,
     };
 
@@ -1589,6 +1598,7 @@ void main() {
       refs.searchInput?.select();
     } else {
       AI.searchQuery = '';
+      Chat.search('');
       if (UI._dd?.trig === refs.searchFilter) UI.closeDropdown(true);
       refs.searchFilter.value = 'all';
       refs.searchInput.value = '';
@@ -1603,12 +1613,13 @@ void main() {
   }
 
   function setView(view) {
-    const next = ['work', 'docs', 'connections', 'settings', 'schedules', 'skills', 'server'].includes(view) ? view : 'chat';
+    const next = ['work', 'docs', 'library', 'compare', 'connections', 'settings', 'schedules', 'skills', 'server'].includes(view) ? view : 'chat';
     if (AI.view === next && refs.connPage) {
       if (next === 'connections') renderConnectionsPage();
       else if (next === 'schedules') renderSchedulesPage();
       else if (next === 'skills') renderSkillsPage();
       else if (next === 'work') Work.renderBoard();
+      else if (next === 'library') Chat.enter();
       return;
     }
     closePopover(); closeMentionMenu(); closeCtx();
@@ -1618,6 +1629,9 @@ void main() {
     refs.docsNavBtn?.classList.toggle('active', next === 'docs');
     if (refs.workPage) refs.workPage.hidden = next !== 'work';
     refs.workNavBtn?.classList.toggle('active', next === 'work');
+    if (refs.libPage) refs.libPage.hidden = next !== 'library';
+    if (refs.cmpPage) refs.cmpPage.hidden = next !== 'compare';
+    refs.libNavBtn?.classList.toggle('active', next === 'library');
     if (refs.bodyArea) refs.bodyArea.hidden = next !== 'chat';
     if (refs.schedPage) refs.schedPage.hidden = next !== 'schedules';
     if (refs.skillsPage) refs.skillsPage.hidden = next !== 'skills';
@@ -1635,6 +1649,9 @@ void main() {
     if (next === 'work') {
       aiSend('jobsGet');
       Work.renderBoard();
+      if (drawerEl?.classList.contains('tiny')) { AI._tinySideOpen = false; syncLayoutVars(); }
+    } else if (next === 'library' || next === 'compare') {
+      next === 'library' ? Chat.enter() : Chat.renderCompare();
       if (drawerEl?.classList.contains('tiny')) { AI._tinySideOpen = false; syncLayoutVars(); }
     } else if (next === 'docs') {
       Docs.enter();
@@ -2919,9 +2936,11 @@ void main() {
     refs.searchFilter.title = filter === 'all' ? 'Filtrar conversas' : 'Filtro ativo · ' + refs.searchFilter.querySelector('.sel-v').textContent;
     refs.searchFilter.setAttribute('aria-label', refs.searchFilter.title);
     refs.searchInput.placeholder = filter === 'all' ? 'Buscar…' : refs.searchFilter.querySelector('.sel-v').textContent;
-    refs.searchCount.textContent = AI.searchOpen && q ? String(total) : '';
+    refs.searchCount.textContent = AI.searchOpen && q ? String(total + (inside ? Chat.hits().length : 0)) : '';
     refs.searchCount.setAttribute('aria-label', total === 1 ? '1 resultado' : total + ' resultados');
-    if (q && !total) {
+    const inside = filter === 'all' ? Chat.hitsSection() : null;
+    if (q && !total && filter === 'all' && Chat.pending()) { L.append(h('div.ai-set-loading', null, h('span.ai-spinner'))); return; }
+    if (q && !total && !inside) {
       L.append(UI.empty('Nenhum resultado'), UI.button('Limpar filtros', {
         size: 'sm', variant: 'ghost', onClick: () => {
           refs.searchFilter.value = 'all';
@@ -3073,6 +3092,7 @@ void main() {
       ({ team, projects: projectsSec, chats: chatsSec })[s.id](sec);
       if (sec.childElementCount) L.append(sec);
     }
+    if (q && inside) L.append(inside);
   }
 
   /* ───────────────────────────── render: Barra Superior ───────────────────────────── */
@@ -3380,6 +3400,7 @@ void main() {
     Work.sync();
     renderOutline();
     scrollBottomIfPinned();
+    Chat.landed();
   }
 
   // Tela inicial: retoma as últimas conversas sem passar pela barra lateral.
@@ -3937,6 +3958,7 @@ void main() {
     return h('div.ai-msg-foot', null,
       msg.content ? footBtn(ICONS.copy, 'Copiar resposta', () => copyText(msg.content)) : null,
       msg.content ? footBtn(ICONS.book, 'Guardar nos Documentos', () => Docs.saveMsg(msg.content)) : null,
+      ...(AI.activeConv && !AI.activeConv.agentId ? Chat.foot(msg) : []),
       h('span.ai-msg-model', { title: msg.accountLabel ? `Assinatura: ${msg.accountLabel}` : null },
         h(`span.ai-asst-ico.${msg.provider || 'claude'}`, null, svg(providerIcon(msg.provider))),
         mdl?.name || msg.model || providerTitle(msg.provider)),
@@ -3998,6 +4020,7 @@ void main() {
           h('time.ai-msg-meta', { title: new Date(msg.ts * 1000).toLocaleString('pt-BR') }, fmtMsgTime(msg.ts)),
           bubble ? footBtn(ICONS.copy, 'Copiar', () => copyText(msg.content)) : null,
           bubble ? footBtn(ICONS.pencil, 'Usar de novo no campo de mensagem', () => { setComposerText(msg.content); refs.input.focus(); saveDraftSoon(); }) : null,
+          bubble ? footBtn(ICONS.sparkles, 'Salvar como prompt', () => Chat.editPrompt(null, msg.content)) : null,
           Work.backBtn(msg),
         ) : null,
       );
@@ -4108,6 +4131,14 @@ void main() {
     renderSettings: () => renderSettingsPage(), renderSchedules: () => renderSchedulesPage(),
     compose: (t) => { setComposerText(t); refs.input?.focus(); saveDraftSoon(); },
     openUrl: (url) => newTab(url),
+  });
+
+  const Chat = createAiChat({
+    AI, aiSend, refs: () => refs, openEditor, closeModal, fmInvalid, fmText, fmArea, fmBlock: (...a) => fmBlock(...a),
+    findAccount, connectedAccounts, providerIcon, toggleModelPicker, placeCtx, closeCtx, openConversation, openAgentDm, setView, fmtWorked,
+    renderMarkdown, wireMarkdown: wireMarkdownInteractions, renderFeed: () => renderFeed(), renderConvList: () => renderConvList(),
+    changedFiles: (id) => Work.changedFiles(id), ago: (ts) => fmtRelTime(ts).replace(/^(\d+[a-z])/, 'há $1'),
+    compose: (t) => { if (getComposerText().trim()) insertTextAtCaret(t); else setComposerText(t); syncInputEmptyClass(); updateSendButtonState(); refs.input?.focus(); saveDraftSoon(); },
   });
 
   const DM = createAiDm({
@@ -5602,6 +5633,9 @@ void main() {
         h('button.ai-mpick-add', { onclick: () => { closePopover(); openAccountsModal(); } },
           svg(ICONS.plus), h('span', null, 'Gerenciar assinaturas'),
         ),
+        h('button.ai-mpick-add', { onclick: () => { closePopover(); setView('compare'); } },
+          svg(ICONS.arrowRightLeft), h('span', null, 'Comparar modelos'),
+        ),
       ),
     );
     AI.popoverEl = pop; AI.popoverKind = 'model';
@@ -6525,6 +6559,7 @@ void main() {
       h('button.ai-ctx-item', { onclick: () => { closeCtx(); Docs.saveConv(c.id); } },
         svg(ICONS.book), h('span', null, 'Guardar nos Documentos'),
       ),
+      ...(c.messageCount ? Chat.exportMenu(c) : []),
     ];
 
     if (AI.projects.length || c.projectId) {
@@ -10699,6 +10734,9 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       }).sort((a, b) => String(a.name || a.slug).localeCompare(String(b.name || b.slug)));
       for (const sk of proj) out.push({ type: 'skill', group: 'project', groupLabel: 'Skills deste projeto', item: sk });
       for (const sk of active) out.push({ type: 'skill', group: 'active', groupLabel: 'Skills ativas', item: sk });
+      const saved = Chat.matchPrompts(q);
+      for (const p of q ? saved : saved.slice(0, 4)) out.unshift({ type: 'prompt', group: 'prompts', groupLabel: 'Seus prompts', item: p });
+      out.sort((a, b) => (b.type === 'prompt') - (a.type === 'prompt'));
       for (const sk of paused) out.push({ type: 'skill', group: 'paused', groupLabel: 'Pausadas · clique para ativar', item: sk });
     }
     return out;
@@ -10725,6 +10763,14 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
     const { anchorNode, startOffset, endOffset } = m;
     closeMentionMenu();
 
+    if (entry.type === 'prompt') {
+      if (anchorNode?.isConnected) {
+        const val = anchorNode.nodeValue || '';
+        anchorNode.nodeValue = val.slice(0, startOffset) + val.slice(endOffset);
+      }
+      Chat.usePrompt(entry.item);
+      return;
+    }
     if (entry.type === 'conn' && !entry.item.connected) {
       if (anchorNode && anchorNode.isConnected) {
         const val = anchorNode.nodeValue || '';
@@ -10811,7 +10857,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
     const hd = h('div.ai-mention-hd', null,
       h(`span.ai-mention-tag${isConn ? '.conn' : '.skill'}`, null,
         svg(isConn ? ICONS.plug : ICONS.zap),
-        h('span', null, isConn ? 'Conexões e documentos' : 'Skills'),
+        h('span', null, isConn ? 'Conexões e documentos' : 'Prompts e skills'),
       ),
       m.query ? h('span.ai-mention-q', null, `${m.trigger}${m.query}`) : null,
       h('span.ai-mention-cnt', null, `${items.length}`),
@@ -10829,7 +10875,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
         h('div.ai-mention-empty', null,
           isConn
             ? (m.query ? `Nenhuma conexão encontrada para "${m.query}"` : 'Nenhuma conexão disponível')
-            : (m.query ? `Nenhuma skill encontrada para "${m.query}"` : 'Nenhuma skill criada ainda'),
+            : (m.query ? `Nada encontrado para "${m.query}"` : 'Nenhum prompt ou skill ainda'),
         ),
       );
     } else {
@@ -10839,7 +10885,13 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
           lastGroup = entry.group;
           list.append(h('div.ai-mention-sec', null, entry.groupLabel));
         }
-        if (entry.type === 'doc') {
+        if (entry.type === 'prompt') {
+          const p = entry.item;
+          list.append(h(`button.ai-mention-item${idx === m.activeIdx ? '.active' : ''}`, {
+            type: 'button', onmousedown: (e) => e.preventDefault(), onmouseenter: () => setMentionActive(idx), onclick: () => selectMentionItem(entry),
+          }, h('div.ai-mention-ico.doc', null, svg(ICONS.messageSquare)),
+            h('div.ai-mention-meta', null, h('div.ai-mention-top', null, h('span.ai-mention-name', null, p.title)), h('div.ai-mention-sub', null, p.text.replace(/\s+/g, ' ').slice(0, 120)))));
+        } else if (entry.type === 'doc') {
           const x = entry.item;
           list.append(h(`button.ai-mention-item${idx === m.activeIdx ? '.active' : ''}`, {
             type: 'button',
@@ -11538,7 +11590,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
   /* ───────────────────────────── Eventos IPC ───────────────────────────── */
 
   function recv(ev, d) {
-    if (Work.recv(ev, d) || Radar.recv(ev, d) || Guard.recv(ev, d) || Brain.recv(ev, d) || Docs.recv(ev, d)) return;
+    if (Chat.recv(ev, d) || Work.recv(ev, d) || Radar.recv(ev, d) || Guard.recv(ev, d) || Brain.recv(ev, d) || Docs.recv(ev, d)) return;
     switch (ev) {
       case 'datePhoto': AiDate.onPhoto(d); break;
 
@@ -11713,6 +11765,9 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
 
       case 'openAgent':
         if (findAgent(d.agentId)) { open(); openAgentDm(d.agentId); }
+        break;
+      case 'openConv':
+        if (AI.conversations.some((c) => c.id === d.convId)) { open(); openConversation(d.convId); }
         break;
       case 'openQuestion':
         if (pendingQuestion(d.convId)) {
@@ -12503,6 +12558,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
   return {
     init, toggle, open, close, recv, syncLayoutVars, handleEscape, openSearch,
     isOpen: () => AI.open,
+    go: (view, tab) => { open(); setView(view); if (tab) Chat.enter(tab); },
     isFloatingOpen: () => AI.open && !isDocked(),
     isDockedOpen: () => AI.open && isDocked(),
     isLightboxOpen: () => !!AI.lightbox,

@@ -64,7 +64,7 @@ const DEFAULT_SETTINGS = {
   dcFontSize: 14, dcMsgGap: 12, dcShowDecos: true, dcShowClan: true, dcAutoGif: true, dcShowEmbeds: true, dcShowReactions: true, dcDevMode: true,
   dcInputDev: '', dcOutputDev: '', dcInputVol: 1, dcOutputVol: 1, dcVadThresh: 0.015, dcPttMode: false, dcPttKey: 'v',
   dcSoundVol: 0.85,
-  aiDocked: false, aiWidth: 1020, aiLastAccount: '', aiLastModel: '', aiLastCwd: '', aiLastPermMode: 'agent', aiLastEffort: 'medium',
+  aiDone: true, aiDocked: false, aiWidth: 1020, aiLastAccount: '', aiLastModel: '', aiLastCwd: '', aiLastPermMode: 'agent', aiLastEffort: 'medium',
   dcKeybinds: [
     { id: 'kb-mute', action: 'toggle_mute', combo: 'Ctrl+Shift+M', enabled: true },
     { id: 'kb-deaf', action: 'toggle_deaf', combo: 'Ctrl+Shift+K', enabled: true },
@@ -1126,6 +1126,9 @@ const COMMANDS = [
   { n: 'Discord (abrir / fechar)', k: 'Ctrl+Shift+D', i: I.discord, run: () => typeof DiscordUI !== 'undefined' && DiscordUI.toggle() },
   { n: 'Cofre de senhas e autenticador', i: ICONS.lock, run: () => VaultUI.toggle() },
   { n: 'Área de IA (abrir / fechar)', k: 'Ctrl+Shift+A', i: I.ai, run: () => typeof AiUI !== 'undefined' && AiUI.toggle() },
+  { n: 'Comparar modelos de IA', i: I.ai, run: () => AiUI.go('compare') },
+  { n: 'Biblioteca de prompts', i: I.ai, run: () => AiUI.go('library', 'prompts') },
+  { n: 'Uso das IAs', i: I.ai, run: () => AiUI.go('library', 'usage') },
   { n: 'WhatsApp (abrir / fechar)', k: 'Ctrl+Shift+W', i: I.whatsapp, run: () => typeof WhatsappUI !== 'undefined' && WhatsappUI.toggle() },
   { n: 'Configurações', k: 'Ctrl+,', i: I.cog, run: () => SettingsUI.open() },
   { n: 'Guardar esta página nos Documentos', i: ICONS.book, run: () => { const t = activeTab(); if (/^https?:/.test(t?.url || '')) send({ t: 'docPage', id: t.id }); else toast('Abra uma página da web primeiro'); } },

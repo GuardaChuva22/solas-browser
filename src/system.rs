@@ -608,6 +608,16 @@ pub fn is_visible(hwnd: isize) -> bool {
 
 // ───────────────────────── downloads de vídeo ─────────────────────────
 
+/// Nome de arquivo que o Windows aceita, a partir de um título livre.
+pub fn file_name(title: &str, fallback: &str) -> String {
+    let t: String = title.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { ' ' } else { c }).collect();
+    let t: String = t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(90).collect();
+    let t = t.trim_matches(|c: char| c == '.' || c == ' ');
+    let dev = t.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(dev.as_str(), "CON" | "PRN" | "AUX" | "NUL") || (dev.len() == 4 && (dev.starts_with("COM") || dev.starts_with("LPT")) && dev.ends_with(|c: char| c.is_ascii_digit()));
+    if t.is_empty() || reserved { fallback.into() } else { t.into() }
+}
+
 /// Pasta Downloads do usuário (respeita a mudança de local feita no Explorer).
 pub fn downloads_dir() -> PathBuf {
     use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KF_FLAG_DEFAULT};

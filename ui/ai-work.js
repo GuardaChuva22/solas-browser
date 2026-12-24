@@ -362,5 +362,7 @@ const createAiWork = (d) => {
     el.title = need ? plural(need, 'tarefa precisa de você', 'tarefas precisam de você') : plural(live, 'tarefa rodando', 'tarefas rodando');
   }
 
-  return { recv, sync, backBtn, renderBoard, whenFields, newEvent, evText, evBad, trigState, trigError, settings, close: () => { W.view = null; W.back = null; W.form = null; W.when = null; } };
+  const changedFiles = (msgId) => rec(msgId)?.files?.length || 0;
+
+  return { recv, sync, backBtn, changedFiles, renderBoard, whenFields, newEvent, evText, evBad, trigState, trigError, settings, close: () => { W.view = null; W.back = null; W.form = null; W.when = null; } };
 };
