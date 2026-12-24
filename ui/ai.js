@@ -1051,7 +1051,7 @@ const AiUI = (() => {
         if (feedDist() < 64) AI.atBottom = true;
         else if (up) AI.atBottom = false;
         syncJump();
-        syncOutline();
+        outlineRaf ||= requestAnimationFrame(() => { outlineRaf = 0; syncOutline(); });
       },
       onpointerdown: () => { feedTouch = performance.now(); },
       onkeydown: () => { feedTouch = performance.now(); },
@@ -3398,12 +3398,14 @@ void main() {
     syncOutline();
   }
 
+  let outlineRaf = 0;
   function syncOutline() {
     if (!refs.outline || refs.outline.hidden) return;
     const y = refs.feed.scrollTop + refs.feed.clientHeight * .4;
     let cur = null;
     for (const b of refs.outline.children) {
-      const el = refs.feedInner.querySelector(`.ai-msg[data-mid="${CSS.escape(b.dataset.to)}"]`);
+      if (!b._msg?.isConnected) b._msg = refs.feedInner.querySelector(`:scope > .ai-msg[data-mid="${CSS.escape(b.dataset.to)}"]`);
+      const el = b._msg;
       if (!cur || (el && el.offsetTop <= y)) cur = b;
     }
     for (const b of refs.outline.children) b.classList.toggle('on', b === cur);
@@ -3557,13 +3559,15 @@ void main() {
       preview = [...counts.values()].sort((a, b) => b.n - a.n).slice(0, 3).map(({ n, v }) => `${n} ${n === 1 ? v.one : v.many}`).join(' · ');
     }
 
+    // Cada etapa é uma função: só vira elemento quando o bloco abre. Turnos longos passam de mil etapas.
     const list = h('div.ai-act-list');
+    const rows = [];
     const thinkTxt = msg.thinking || '';
     let pos = 0;
     const pushThink = (end) => {
       const seg = thinkTxt.slice(pos, end).trim();
       pos = Math.max(pos, end);
-      if (seg) list.append(h('div.ai-tl-think', null, seg));
+      if (seg) rows.push(() => h('div.ai-tl-think', null, seg));
     };
     // Ordem real: cada ação carrega `at` (onde ela entrou no raciocínio). Mensagens antigas sem `at`: raciocínio primeiro.
     const ordered = tools
@@ -3571,8 +3575,7 @@ void main() {
       .sort((x, y) => (x.at - y.at) || (x.i - y.i));
     if (!ordered.some((o) => o.at !== Infinity)) pushThink(thinkTxt.length);
 
-    for (const { t, at } of ordered) {
-      if (at !== Infinity) pushThink(Math.min(at, thinkTxt.length));
+    const buildStep = (t) => {
       const st = t.status || 'done';
       const v = toolView(t);
       const stepKey = t.id || `${t.name}:${t.summary}`;
@@ -3598,34 +3601,41 @@ void main() {
       }
       const thumbs = buildToolThumbs(t, msg);
       if (thumbs) stepEl.append(thumbs);
-      list.append(stepEl);
+      return stepEl;
+    };
+    for (const { t, at } of ordered) {
+      if (at !== Infinity) pushThink(Math.min(at, thinkTxt.length));
+      rows.push(() => buildStep(t));
     }
     pushThink(thinkTxt.length);
-    if (working) {
-      const lastThink = list.lastElementChild;
-      if (lastThink?.classList.contains('ai-tl-think')) requestAnimationFrame(() => { lastThink.scrollTop = lastThink.scrollHeight; });
-    }
-
-    // Ao vivo, só as etapas mais recentes: um turno longo não empurra a conversa para fora da tela.
-    const allKey = tools[0]?.id;
-    const extra = list.children.length - 6;
-    if (isActive && !DM.on() && extra > 1 && allKey && !AI.actAll.has(allKey)) {
-      const old = [...list.children].slice(0, extra);
-      for (const el of old) el.hidden = true;
-      const more = h('button.ai-act-more', { type: 'button', onclick: () => {
-        AI.actAll.add(allKey);
-        for (const el of old) el.hidden = false;
-        more.remove();
-      } }, svg(ICONS.chevronUp), `Mostrar ${extra} etapas anteriores`);
-      list.prepend(more);
-    }
+    let filled = false;
+    const fill = () => {
+      if (filled) return;
+      filled = true;
+      // Ao vivo, só as etapas mais recentes: um turno longo não empurra a conversa para fora da tela.
+      const allKey = tools[0]?.id;
+      const extra = rows.length - 6;
+      const cut = isActive && !DM.on() && extra > 1 && allKey && !AI.actAll.has(allKey) ? extra : 0;
+      list.append(...rows.slice(cut).map((r) => r()));
+      if (working) {
+        const lastThink = list.lastElementChild;
+        if (lastThink?.classList.contains('ai-tl-think')) requestAnimationFrame(() => { lastThink.scrollTop = lastThink.scrollHeight; });
+      }
+      if (cut) {
+        const more = h('button.ai-act-more', { type: 'button', onclick: () => {
+          AI.actAll.add(allKey);
+          more.replaceWith(...rows.slice(0, cut).map((r) => r()));
+        } }, svg(ICONS.chevronUp), `Mostrar ${cut} etapas anteriores`);
+        list.prepend(more);
+      }
+    };
 
     const chev = svg(ICONS.chevronRight);
     chev.classList.add('chev');
     const since = isActive && msg.ts ? msg.ts : 0;
     const time = since ? fmtWorked(Date.now() - since * 1000) : !waiting && msg.durationMs > 0 && label !== 'Retomada em outra conta' ? fmtWorked(msg.durationMs) : '';
     if (since && !workTimer) workTimer = setInterval(tickWork, 1000);
-    const hasRows = !!list.childElementCount;
+    const hasRows = !!rows.length;
     const head = [
       waiting ? questionDot() : null,
       h('span.ai-act-lbl', null, label, time ? [isActive ? ' há ' : ' por ', h('span.ai-act-time', { dataset: since ? { since } : {} }, time)] : null),
@@ -3635,9 +3645,11 @@ void main() {
     ];
     const cls = `ai-activity${isActive ? '.live' : ''}${errTools.length ? '.has-err' : ''}`;
     if (!hasRows) return h(`div.${cls}`, null, h('div.ai-act-sum', null, ...head));
-    const el = h(`details.${cls}`, null, h('summary.ai-act-sum', { onclick: () => { el._touched = true; } }, ...head), list);
+    const el = h(`details.${cls}`, null, h('summary.ai-act-sum', { onclick: () => { el._touched = true; fill(); } }, ...head), list);
+    el._fill = fill;
+    el.addEventListener('toggle', () => { if (el.open) fill(); });
     // Aberto enquanto trabalha; recolhe sozinho quando a resposta começa, a menos que você tenha mexido.
-    if (prevOpen !== null ? prevOpen : (working || (!!errTools.length && !msg.content))) el.open = true;
+    if (prevOpen !== null ? prevOpen : (working || (!!errTools.length && !msg.content))) { fill(); el.open = true; }
     return el;
   }
 

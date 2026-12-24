@@ -213,12 +213,12 @@ void main() {
       && !document.hidden
       && !!this.canvas?.isConnected
       && body.classList.contains('home')
-      && this.canvas.offsetWidth > 0;
+      && this.shown; // medido pelo ResizeObserver: ler o tamanho aqui recalcularia o estilo da página a cada quadro
   },
 
   resize() {
     const c = this.canvas; if (!c) return;
-    const w = c.offsetWidth, hh = c.offsetHeight; if (!w || !hh) return;
+    const w = c.offsetWidth, hh = c.offsetHeight; this.shown = w > 0 && hh > 0; if (!this.shown) return;
     const dpr = Math.min(devicePixelRatio || 1, 2);
     const pw = Math.round(w * dpr), ph = Math.round(hh * dpr);
     if (dpr !== this.dpr) this.atlasKey = '';

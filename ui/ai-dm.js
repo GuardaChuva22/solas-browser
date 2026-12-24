@@ -266,7 +266,8 @@ const createAiDm = (d) => {
         h('div.ai-act-list'));
       el._key = `${st.mid}:${part.start || 0}`;
       el._ms = st.thinkMs.get(el._key) || 0; // sobrevive à reconstrução do feed
-      el.firstElementChild.addEventListener('click', () => { if (AI.atBottom) followBottom(320); });
+      el.addEventListener('toggle', () => { if (el.open) el._late?.(); });
+      el.firstElementChild.addEventListener('click', () => { el._late?.(); if (AI.atBottom) followBottom(320); });
       if (live) {
         el.classList.add('enter');
         setTimeout(() => { if (el.isConnected && el.classList.contains('live')) play('think'); }, 420);
@@ -315,17 +316,25 @@ const createAiDm = (d) => {
 
     const list = built?.querySelector('.ai-act-list');
     const cur = el.querySelector(':scope > .ai-act-list');
-    if (list) {
-      const pinned = cur.scrollHeight - cur.scrollTop - cur.clientHeight < 40;
-      const top = cur.scrollTop;
-      for (const t of list.querySelectorAll('.ai-tl-think')) {
-        const bits = t.textContent.split(/\*\*([^*\n]+)\*\*/);
-        if (bits.length > 1) t.replaceChildren(...bits.map((s, i) => (i % 2 ? h('b', null, s) : s)));
-      }
-      morph(cur, list);
-      cur.scrollTop = live && pinned ? cur.scrollHeight : top;
-    } else cur.replaceChildren();
+    el._late = null;
+    if (list && !live && !el.open && !cur.childElementCount) {
+      // Fechado: as etapas só viram elementos quando ele abre.
+      el._late = () => { el._late = null; fillSteps(el, built, list, cur, false); };
+    } else if (list) fillSteps(el, built, list, cur, live);
+    else cur.replaceChildren();
     return el;
+  }
+
+  function fillSteps(el, built, list, cur, live) {
+    built._fill?.();
+    const pinned = cur.scrollHeight - cur.scrollTop - cur.clientHeight < 40;
+    const top = cur.scrollTop;
+    for (const t of list.querySelectorAll('.ai-tl-think')) {
+      const bits = t.textContent.split(/\*\*([^*\n]+)\*\*/);
+      if (bits.length > 1) t.replaceChildren(...bits.map((s, i) => (i % 2 ? h('b', null, s) : s)));
+    }
+    morph(cur, list);
+    cur.scrollTop = live && pinned ? cur.scrollHeight : top;
   }
 
   /* ───────── mensagem do agente ───────── */

@@ -2817,8 +2817,8 @@ button.ai-ctx-gauge { cursor: pointer; appearance: none; -webkit-appearance: non
   50% { opacity: .45; transform: scale(.82); }
 }
 @keyframes ai-img-shimmer-move {
-  0% { background-position: -200% 0; }
-  100% { background-position: 200% 0; }
+  from { transform: translateX(-60%); }
+  to { transform: translateX(60%); }
 }
 @keyframes ai-lb-in {
   from { opacity: 0; transform: scale(.965); }
@@ -3361,20 +3361,21 @@ body.reduce .ai-skel-dot { animation: none !important; }
   box-shadow: 0 16px 36px -16px rgba(0, 0, 0, .62);
 }
 
+/* O brilho anda por transform (só GPU) e, fora da tela ou com a imagem pronta, não existe: antes cada foto da
+   conversa redesenhava a página a cada quadro, para sempre. */
 .ai-img-shimmer {
-  position: absolute; inset: 0; z-index: 1;
-  background: linear-gradient(
-    110deg,
-    rgba(255, 255, 255, .03) 20%,
-    rgba(168, 85, 247, .14) 45%,
-    rgba(244, 114, 182, .14) 55%,
-    rgba(255, 255, 255, .03) 80%
-  );
-  background-size: 240% 100%;
-  animation: ai-img-shimmer-move 1.8s ease-in-out infinite;
+  position: absolute; inset: 0; z-index: 1; overflow: hidden;
+  content-visibility: auto;
+  background: rgba(255, 255, 255, .03);
   transition: opacity .35s var(--ease);
 }
+.ai-img-shimmer::before {
+  content: ''; position: absolute; inset: 0 -70%;
+  background: linear-gradient(110deg, transparent 30%, rgba(168, 85, 247, .14) 46%, rgba(244, 114, 182, .14) 54%, transparent 70%);
+  animation: ai-img-shimmer-move 1.8s ease-in-out infinite;
+}
 .ai-img-card.loaded .ai-img-shimmer { opacity: 0; pointer-events: none; }
+.ai-img-card.loaded .ai-img-shimmer::before { animation: none; }
 
 .ai-img-el {
   display: block;
@@ -3424,7 +3425,7 @@ body.reduce .ai-skel-dot { animation: none !important; }
 }
 .ai-img-card.loaded .ai-img-el {
   opacity: 1;
-  filter: blur(0);
+  filter: none;
   transform: none;
 }
 
