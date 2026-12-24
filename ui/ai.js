@@ -5035,7 +5035,7 @@ void main() {
     const t = await takeDictToken(v.skip);
     if (v.dead) return;
     if (!t.token) { v.error = t.error || ''; v.offline = true; dictHint(v); return; }
-    const lang = navigator.language || 'pt-BR';
+    const lang = 'pt-BR'; // fixo: navigator.language segue o Windows, e em inglês o ditado em português volta vazio
     const deep = v.deep = t.provider === 'deepgram';
     const ws = v.ws = deep
       ? new WebSocket(`wss://api.deepgram.com/v1/listen?model=nova-3&language=${lang}&encoding=linear16&sample_rate=${DICT_RATE}`
