@@ -3204,13 +3204,16 @@ void main() {
       h('span', null, label));
   }
 
-  function renderFeed() {
+  function renderFeed({ fresh = false } = {}) {
     syncDraft();
     renderQuestion();
     if (!refs.feedInner || !refs.bodyArea) return;
-    for (const c of refs.feedInner.querySelectorAll('.ai-3d-card')) c._dispose3D?.();
+    const kept = DM.keepFeed(fresh);
     DM.beginFeed();
-    refs.feedInner.replaceChildren();
+    if (!kept) {
+      for (const c of refs.feedInner.querySelectorAll('.ai-3d-card')) c._dispose3D?.();
+      refs.feedInner.replaceChildren();
+    }
     refs.onboardSlot?.replaceChildren();
 
     if (AI.activeConvId && !AI.activeConv && !AI.activeAgentId) {
@@ -3323,27 +3326,40 @@ void main() {
     }
 
     let previousTurn;
+    const out = [];
     for (let i = 0; i < msgs.length; i++) {
       const msg = msgs[i];
       try {
         if (msg.role === 'user') {
           const next = msgs[i + 1]?.role === 'assistant' ? msgs[i + 1] : msg;
           const divider = modelDivider(previousTurn, next);
-          if (divider) refs.feedInner.append(divider);
+          if (divider) out.push(divider);
         } else if (msg.role === 'assistant') {
           if (msgs[i - 1]?.role === 'assistant') {
             const divider = modelDivider(previousTurn, msg);
-            if (divider) refs.feedInner.append(divider);
+            if (divider) out.push(divider);
           }
           previousTurn = msg;
         }
         const stamp = DM.separator(msgs[i - 1], msg);
-        if (stamp) refs.feedInner.append(stamp);
-        refs.feedInner.append(buildMessageEl(msg));
+        if (stamp) out.push(stamp);
+        out.push((kept && DM.reuse(msg)) || buildMessageEl(msg));
       } catch (err) {
         console.error('ai render msg failed', err);
-        refs.feedInner.append(h('div.ai-err-box', null, 'Não foi possível renderizar esta mensagem.'));
+        out.push(h('div.ai-err-box', null, 'Não foi possível renderizar esta mensagem.'));
       }
+    }
+    // Quem continua na conversa não sai do DOM: mover um nó reinicia animações e recarrega iframes.
+    const stay = new Set(out);
+    for (const el of [...refs.feedInner.children]) {
+      if (stay.has(el)) continue;
+      for (const c of el.querySelectorAll('.ai-3d-card')) c._dispose3D?.();
+      el.remove();
+    }
+    let at = refs.feedInner.firstChild;
+    for (const el of out) {
+      if (el === at) at = at.nextSibling;
+      else refs.feedInner.insertBefore(el, at);
     }
     DM.endFeed();
     renderOutline();
@@ -4188,6 +4204,7 @@ void main() {
 
   // A conversa (ou a área dela) mudou de tamanho: quem estava no fim continua no fim.
   function onFeedResize() {
+    if (refs.feedInner) DM.measured();
     if (!refs.feed?.clientHeight || !AI.atBottom) return;
     // Abriu um bloco com um clique: deixa o que ele está lendo parado na tela.
     if (performance.now() - feedTouch < 600) { AI.atBottom = feedDist() < 64; syncJump(); return; }
@@ -4763,6 +4780,7 @@ void main() {
   function renderComposerBar() {
     if (!refs.compBar) return;
     renderQueue();
+    const sendWas = refs.sendBtn?.disabled;
     refs.compBar.replaceChildren();
     ensureSelection();
 
@@ -4896,6 +4914,8 @@ void main() {
       ].filter(Boolean));
     }
     updateSendButtonState();
+    // Barra refeita com o mesmo botão à vista: a troca microfone/enviar não se repete.
+    refs.compBar.classList.toggle('still', sendWas === sendBtn.disabled);
   }
 
   /* ───────────────────────────── Ditado ao vivo (fala → texto no composer em tempo real) ─────────────────────────────
@@ -5405,7 +5425,9 @@ void main() {
     const hasText = !!(refs.input && getComposerText().trim());
     const uploading = AI.pendingAttachments.some((a) => a.uploading);
     const hasAtts = AI.pendingAttachments.some((a) => !a.uploading && a.path);
-    refs.sendBtn.disabled = unavailableLocal() || !composerReady() || uploading || (!hasText && !hasAtts) || !findAccount(AI.selectedAccountId);
+    const off = unavailableLocal() || !composerReady() || uploading || (!hasText && !hasAtts) || !findAccount(AI.selectedAccountId);
+    if (refs.sendBtn.disabled !== off) refs.compBar?.classList.remove('still');
+    refs.sendBtn.disabled = off;
   }
 
   /* ───────────────────────────── Popovers ───────────────────────────── */
@@ -11960,7 +11982,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
             renderMentionMenu();
           }
           if (wasEmpty && AI.connections.length && AI.view === 'chat' && AI.activeConv?.messages?.length && !AI.runningConvs.has(AI.activeConvId)) {
-            renderFeed();
+            renderFeed({ fresh: true });
           }
         }
         break;
@@ -12118,7 +12140,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
             renderMentionMenu();
           }
           if (wasEmpty && AI.skills.length && AI.view === 'chat' && AI.activeConv?.messages?.length && !AI.runningConvs.has(AI.activeConvId)) {
-            renderFeed();
+            renderFeed({ fresh: true });
           }
         }
         break;

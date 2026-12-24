@@ -178,7 +178,11 @@ type UsageReader interface {
 
 // AuthError means the credential no longer works: the connection needs the
 // owner to reconnect it.
-type AuthError struct{ Msg string }
+type AuthError struct {
+	Msg string
+	// Body is what the API answered, for connectors that explain why.
+	Body string
+}
 
 func (e *AuthError) Error() string { return e.Msg }
 

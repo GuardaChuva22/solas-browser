@@ -33,7 +33,7 @@
   border: 1.6px solid transparent; border-top-color: var(--dm-c); border-right-color: color-mix(in srgb, var(--dm-c) 40%, transparent);
   opacity: 0; transition: opacity .3s;
 }
-.ai-main:is([data-dm-phase="think"], [data-dm-phase="tool"], [data-dm-phase="type"]) .dm-pres::before { opacity: 1; animation: dm-turn 1.1s steps(36) infinite; }
+.ai-main:is([data-dm-phase="think"], [data-dm-phase="tool"], [data-dm-phase="type"]) .dm-pres::before { opacity: 1; animation: dm-turn 1.1s linear infinite; }
 .ai-main[data-dm-phase="wait"] .dm-pres > i { background: var(--ai-warn); }
 .ai-main.dm .ai-ag-top-role { min-height: 1.4em; line-height: 1.4; transition: color .2s; }
 .ai-main.dm .ai-ag-top-role.busy { color: color-mix(in srgb, var(--dm-c) 62%, var(--ai-text)); }
@@ -41,7 +41,7 @@
 /* ───────── feed ───────── */
 
 .ai-main.dm .ai-feed { display: flex; flex-direction: column; padding: 12px 20px 14px; }
-.ai-main.dm .ai-feed-inner { width: 100%; max-width: 760px; gap: 0; margin: auto auto 0; }
+.ai-main.dm .ai-feed-inner { width: 100%; max-width: 760px; gap: 0; margin: auto auto 0; will-change: transform; /* camada fixa: o texto não treme quando a conversa desliza */ }
 .ai-main.dm .ai-msg { animation: none; }
 .ai-main.dm .ai-msg.user { gap: 3px; }
 .ai-main.dm .ai-feed-inner > * + * { margin-top: 14px; }
@@ -184,7 +184,7 @@
 .ai-main.dm .dm-th > summary {
   position: relative; gap: 6px; min-height: 24px; padding: 2px 8px 2px 6px;
   border-radius: 12px; font: 500 12px/1.35 var(--font); color: var(--ai-text3);
-  transition: background-color .2s, color .2s, padding .3s var(--dm-soft);
+  transition: background-color .2s, color .2s;
 }
 .ai-main.dm .dm-th > summary:hover { background: var(--ai-hover); color: var(--ai-text2); }
 .ai-main.dm .dm-th.empty > summary { cursor: default; }
@@ -219,7 +219,7 @@
   background: conic-gradient(from 0deg, var(--dm-c), color-mix(in srgb, var(--dm-c) 12%, transparent) 55%, color-mix(in srgb, var(--dm-c) 70%, #fff) 80%, var(--dm-c));
   -webkit-mask: radial-gradient(circle, #0000 3.4px, #000 4.4px);
   mask: radial-gradient(circle, #0000 3.4px, #000 4.4px);
-  animation: dm-turn 1.5s steps(48) infinite;
+  animation: dm-turn 1.5s linear infinite;
 }
 .dm-th.live .dm-th-dot { opacity: 1; transform: none; animation: dm-bob 2.2s ease-in-out infinite; }
 .dm-th.live .dm-th-dot.b { animation-delay: -.5s; }
@@ -308,6 +308,7 @@
 .ai-main.dm .ai-send-btn:not(.stop):disabled { display: none; }
 .ai-main.dm .ai-comp-bar:has(> .ai-send-btn:not(.stop):not(:disabled)) > .ai-mic-btn { display: none; }
 .ai-main.dm .ai-mic-btn { animation: dm-swap .34s var(--dm-spring); }
+.ai-main.dm .ai-comp-bar.still > :is(.ai-send-btn, .ai-mic-btn) { animation: none; }
 
 .dm-plus-menu { width: 264px; padding: 6px; border-radius: 18px; transform-origin: 18px 100%; animation: dm-menu .32s var(--dm-spring); }
 .dm-plus-menu .ai-mpick-opt { padding: 9px 10px; gap: 12px; border-radius: 12px; }
@@ -340,10 +341,10 @@
 
 /* ───────── movimento ───────── */
 
-@keyframes dm-inflate { from { opacity: 0; transform: scale(.35, .3); } 30% { opacity: 1; } to { opacity: 1; transform: none; } }
+@keyframes dm-inflate { from { opacity: 0; transform: scale(.72, .6); } 30% { opacity: 1; } to { opacity: 1; transform: none; } }
 @keyframes dm-ink-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @keyframes dm-leave { to { opacity: 0; transform: translateY(-14px) scale(.82); } }
-@keyframes dm-land { 0% { transform: none; } 28% { transform: scale(1.025, .92); } 62% { transform: scale(.992, 1.025); } 100% { transform: none; } }
+@keyframes dm-land { 0% { transform: none; } 28% { transform: scale(1.012, .96); } 62% { transform: scale(.996, 1.012); } 100% { transform: none; } }
 @keyframes dm-fly-ink { from { color: var(--ai-text); } 45%, to { color: var(--dm-ink); } }
 @keyframes dm-fly-fill { from { opacity: 0; transform: scale(.72, .55); } 40% { opacity: 1; } 70% { transform: scale(1, 1.04); } to { opacity: 1; transform: none; } }
 @keyframes dm-dot { 0%, 60%, 100% { transform: none; opacity: .45; } 30% { transform: translateY(-5px); opacity: 1; } }

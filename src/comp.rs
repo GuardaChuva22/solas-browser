@@ -1425,6 +1425,20 @@ impl CompHost {
         self.create_background_webview(env, bg, None, done)
     }
 
+    /// WebView2 comum, dentro de uma janela do sistema (pop-ups), no mesmo perfil das abas.
+    pub fn create_window_webview(
+        &self,
+        env: &ICoreWebView2Environment,
+        hwnd: isize,
+        done: impl FnOnce(WinResult<ICoreWebView2Controller>) + 'static,
+    ) -> WinResult<()> {
+        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |err, ctrl| {
+            done(err.and_then(|()| ctrl.ok_or_else(|| windows::core::Error::from(E_POINTER))));
+            Ok(())
+        }));
+        unsafe { env.CreateCoreWebView2Controller(HWND(hwnd as _), &handler) }
+    }
+
     pub fn create_background_webview(
         self: &Rc<Self>,
         env: &ICoreWebView2Environment,

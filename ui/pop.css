@@ -1,0 +1,17 @@
+/* ═══════════════════════════ Solas — faixa do endereço dos pop-ups ═══════════════════════════ */
+
+html, body { height: 100%; margin: 0; overflow: hidden; background: var(--surface); }
+
+#pop {
+  height: 100%; box-sizing: border-box; padding: 0 12px;
+  display: flex; align-items: center; gap: 7px;
+  border-bottom: 1px solid var(--line);
+  font: 400 12.5px/1 var(--font); color: var(--text2); white-space: nowrap; user-select: none;
+}
+.pp-ico { display: flex; flex: none; color: var(--text2); }
+.pp-ico .ico { width: 14px; height: 14px; }
+.pp-warn { flex: none; color: var(--danger); font-weight: 600; }
+#pop.bad .pp-ico { color: var(--danger); }
+/* Endereço comprido perde o começo, nunca o fim: o domínio de verdade fica sempre à vista. */
+.pp-host { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; color: var(--text); font-weight: 600; }
+.pp-path { flex: 0 99999 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; margin-left: -7px; color: var(--text2); }

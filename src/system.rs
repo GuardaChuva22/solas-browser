@@ -580,6 +580,21 @@ pub fn place_normal(hwnd: isize, x: i32, y: i32, w: i32, h: i32) {
     }
 }
 
+/// Põe a janela (moldura incluída) no retângulo físico, sem mostrar nem ativar.
+pub fn place_hidden(hwnd: isize, x: i32, y: i32, w: i32, h: i32) {
+    unsafe {
+        let hwnd = HWND(hwnd as _);
+        // Duas vezes: ao trocar de monitor o Windows refaz o tamanho pela escala nova.
+        for _ in 0..2 {
+            let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
+pub fn is_foreground(hwnd: isize) -> bool {
+    unsafe { GetForegroundWindow().0 as isize == hwnd }
+}
+
 /// Origem da área cliente na tela (para reposicionar mantendo o lugar).
 pub fn client_origin(hwnd: isize) -> Option<(i32, i32)> {
     use windows::Win32::Graphics::Gdi::ClientToScreen;

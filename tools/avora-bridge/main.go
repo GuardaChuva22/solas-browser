@@ -543,7 +543,7 @@ func cmdCall() {
 
 	limit := 110 * time.Second
 	switch req.Tool {
-	case "drive_enviar", "drive_baixar", "youtube_enviar", "fotos_baixar", "fotos_enviar":
+	case "drive_enviar", "drive_baixar", "youtube_enviar", "fotos_baixar", "fotos_enviar", "instagram_publicar", "instagram_post":
 		limit = 30 * time.Minute // large files
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), limit)

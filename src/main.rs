@@ -37,6 +37,7 @@ mod media;
 mod passwords;
 mod cofre;
 mod geo;
+mod popup;
 mod power;
 mod shield;
 mod site;
@@ -92,10 +93,14 @@ enum Ev {
     /// abrir o popup de uma extensão: id e ponto físico (canto superior direito)
     ExtPopup(String, i32, i32),
     ExtIpc(String),
-    /// uma extensão abriu uma página fora do Solas (alvo do DevTools, endereço)
-    ExtPage(String, String),
+    /// uma extensão abriu uma página fora do Solas (alvo do DevTools, endereço, já conferida)
+    ExtPage(String, String, bool),
     /// o motor destruiu a página (ex.: `chrome.windows.remove`): fecha a aba dela, se ainda existir
     TargetGone(String),
+    /// há pedido de janela nova na fila (ver `popup.rs`)
+    Popup,
+    /// a faixa do endereço de um pop-up carregou
+    PopBar,
     /// endereço, aba de origem, em segundo plano
     OpenUrl(String, Option<String>, bool),
     Tick,
@@ -250,6 +255,8 @@ const SAVE_KEYS: &[&str] = &["session", "history", "bookmarks", "settings", "dow
 struct TabShared {
     /// alvo desta WebView no motor (ver `ext_watch_pages`)
     target: RefCell<String>,
+    /// pop-up em janela própria do sistema, fora das abas (ver `popup.rs`)
+    own_window: bool,
     access: browser::Access,
     main_url: RefCell<String>,
     blocked: Cell<u32>,
@@ -311,30 +318,11 @@ fn zoom_host(url: &str) -> Option<String> {
     Some(h.strip_prefix("www.").unwrap_or(h).to_string())
 }
 
-struct PendingPopup {
-    args: ICoreWebView2NewWindowRequestedEventArgs,
-    deferral: ICoreWebView2Deferral,
-    uri: String,
-    opener: String,
-    proxy: EventLoopProxy<Ev>,
-    attached: bool,
-    /// Ctrl+clique ou botão do meio: abre sem roubar o foco
-    background: bool,
-}
-
-impl Drop for PendingPopup {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = self.deferral.Complete();
-        }
-        if !self.attached && !self.uri.is_empty() {
-            let _ = self.proxy.send_event(Ev::OpenUrl(
-                std::mem::take(&mut self.uri),
-                Some(std::mem::take(&mut self.opener)),
-                self.background,
-            ));
-        }
-    }
+/// Página fechada que segue viva, oculta, até o download dela terminar.
+#[allow(dead_code)] // mantido vivo: soltar cancela o download
+enum Drain {
+    Tab(Tab),
+    Pop(popup::PopWin),
 }
 
 type OnDemand<T> = LazyCell<T, Box<dyn FnOnce() -> T>>;
@@ -375,6 +363,11 @@ struct App {
     blocked_dirty: bool,
     last_flush: Instant,
     popup_seq: u32,
+    pop_jobs: popup::Queue,
+    /// pop-ups em janela própria
+    pops: HashMap<String, popup::PopWin>,
+    /// último pop-up ligado (ver `popup_settling`)
+    popup_at: Option<Instant>,
     closing: bool,
     /// suspender abas escondidas há 30 s (nunca as que tocam som)
     suspend_bg: bool,
@@ -448,7 +441,7 @@ struct App {
     // ── downloads do navegador (WebView2) ──
     bdl: Rc<RefCell<downloads::DownloadRegistry>>,
     /// abas fechadas pelo usuário ou por window.close() enquanto ainda há download ativo nelas
-    draining_tabs: HashMap<String, Tab>,
+    draining_tabs: HashMap<String, Drain>,
     // ── cliente Discord nativo em Rust ──
     discord: discord::DiscordClient,
     // ── WhatsApp Web na gaveta lateral ──
@@ -1024,9 +1017,9 @@ impl App {
             return;
         }
         let reply = |app: &App, v: Value| {
-            if let Some(t) = app.tabs.get(tab) {
+            if let Some(core) = app.page_core(tab) {
                 unsafe {
-                    let _ = t.wv.webview().PostWebMessageAsJson(&HSTRING::from(v.to_string()));
+                    let _ = core.PostWebMessageAsJson(&HSTRING::from(v.to_string()));
                 }
             }
         };
@@ -1475,18 +1468,10 @@ impl App {
         (255, 255, 255, 255)
     }
 
-    fn prepare_webview(
-        &self,
-        wv: comp::CompWebView,
-        id: &str,
-        url: Option<&str>,
-        visible: bool,
-        owner: Option<&str>,
-    ) -> windows::core::Result<(Tab, impl Fn(TabEv) + Clone + 'static)> {
-        let p = self.proxy.clone();
-        let tid = id.to_string();
-        let sh = Rc::new(TabShared {
+    fn tab_shared(&self, url: Option<&str>, visible: bool, own_window: bool) -> Rc<TabShared> {
+        Rc::new(TabShared {
             target: RefCell::default(),
+            own_window,
             access: browser::Access::default(),
             main_url: RefCell::new(url.unwrap_or("").to_string()),
             blocked: Cell::new(0),
@@ -1498,34 +1483,36 @@ impl App {
             geo: self.geo.clone(),
             zoom: Cell::new(1.0),
             vol_script: RefCell::new(None),
-        });
-        let send = move |e: TabEv| {
+        })
+    }
+
+    fn tab_sender(&self, id: &str) -> impl Fn(TabEv) + Clone + 'static {
+        let (p, tid) = (self.proxy.clone(), id.to_string());
+        move |e: TabEv| {
             let _ = p.send_event(Ev::Tab(tid.clone(), e));
-        };
+        }
+    }
+
+    fn prepare_webview(
+        &self,
+        wv: comp::CompWebView,
+        id: &str,
+        url: Option<&str>,
+        visible: bool,
+        owner: Option<&str>,
+    ) -> windows::core::Result<(Tab, impl Fn(TabEv) + Clone + 'static)> {
+        let sh = self.tab_shared(url, visible, false);
+        let send = self.tab_sender(id);
 
         let (l, t, w, h) = self.stage_phys();
         wv.set_bounds(l, t, w, h);
 
         // Registrado antes da primeira navegação (ver `ext_watch_pages`).
-        let (own, shared) = (self.own_targets.clone(), sh.clone());
-        unsafe {
-            let _ = wv.webview().CallDevToolsProtocolMethod(
-                windows::core::w!("Target.getTargetInfo"),
-                windows::core::w!("{}"),
-                &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, out| {
-                    let v: Value = serde_json::from_str(&out.to_string()).unwrap_or_default();
-                    if let Some(id) = v["targetInfo"]["targetId"].as_str() {
-                        own.borrow_mut().insert(id.to_string());
-                        *shared.target.borrow_mut() = id.to_string();
-                    }
-                    Ok(())
-                })),
-            );
-        }
+        self.track_target(id, &wv.webview(), &sh, None);
 
         unsafe {
             let configured = configure_wv(&wv.webview(), false);
-            let hooked = self.hook_tab(&wv, id, &sh, &send);
+            let hooked = self.hook_tab(&wv.webview(), &wv.controller(), id, &sh, &send);
             if let Some(owner) = owner {
                 configured?;
                 hooked?;
@@ -1535,66 +1522,14 @@ impl App {
         Ok((Tab { wv, sh }, send))
     }
 
-    fn start_popup(&self, popup: PendingPopup) {
-        let me = self.me.clone();
-        let comp = self.comp.clone();
-        let _ = self.comp.create_popup_webview(&self.env, self.tab_background(), move |wv| {
-            let Ok(wv) = wv else { return };
-            let core = wv.webview();
-            // O script precisa estar registrado antes de vincular a nova WebView.
-            unsafe {
-                add_volume_js(&core);
-                let _ = core.AddScriptToExecuteOnDocumentCreated(
-                    &HSTRING::from(extensions::WINDOW_JS),
-                    &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
-                );
-                let _ = core.AddScriptToExecuteOnDocumentCreated(
-                    &HSTRING::from(passwords::TAB_JS),
-                    &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |err, _| {
-                        err?;
-                        comp.dispatch(move || {
-                            let Some(rc) = me.upgrade() else { return };
-                            let Ok(mut app) = rc.try_borrow_mut() else { return };
-                            if let Some(app) = app.as_mut() {
-                                app.attach_popup(popup, wv);
-                            }
-                        });
-                        Ok(())
-                    })),
-                );
-            }
-        });
-    }
-
-    fn attach_popup(&mut self, mut popup: PendingPopup, wv: comp::CompWebView) {
-        self.popup_seq += 1;
-        let id = format!("p{}", self.popup_seq);
-        let Ok((tab, _send)) = self.prepare_webview(wv, &id, Some(&popup.uri), false, None) else { return };
-        let core = tab.wv.webview();
-        unsafe {
-            if !popup.uri.is_empty() {
-                geo::sync_webview(&core, &tab.sh.geo_applied, &self.geo.borrow(), &popup.uri, true);
-            }
-            if popup.args.SetNewWindow(&core).is_err() {
-                return;
-            }
-            // O WebView2 troca o documento ao vincular a nova janela.
-        }
-        tab.wv.set_memory_low(true);
-        popup.attached = true;
-        self.tabs.insert(id.clone(), tab);
-        self.emit(json!({"t":"popup","id":id,"url":popup.uri,"opener":popup.opener,"bg":popup.background}));
-    }
-
     unsafe fn hook_tab(
         &self,
-        wv: &comp::CompWebView,
+        core: &ICoreWebView2,
+        ctrl: &ICoreWebView2Controller,
         tid: &str,
         sh: &Rc<TabShared>,
         send: &(impl Fn(TabEv) + Clone + 'static),
     ) -> windows::core::Result<()> {
-        let core = wv.webview();
-        let ctrl = wv.controller();
         let mut tok = 0i64;
 
         // Canal de volta do script de senhas (frame principal).
@@ -1710,48 +1645,7 @@ impl App {
             )?;
         }
 
-        // Pop-ups e links target=_blank: preserva window.opener (OAuth, logins…) sem reentrância COM.
-        {
-            let me = self.me.clone();
-            let comp = self.comp.clone();
-            let p = self.proxy.clone();
-            let opener = tid.to_string();
-            let sh = sh.clone();
-            core.add_NewWindowRequested(
-                &NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {
-                    let Some(args) = args else { return Ok(()) };
-                    args.SetHandled(true)?;
-                    if sh.access.restricted() {
-                        let uri = pw(|p| args.Uri(p));
-                        if browser::is_allowed_url(&uri) {
-                            if let Some(wv) = sender {
-                                let _ = wv.Navigate(&HSTRING::from(&uri));
-                            }
-                        }
-                        return Ok(());
-                    }
-                    let popup = PendingPopup {
-                        uri: pw(|p| args.Uri(p)),
-                        deferral: args.GetDeferral()?,
-                        args,
-                        opener: opener.clone(),
-                        proxy: p.clone(),
-                        attached: false,
-                        background: comp::background_click(),
-                    };
-                    let me = me.clone();
-                    comp.dispatch(move || {
-                        let Some(rc) = me.upgrade() else { return };
-                        let Ok(app) = rc.try_borrow() else { return };
-                        if let Some(app) = app.as_ref() {
-                            app.start_popup(popup);
-                        }
-                    });
-                    Ok(())
-                })),
-                &mut tok,
-            )?;
-        }
+        self.hook_new_window(core, tid, sh)?;
 
         // Atalhos com foco na página.
         {
@@ -1784,6 +1678,10 @@ impl App {
                         return Ok(());
                     }
                     if let Some(name) = accel_name(vk) {
+                        // Janela própria não tem barra: o resto fica com o motor (localizar, imprimir…).
+                        if sh.own_window && name != "ctrl+w" {
+                            return Ok(());
+                        }
                         args.SetHandled(true)?;
                         if name == "ctrl+shift+n" {
                             let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
@@ -2173,9 +2071,9 @@ impl App {
         }
         let Ok(b) = self.addrs.lock() else { return };
         let out = if m["t"] == "pick" { b.fill(m["id"].as_str().unwrap_or("")) } else { b.choices() };
-        if let (Some(v), Some(t)) = (out, self.tabs.get(tab)) {
+        if let (Some(v), Some(t)) = (out, self.page_core(tab)) {
             unsafe {
-                let _ = t.wv.webview().PostWebMessageAsJson(&HSTRING::from(v.to_string()));
+                let _ = t.PostWebMessageAsJson(&HSTRING::from(v.to_string()));
             }
         }
     }
@@ -2265,7 +2163,7 @@ impl App {
                                 let v: Value = serde_json::from_str(&out.to_string()).unwrap_or_default();
                                 match v["targetInfos"].as_array().into_iter().flatten().find(|t| t["targetId"] == id.as_str()) {
                                     Some(t) if loose(t) => {
-                                        let _ = proxy.send_event(Ev::ExtPage(id.clone(), t["url"].as_str().unwrap_or("").to_string()));
+                                        let _ = proxy.send_event(Ev::ExtPage(id.clone(), t["url"].as_str().unwrap_or("").to_string(), false));
                                     }
                                     _ => {
                                         seen.borrow_mut().remove(&id);
@@ -2593,16 +2491,15 @@ impl App {
             }
         }
         let store = self.geo.borrow();
-        for tab in self.tabs.values() {
-            if tab.sh.access.restricted() {
+        for (_, core, sh) in self.pages() {
+            if sh.access.restricted() {
                 continue;
             }
-            let core = tab.wv.webview();
             let live_url = pw(|p| unsafe { core.Source(p) });
             let url = if !live_url.is_empty() && live_url != "about:blank" {
                 live_url
             } else {
-                tab.sh.main_url.borrow().clone()
+                sh.main_url.borrow().clone()
             };
             if geo::site_key(&url) != target_site {
                 continue;
@@ -2610,9 +2507,9 @@ impl App {
             unsafe {
                 if disabled {
                     let origin = geo::origin_of(&url);
-                    geo::clear_on_webview(&core, &tab.sh.geo_applied, origin.as_deref());
+                    geo::clear_on_webview(&core, &sh.geo_applied, origin.as_deref());
                 } else {
-                    geo::sync_webview(&core, &tab.sh.geo_applied, &store, &url, true);
+                    geo::sync_webview(&core, &sh.geo_applied, &store, &url, true);
                 }
             }
         }
@@ -4269,7 +4166,7 @@ impl App {
                         // Mantém o WebView oculto drenando até os downloads ativos dele concluírem.
                         tab.wv.set_visible(false);
                         tab.wv.set_memory_low(true);
-                        self.draining_tabs.insert(id, tab);
+                        self.draining_tabs.insert(id, Drain::Tab(tab));
                     }
                 }
             }
@@ -4759,6 +4656,7 @@ impl App {
                     "sounds": v["sounds"].as_bool().unwrap_or(true),
                     "volume": v["volume"].as_f64().unwrap_or(0.55),
                 });
+                self.pop_bars();
             }
             "ready" => {
                 self.ui_ready = true;
@@ -5239,6 +5137,9 @@ fn asset(path: &str) -> Option<(Cow<'static, [u8]>, &'static str)> {
         "picker.css" => include_bytes!("../ui/picker.css"),
         "picker.js" => include_bytes!("../ui/picker.js"),
         "media.html" => include_bytes!("../ui/media.html"),
+        "pop.html" => include_bytes!("../ui/pop.html"),
+        "pop.css" => include_bytes!("../ui/pop.css"),
+        "pop.js" => include_bytes!("../ui/pop.js"),
         "lens.html" => include_bytes!("../ui/lens.html"),
         "lens.css" => include_bytes!("../ui/lens.css"),
         "lens.js" => include_bytes!("../ui/lens.js"),
@@ -5688,6 +5589,9 @@ fn main() {
         blocked_dirty: false,
         last_flush: Instant::now(),
         popup_seq: 0,
+        pop_jobs: Rc::default(),
+        pops: HashMap::new(),
+        popup_at: None,
         closing: false,
         suspend_bg: settings["suspendBg"].as_bool().unwrap_or(true),
         auto_eco: settings["autoEco"].as_bool().unwrap_or(true),
@@ -5798,6 +5702,10 @@ fn main() {
                 app.update_start(false);
             }
             Event::WindowEvent { window_id, event, .. } if window_id != app.window.id() => {
+                if let Some(id) = app.pops.iter().find(|(_, p)| p.win.id() == window_id).map(|(id, _)| id.clone()) {
+                    app.pop_window_event(&id, &event);
+                    return;
+                }
                 // janelas auxiliares
                 let is_float = app.float.as_ref().is_some_and(|f| f.win.id() == window_id);
                 let is_cap = app.cap.as_ref().is_some_and(|c| c.win.id() == window_id);
@@ -5879,6 +5787,7 @@ fn main() {
                         app.comp.set_active_tab(None);
                         app.wa_drop();
                         app.tabs.clear();
+                        app.pops.clear();
                         app.draining_tabs.clear();
                         *cf = ControlFlow::Exit;
                     } else {
@@ -5970,6 +5879,7 @@ fn main() {
                     }
                     app.comp.set_active_tab(None);
                     app.tabs.clear();
+                        app.pops.clear();
                     app.draining_tabs.clear();
                     *cf = ControlFlow::Exit;
                 }
@@ -6103,17 +6013,19 @@ fn main() {
                 }
                 Ev::ExtPopup(id, x, y) => app.ext_popup(target, id, x, y),
                 Ev::ExtIpc(m) => app.ext_ipc(&m),
-                Ev::TargetGone(target) => {
-                    app.own_targets.borrow_mut().remove(&target);
-                    // Aba fechada ou recriada pelo Solas já não está aqui com este alvo.
-                    if let Some(id) = app.tabs.iter().find(|(_, t)| *t.sh.target.borrow() == target).map(|(id, _)| id.clone()) {
-                        let _ = app.proxy.send_event(Ev::Tab(id, TabEv::CloseReq));
-                    }
-                }
-                Ev::ExtPage(target, url) => {
+                Ev::TargetGone(target) => app.target_gone(target),
+                Ev::ExtPage(target, url, checked) => {
                     // Aba nossa vista solta por um instante (acontece nas da IA ao navegar): fechar e
                     // reabrir aqui jogaria a aba da IA no espaço do usuário.
                     if app.own_targets.borrow().contains(&target) || app.browser_has_url(&url) {
+                        return;
+                    }
+                    if !checked && app.popup_settling() {
+                        let p = app.proxy.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(300));
+                            let _ = p.send_event(Ev::ExtPage(target, url, true));
+                        });
                         return;
                     }
                     app.ext_popup_close();
@@ -6125,6 +6037,9 @@ fn main() {
                 }
                 Ev::OpenUrl(url, opener, bg) => app.emit(json!({"t":"openUrl","url":url,"opener":opener,"bg":bg})),
                 Ev::Browser(req) => app.browser_request(req),
+                Ev::Popup => app.popup_run(target),
+                Ev::PopBar => app.pop_bars(),
+                Ev::Tab(id, e) if app.pops.contains_key(&id) => app.pop_event(&id, e),
                 Ev::Tab(id, e) if id == "wa" => app.wa_tab_event(e),
                 Ev::Tab(id, e) => {
                     if !app.tabs.contains_key(&id) {

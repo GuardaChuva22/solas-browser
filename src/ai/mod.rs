@@ -752,6 +752,22 @@ fn newest_codex(candidates: &[PathBuf]) -> Option<PathBuf> {
     best
 }
 
+/// Texto longo entregue às CLIs por arquivo: a linha de comando do Windows aceita só ~32 mil
+/// caracteres (8 mil via cmd.exe) e, acima disso, o processo nem inicia (os error 206).
+struct PromptFile(PathBuf);
+impl PromptFile {
+    fn new(base_dir: &Path, text: &str) -> std::io::Result<Self> {
+        let dir = base_dir.join("prompts");
+        std::fs::create_dir_all(&dir)?;
+        let file = Self(dir.join(format!("{}.md", new_id("sys"))));
+        std::fs::write(&file.0, text)?;
+        Ok(file)
+    }
+}
+impl Drop for PromptFile {
+    fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+}
+
 fn build_cli_cmd(bin: &Path) -> Command {
     let is_cmd = bin
         .extension()
@@ -7208,12 +7224,12 @@ impl AiClient {
             }
         }
         // Instruções do Solas valem em todo turno (inclusive --resume), sempre atualizadas
-        if !sys.trim().is_empty() {
-            // via cmd.exe (claude.cmd do npm) quebras de linha cortariam o argumento
-            let via_cmd = bin.extension().map_or(false, |e| e.eq_ignore_ascii_case("cmd"));
-            let sys = if via_cmd { sys.replace(['\r', '\n'], " ") } else { sys };
-            cmd.args(["--append-system-prompt", sys.trim()]);
-        }
+        let _sys_file = if sys.trim().is_empty() { None } else {
+            let file = PromptFile::new(base_dir, sys.trim())
+                .map_err(|e| format!("Falha ao preparar as instruções do Claude: {}", e))?;
+            cmd.arg("--append-system-prompt-file").arg(&file.0);
+            Some(file)
+        };
 
         match perm_mode {
             "readonly" => {
@@ -7783,6 +7799,7 @@ impl AiClient {
         let prompt = recovered.as_deref().unwrap_or(prompt);
         let mut full_prompt = String::new();
         let ue_always = instructions::render_ultra_efficient(base_dir);
+        let mut _sys_file = None;
         // O agy não tem system prompt: tudo vai na mensagem e fica no histórico. Por isso o
         // bloco completo (instruções + skills + identidade do agente) só entra no 1º turno da
         // conversa; nos seguintes, apenas o lembrete curto e as skills invocadas por /slug.
@@ -7804,6 +7821,15 @@ impl AiClient {
             if channel.is_some() { combined.push_str(&questions::instructions(state, conv_id)); }
             if !skills_invoked.trim().is_empty() {
                 combined.push_str(&skills_invoked);
+            }
+            // O agy só recebe texto por argumento: o que não cabe fica num arquivo que ele lê.
+            const MAX_SYS: usize = 18_000;
+            if combined.chars().count() > MAX_SYS {
+                let file = PromptFile::new(base_dir, combined.trim())
+                    .map_err(|e| format!("Falha ao preparar as instruções do Antigravity: {}", e))?;
+                combined = combined.chars().take(MAX_SYS).collect();
+                combined.push_str(&format!("…\n\nThese instructions were cut here. Read the full text now, before anything else: {}", file.0.display()));
+                _sys_file = Some(file);
             }
             if !combined.trim().is_empty() {
                 full_prompt.push_str("<solas_instructions>\n");
@@ -8188,7 +8214,10 @@ impl AiClient {
         if let Some(asys) = agent_sys.filter(|s| !s.trim().is_empty()) {
             dev_text.push_str(asys);
         }
-        let dev_instr = if !dev_text.trim().is_empty() {
+        // Só o `codex exec` recebe isto por argumento; se não couber na linha de comando, vai no stdin.
+        let via_cmd = bin.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd"));
+        let dev_in_prompt = dev_text.len() > if via_cmd { 3_000 } else { 16_000 };
+        let dev_instr = if !dev_in_prompt && !dev_text.trim().is_empty() {
             Some(format!(
                 "developer_instructions={}",
                 serde_json::to_string(dev_text.trim()).unwrap_or_default()
@@ -8302,6 +8331,9 @@ impl AiClient {
                 return Err("Não foi possível iniciar o turno do Codex.".into());
             }
         } else if let Some(mut stdin) = child.stdin.take() {
+            if dev_in_prompt {
+                let _ = write!(stdin, "<solas_instructions>\n{}\n</solas_instructions>\n\n", dev_text.trim());
+            }
             let _ = stdin.write_all(prompt.as_bytes());
         }
 

@@ -11,6 +11,7 @@ const createAiDm = (d) => {
   const FLY_MS = 520;        // voo do balão, da barra até o lugar final
   const HOLD_CHARS = 240;    // trecho curto fica em "digitando…" até fechar; o longo aparece ao vivo
   const HOLD_MS = 1200;      // …ou até o texto parar de chegar
+  const PACE_MS = 32;        // cadência do texto ao vivo: os trechos que chegam em blocos viram fluxo contínuo
   const GAP_S = 25 * 60;     // silêncio que merece um novo carimbo de hora
 
   const st = { convId: null, seen: new Set(), pending: null, flight: null, lastH: 0, reply: null, key: '', color: null, mid: '', thinkMs: new Map() };
@@ -133,8 +134,46 @@ const createAiDm = (d) => {
     b.className = `dm-b${seg.bare ? ' bare' : ''}${seg.wide ? ' wide' : ''}${isJumbo(seg.text) ? ' jumbo' : ''}${b.classList.contains('pop') ? ' pop' : ''}`;
     if (b._text === seg.text) return;
     b._text = seg.text;
-    d.patchMdPreservingRich(b._md, d.renderMarkdown(seg.text));
-    d.wireMarkdownInteractions(b._md);
+    const html = d.renderMarkdown(seg.text);
+    const plain = !/class="[^"]*(slot|card|sheet|rich)/.test(html);
+    if (plain && b._plain) {
+      // Só o que mudou é trocado: parágrafos prontos, seleção e links ficam parados na tela.
+      const tmp = h('div.ai-md', { html });
+      d.wireMarkdownInteractions(tmp);
+      b._md.querySelector('.ai-cursor')?.remove();
+      morph(b._md, tmp);
+    } else {
+      d.patchMdPreservingRich(b._md, html);
+      d.wireMarkdownInteractions(b._md);
+    }
+    b._plain = plain;
+  }
+
+  // Troca apenas os filhos diferentes; nó igual continua no DOM com animação, rolagem e foco intactos.
+  function morph(cur, next) {
+    const kids = [...next.childNodes];
+    kids.forEach((n, i) => {
+      const c = cur.childNodes[i];
+      if (!c) cur.append(n);
+      else if (!c.isEqualNode(n)) c.replaceWith(n);
+    });
+    while (cur.childNodes.length > kids.length) cur.lastChild.remove();
+  }
+
+  // O texto chega em blocos; o balão ao vivo o solta aos poucos e acelera quando fica para trás.
+  function pace(art, msg, seg, idx) {
+    const s = art._dm, len = seg.text.length;
+    if (s.paceIdx !== idx || calm() || document.hidden) { s.paceIdx = idx; s.shown = len; }
+    const now = performance.now();
+    if (s.shown < len && now - (s.pacedAt || 0) >= PACE_MS - 6) {
+      s.shown += Math.max(2, Math.ceil((len - s.shown) * .22));
+      s.pacedAt = now;
+    }
+    s.shown = Math.min(s.shown, len);
+    if (s.shown === len) return seg;
+    if (/[\uD800-\uDBFF]/.test(seg.text[s.shown - 1])) s.shown++; // não parte um emoji ao meio
+    s.paceTimer = setTimeout(() => { if (art.isConnected) d.patchSoon(msg.id); }, PACE_MS - 8);
+    return { ...seg, text: seg.text.slice(0, s.shown) };
   }
 
   function popIn(b, delay = 0) {
@@ -156,6 +195,9 @@ const createAiDm = (d) => {
     if (live) s.live = segs.length;
     if (!segs.length) s.live = 0;
     const shown = open && !live ? segs.slice(0, -1) : segs;
+    clearTimeout(s.paceTimer);
+    if (live && !open.bare && !open.wide) shown[shown.length - 1] = pace(art, msg, open, segs.length);
+    else s.paceIdx = 0;
 
     const els = [...box.children].filter((el) => !el.classList.contains('leave'));
     let fresh = 0;
@@ -174,7 +216,8 @@ const createAiDm = (d) => {
       if (want && !caret) {
         let end = b._md.lastElementChild;
         while (end?.matches('ul, ol') && end.lastElementChild) end = end.lastElementChild;
-        (end?.matches('p, li') ? end : b._md).append(h('span.ai-cursor'));
+        // O cursor nasce de novo a cada trecho: entrar na mesma fase evita que ele pisque.
+        (end?.matches('p, li') ? end : b._md).append(h('span.ai-cursor', { style: `animation-delay:-${Math.round(performance.now() % 1000)}ms` }));
       }
       else if (!want) caret?.remove();
     });
@@ -204,6 +247,10 @@ const createAiDm = (d) => {
     const waiting = streaming && d.pendingQuestion(AI.activeConvId);
     const running = (part.tools || []).filter((t) => t.status === 'running');
     const live = streaming && !waiting && (running.length > 0 || !part.content?.trim());
+    // Texto chegando no balão não muda as etapas: nada a refazer aqui.
+    const sig = JSON.stringify([streaming, waiting, live, (part.thinking || '').length,
+      (part.tools || []).map((t) => [t.id, t.name, t.status, t.summary, (t.output || '').length]), (part.media || []).map((m) => m.status)]);
+    if (old && old._sig === sig) return old;
     const built = d.buildActivityEl(part, streaming, { prevOpen: false, openStepIds });
     if (!built && !live) return null;
 
@@ -225,6 +272,7 @@ const createAiDm = (d) => {
         setTimeout(() => { if (el.isConnected && el.classList.contains('live')) play('think'); }, 420);
       }
     }
+    el._sig = sig;
     const q = (s) => el.querySelector(`:scope > summary ${s}`);
     const elapsed = () => Math.round((el._ms + (el._t0 ? performance.now() - el._t0 : 0)) / 1000);
     if (live && !el._t0) {
@@ -274,7 +322,7 @@ const createAiDm = (d) => {
         const bits = t.textContent.split(/\*\*([^*\n]+)\*\*/);
         if (bits.length > 1) t.replaceChildren(...bits.map((s, i) => (i % 2 ? h('b', null, s) : s)));
       }
-      cur.replaceChildren(...list.childNodes);
+      morph(cur, list);
       cur.scrollTop = live && pinned ? cur.scrollHeight : top;
     } else cur.replaceChildren();
     return el;
@@ -303,6 +351,7 @@ const createAiDm = (d) => {
     const streaming = d.isMsgStreaming(msg);
     const col = art._col;
     st.mid = msg.id;
+    art._msg = msg;
     d.syncActivityTimeline(art._timeline, msg, streaming);
 
     const answers = col.querySelector(':scope > .ai-answers');
@@ -373,6 +422,12 @@ const createAiDm = (d) => {
     return m ? { quote: m[1].replace(/^> ?/gm, '').trim(), rest: m[2] } : { quote: '', rest: text || '' };
   }
 
+  function wasSeen(msg) {
+    const list = AI.activeConv?.messages || [];
+    const next = list[list.findIndex((m) => m.id === msg.id) + 1];
+    return msg.id !== 'dm-pending' && !!(!next || next.role !== 'assistant' || !d.isMsgStreaming(next) || next.thinking || next.content || next.tools?.length);
+  }
+
   function buildUser(msg) {
     const { quote, rest } = splitQuote(msg.content);
     const art = d.buildMessageEl({ ...msg, content: rest, _dm: true });
@@ -383,9 +438,8 @@ const createAiDm = (d) => {
       bubble.prepend(h('div.dm-quote', null, h('b', null, d.activeAgent()?.name || ''), h('span', null, quote)));
     } else if (bubble && isJumbo(rest)) bubble.classList.add('jumbo');
 
-    const list = AI.activeConv?.messages || [];
-    const next = list[list.findIndex((m) => m.id === msg.id) + 1];
-    const seen = msg.id !== 'dm-pending' && (!next || next.role !== 'assistant' || !d.isMsgStreaming(next) || next.thinking || next.content || next.tools?.length);
+    art._msg = msg;
+    const seen = wasSeen(msg);
     const failed = msg.failed;
     if (msg.ts || failed) {
       art.append(h(`div.dm-meta${failed ? '.fail' : ''}`, null,
@@ -407,6 +461,31 @@ const createAiDm = (d) => {
     const label = days === 0 ? 'Hoje' : days === 1 ? 'Ontem'
       : date.toLocaleDateString('pt-BR', days < 7 ? { weekday: 'long' } : { day: 'numeric', month: 'long', ...(days > 330 ? { year: 'numeric' } : {}) });
     return h('div.dm-stamp', { role: 'separator' }, h('b', null, label), ` ${hhmm(msg.ts)}`);
+  }
+
+  // Mesma conversa na tela: as mensagens prontas ficam onde estão e só o que mudou é tocado.
+  // Refazer tudo a cada envio recarregava imagens e engasgava o voo do balão.
+  function keepFeed(fresh) {
+    const ag = d.activeAgent(), conv = AI.activeConv;
+    const face = ag ? JSON.stringify([ag.id, ag.name, ag.avatarData, ag.color, ag.isRightHand]) : '';
+    const ok = !fresh && ag && conv?.messages?.length && st.convId === conv.id && st.face === face;
+    st.face = face;
+    st.keep = ok ? new Map([...d.refs().feedInner.querySelectorAll(':scope > .dm-msg[data-mid]')].map((el) => [el.dataset.mid, el])) : null;
+    return !!ok;
+  }
+
+  function reuse(msg) {
+    const art = st.keep?.get(msg.id);
+    if (!art || (msg.role === 'assistant') !== !!art._box) return null;
+    const same = art._msg === msg || JSON.stringify(art._msg) === JSON.stringify(msg);
+    if (!art._box) {
+      if (!same) return null;
+      art.querySelector(':scope > .dm-meta .dm-tick')?.classList.toggle('seen', wasSeen(msg));
+      return art;
+    }
+    art.querySelector('.gd-slot')?._fill?.();
+    if (!same || art.classList.contains('busy') !== !!d.isMsgStreaming(msg)) syncAssistant(art, msg, true);
+    return art;
   }
 
   function beginFeed() {
@@ -452,14 +531,19 @@ const createAiDm = (d) => {
     requestAnimationFrame(step);
   }
 
-  // Suaviza o salto quando algo novo empurra a conversa para cima.
+  // Altura que já foi para a tela por outro caminho (nuvem abrindo, janela mudando): não é salto a suavizar.
+  function measured() {
+    if (on()) st.lastH = d.refs().feedInner.offsetHeight;
+  }
+
+  // Suaviza o salto quando algo novo empurra a conversa para cima, ou some e a deixa descer.
   function settle() {
     const inner = d.refs().feedInner;
     if (!inner || !on()) return;
     const height = inner.offsetHeight;
     const dh = st.lastH ? height - st.lastH : 0;
     st.lastH = height;
-    if (dh > 3 && dh < 480 && !calm() && !document.hidden) {
+    if (Math.abs(dh) > 3 && Math.abs(dh) < 480 && !calm() && !document.hidden) {
       inner.animate([{ transform: `translateY(${dh}px)` }, { transform: 'none' }],
         { duration: 360, easing: 'cubic-bezier(.22, 1, .36, 1)', composite: 'add' });
     }
@@ -476,8 +560,8 @@ const createAiDm = (d) => {
   function launch(from, text, attachments, queued) {
     setReply(null);
     play('send');
-    d.refs().composer?.animate([{ transform: 'none' }, { transform: 'scale(.988, .95)' }, { transform: 'none' }],
-      { duration: calm() ? 0 : 260, easing: 'cubic-bezier(.3, 1.4, .5, 1)' });
+    d.refs().composer?.animate([{ transform: 'none' }, { transform: 'scale(.995, .975)' }, { transform: 'none' }],
+      { duration: calm() ? 0 : 320, easing: 'cubic-bezier(.22, 1, .36, 1)' });
     if (queued) return;
     st.pending = {
       agentId: st.key, at: performance.now(), before: new Set((AI.activeConv?.messages || []).map((m) => m.id)),
@@ -603,7 +687,7 @@ const createAiDm = (d) => {
   }
 
   return {
-    on, skin, syncStatus, segments, thought, build, patch, separator, beginFeed, endFeed, settle, bottom,
+    on, skin, syncStatus, segments, thought, build, patch, separator, keepFeed, reuse, beginFeed, endFeed, measured, settle, bottom,
     grab, launch, renderPending, fail, withReply, plusButton,
   };
 };

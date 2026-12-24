@@ -107,7 +107,7 @@ func do(ctx context.Context, req request) ([]byte, http.Header, error) {
 		case (resp.StatusCode == 401 || resp.StatusCode == 402 || resp.StatusCode == 403) && req.ElevenLabs && elevenQuota(data):
 			return nil, nil, &CreditError{Msg: "Créditos insuficientes nesta conta da ElevenLabs."}
 		case resp.StatusCode == http.StatusUnauthorized:
-			return nil, nil, errReconnect
+			return nil, nil, &AuthError{Msg: errReconnect.Msg, Body: string(data)}
 		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 			last = &APIError{Status: resp.StatusCode, Body: string(data)}
 			if attempt == 2 || !wait(ctx, attempt, resp.Header.Get("Retry-After")) {
