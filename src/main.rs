@@ -5448,6 +5448,7 @@ fn asset(path: &str) -> Option<(Cow<'static, [u8]>, &'static str)> {
         "ai-3d-frame.html" => include_bytes!("../ui/ai-3d-frame.html"),
         "vendor/three-studio.min.js" => include_bytes!("../ui/vendor/three-studio.min.js"),
         "brand-logos.js" => include_bytes!("../ui/brand-logos.js"),
+        "vault-brands.js" => include_bytes!("../ui/vault-brands.js"),
         "ai.js" => include_bytes!("../ui/ai.js"),
         "ascii.js" => include_bytes!("../ui/ascii.js"),
         "icons.js" => include_bytes!("../ui/icons.js"),

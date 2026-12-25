@@ -176,6 +176,8 @@ fn find(client: &AiClient, q: &str) -> Vec<Value> {
         }
         if let Some(mut b) = best { b["count"] = json!(n); out.push(b); }
     }
+    // O texto preparado acelera a próxima letra digitada, mas não pode morar na memória para sempre.
+    if let Ok(mut g) = FLAT.lock() { if g.values().map(|x| x.1.len()).sum::<usize>() > 24 << 20 { *g = HashMap::new(); } }
     out
 }
 

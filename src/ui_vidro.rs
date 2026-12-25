@@ -82,3 +82,12 @@ fn painel_de_vidro_sempre_tem_desfoque() {
     }
     assert!(bad.is_empty(), "\nPainel translúcido sem desfoque. Use `.glass`, ou `backdrop-filter: blur(…)` na regra:\n{}\n", bad.join("\n"));
 }
+
+/// Na cópia de desenvolvimento os arquivos vêm do disco: um esquecido só faria falta na versão publicada.
+#[test]
+fn tudo_o_que_a_pagina_carrega_vai_embutido() {
+    let (page, main) = (include_str!("../ui/index.html"), include_str!("main.rs"));
+    let missing: Vec<&str> = page.split('"').filter(|x| (x.ends_with(".js") || x.ends_with(".css")) && !x.contains("//"))
+        .filter(|f| !main.contains(&format!("\"{f}\" => include_bytes!"))).collect();
+    assert!(missing.is_empty(), "faltam na versão publicada: {missing:?}");
+}
