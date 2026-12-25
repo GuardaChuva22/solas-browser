@@ -1431,7 +1431,15 @@ impl App {
         let Some((wv, _, to)) = &self.pdf else { return };
         let p = self.proxy.clone();
         let sent = unsafe {
-            wv.webview().cast::<ICoreWebView2_7>().and_then(|w| w.PrintToPdf(&HSTRING::from(to.as_os_str()), None,
+            // A4, sem o cabeçalho com data e endereço que o motor põe.
+            let paper = wv.webview().cast::<ICoreWebView2_2>().and_then(|w| w.Environment()).and_then(|e| e.cast::<ICoreWebView2Environment6>()).and_then(|e| e.CreatePrintSettings()).and_then(|s| {
+                s.SetPageWidth(8.27)?;
+                s.SetPageHeight(11.69)?;
+                s.SetShouldPrintBackgrounds(true)?;
+                s.SetShouldPrintHeaderAndFooter(false)?;
+                Ok(s)
+            }).ok();
+            wv.webview().cast::<ICoreWebView2_7>().and_then(|w| w.PrintToPdf(&HSTRING::from(to.as_os_str()), paper.as_ref(),
                 &webview2_com::PrintToPdfCompletedHandler::create(Box::new(move |r, ok| { let _ = p.send_event(Ev::PdfDone(r.is_ok() && ok)); Ok(()) }))))
         };
         if sent.is_err() { self.pdf_done(false); }

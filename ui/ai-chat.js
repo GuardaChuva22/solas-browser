@@ -15,7 +15,9 @@ const createAiChat = (d) => {
   const plural = (x, a, b) => `${n(x)} ${x === 1 ? a : b}`;
   const compact = (v) => (v >= 1e6 ? `${(v / 1e6).toFixed(1).replace('.', ',').replace(',0', '')} mi` : v >= 1e4 ? `${Math.round(v / 1e3)} mil` : n(v));
   const fold = (t) => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  const modelName = (acc, id) => (d.findAccount(acc)?.models || AI.accounts.flatMap((a) => a.models || [])).find((m) => m.id === id)?.name || id;
+  const modelName = (acc, id) => (d.findAccount(acc)?.models || AI.accounts.flatMap((a) => a.models || [])).find((m) => m.id === id)?.name || niceId(id);
+  // Conta removida ou modelo aposentado: o código vira um nome legível.
+  const niceId = (id) => (id || '').replace(/^gpt-/, 'GPT-').replace(/-\d{8}$/, '').replace(/(\d)-(?=\d)/g, '$1.').replace(/(?!^GPT)-/g, (m, i, s) => (/^GPT/.test(s) && i === 3 ? '-' : ' ')).replace(/(^|\s)[a-z]/g, (x) => x.toUpperCase());
   const provIcon = (p) => h(`span.ai-model-ico.${p || 'claude'}`, null, svg(d.providerIcon(p)));
   const act = (icon, label, onclick, cls = '') => h(`button.ai-msg-act${cls}`, { type: 'button', title: label, 'aria-label': label, onclick }, svg(icon));
   const item = (icon, label, run, cls = '') => h(`button.ai-ctx-item${cls}`, { onclick: () => { d.closeCtx(); run(); } }, svg(icon), h('span', null, label));
@@ -427,11 +429,11 @@ const createAiChat = (d) => {
     let data;
     if (kind === 'md') data = `# ${title}\n\n${l.map((m) => `## ${who(m)}\n_${when(m.ts)}_\n\n${plain(m.content)}`).join('\n\n')}\n`;
     else {
-      const css = 'body{max-width:760px;margin:40px auto;padding:0 24px;font:16px/1.6 "Segoe UI",system-ui,sans-serif;color:#1a1a1a;background:#fff}h1{font-size:26px;line-height:1.25}article{margin:28px 0}article>header{display:flex;gap:10px;align-items:baseline;margin-bottom:6px;font-size:13px;color:#666}article>header b{color:#1a1a1a;font-size:14px}.me>div{background:#f3f3f3;border-radius:14px;padding:12px 16px}pre{background:#f6f6f7;border-radius:10px;padding:14px;overflow:auto;white-space:pre-wrap;font:13px/1.5 Consolas,monospace}code{font-family:Consolas,monospace;font-size:.92em}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:6px 10px;text-align:left}img{max-width:100%}blockquote{margin:0;padding-left:14px;border-left:3px solid #ddd;color:#555}button,svg{display:none}@media print{body{margin:0}pre,tr{break-inside:avoid}}';
+      const css = 'body{max-width:760px;margin:40px auto;padding:0 24px;font:16px/1.6 "Segoe UI",system-ui,sans-serif;color:#1a1a1a;background:#fff}h1{font-size:26px;line-height:1.25}article{margin:28px 0}article>header{display:flex;gap:10px;align-items:baseline;margin-bottom:6px;font-size:13px;color:#666}article>header b{color:#1a1a1a;font-size:14px}.me>div{background:#f3f3f3;border-radius:14px;padding:12px 16px}pre{background:#f6f6f7;border-radius:10px;padding:14px;overflow:auto;white-space:pre-wrap;font:13px/1.5 Consolas,monospace}code{font-family:Consolas,monospace;font-size:.92em}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:6px 10px;text-align:left}img{max-width:100%}blockquote{margin:0;padding-left:14px;border-left:3px solid #ddd;color:#555}article>div>:first-child,article>div>:only-child>:first-child{margin-top:0}article>div>:last-child,article>div>:only-child>:last-child{margin-bottom:0}button,svg{display:none}@media print{body{margin:0;max-width:none;padding:0;font-size:11.5pt}article{margin:20px 0}article>header{break-after:avoid}pre,tr,img{break-inside:avoid}*{print-color-adjust:exact}}';
       const body = l.map((m) => {
         const box = h('div');
         box.innerHTML = d.renderMarkdown(plain(m.content));
-        for (const x of box.querySelectorAll('button, svg, script, iframe')) x.remove();
+        for (const x of box.querySelectorAll('.ai-code-head, button, svg, script, iframe')) x.remove();
         return `<article class="${m.role === 'user' ? 'me' : 'ai'}"><header><b>${escapeHtml(who(m))}</b><time>${when(m.ts)}</time></header><div>${box.innerHTML}</div></article>`;
       }).join('\n');
       data = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${css}</style></head><body><h1>${escapeHtml(title)}</h1>\n${body}</body></html>`;

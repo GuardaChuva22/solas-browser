@@ -449,6 +449,7 @@ body.internal-view:not(.noglass) .glass {
 body.noglass .glass { background: var(--surface); }
 
 .pop { position: fixed; opacity: 0; transform: translateY(-6px) scale(.985); transition: opacity .18s var(--ease), transform .18s var(--ease); }
+.pop:focus { outline: none; }
 .pop.in { opacity: 1; transform: none; }
 .pop.out { opacity: 0; transform: translateY(-4px) scale(.99); transition-duration: .12s; }
 

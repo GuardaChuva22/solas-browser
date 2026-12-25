@@ -508,7 +508,17 @@ const Pop = {
       el.classList.add('in');
       BlurSync.kick(260);
     });
-    if (focus) focus(); else el.focus?.();
+    if (!el.hasAttribute('tabindex')) el.tabIndex = -1;
+    if (focus) focus(); else el.focus({ preventScroll: true });
+  },
+  /** O Tab dá a volta dentro do painel aberto, sem escapar para o navegador atrás dele. */
+  tab(e) {
+    const el = this.cur?.el, at = document.activeElement;
+    if (!el || e.defaultPrevented || e.ctrlKey || e.altKey || UI._dd) return;
+    const l = $$('button, a[href], input, textarea, [contenteditable="true"], [tabindex]', el).filter((x) => x.tabIndex >= 0 && !x.disabled && x.getClientRects().length);
+    if (!l.length) { e.preventDefault(); return; }
+    const out = at === el || !el.contains(at);
+    if (out || at === (e.shiftKey ? l[0] : l.at(-1))) { e.preventDefault(); (e.shiftKey ? l.at(-1) : l[0]).focus(); }
   },
   hide({ keepOverlay = false, instant = false, silent = false, focusPage = true } = {}) {
     UI.closeDropdown(true);
@@ -542,6 +552,7 @@ function placeAt(el, anchor, align) {
   el.style.visibility = '';
 }
 $('#scrim').addEventListener('mousedown', () => Pop.hide());
+addEventListener('keydown', (e) => { if (e.key === 'Tab') Pop.tab(e); });
 
 /* ───────────────────────────── modelo de abas ───────────────────────────── */
 
@@ -1103,6 +1114,7 @@ function render() {
 const Pal = { el: null, items: [], sel: 0, allSpaces: false, open: false, q: '' };
 
 function openOmni(prefill, { quiet = false } = {}) {
+  TabCard.hide();
   const t = activeTab();
   const omni = $('#omni'), input = $('#o-input');
   const was = omni.classList.contains('editing');

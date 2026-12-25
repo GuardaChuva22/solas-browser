@@ -291,7 +291,7 @@ const TabCard = {
     this.timer = setTimeout(() => this.show(el, t, vertical), this.el || Date.now() - this.warm < 350 ? 30 : 480);
   },
   show(el, t, vertical) {
-    if (!el.isConnected || !S.tabs[t.id] || Pop.cur || el.classList.contains('dragging')) return;
+    if (!el.isConnected || !S.tabs[t.id] || Pop.cur || $('#omni.editing, .tab.dragging, .vtab.dragging')) return;
     if (!this.el) { this.el = h('div.tab-card.glass', { 'aria-hidden': 'true' }); $('#layers').append(this.el); }
     this.id = t.id;
     this.fill(t);
