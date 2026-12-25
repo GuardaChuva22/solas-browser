@@ -69,7 +69,10 @@ pub unsafe fn hook_menu(core: &ICoreWebView2, env: &ICoreWebView2Environment, ac
     let m = Menu { env: env.cast()?, act: Rc::new(act) };
     let mut tok = 0i64;
     core.cast::<ICoreWebView2_11>()?.add_ContextMenuRequested(&ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
-        if let Some(a) = args { let _ = fill(&m, &a); }
+        if let Some(a) = args {
+            let r = fill(&m, &a);
+            if cfg!(debug_assertions) { if let Err(e) = r { eprintln!("menu da página: {e}"); } }
+        }
         Ok(())
     })), &mut tok)
 }

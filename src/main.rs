@@ -1550,9 +1550,10 @@ impl App {
         unsafe {
             {
                 let (p, tid) = (self.proxy.clone(), id.to_string());
-                let _ = page::hook_menu(&core, &self.env, move |act, v| {
+                let hooked = page::hook_menu(&core, &self.env, move |act, v| {
                     let _ = p.send_event(Ev::Tab(tid.clone(), TabEv::Menu(act, v)));
                 });
+                if let (true, Err(e)) = (cfg!(debug_assertions), hooked) { eprintln!("menu da página: {e}"); }
             }
             add_volume_js(&core);
             if let Some(v) = self.vols.get(id) {
