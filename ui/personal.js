@@ -201,3 +201,32 @@ const Home = {
     ], { width: 540 });
   },
 };
+
+/* ── novidades da versão ── um cartão na página inicial, até a pessoa abrir ou dispensar. settings.news = última versão vista */
+const News = {
+  v: '0.6',
+  items: [
+    ['Tela dividida', 'Duas páginas lado a lado. Arraste uma aba para a metade da página ou use', 'Ctrl+Shift+E', () => ICONS.columns, () => Split.toggle()],
+    ['Grupos de abas', 'Nome, cor e um clique para recolher', 'Ctrl+Shift+G', () => ICONS.folderPlus, null],
+    ['Perguntar à IA sobre a página', 'No botão direito, na barra de endereço ou por', 'Ctrl+Shift+Q', () => I.ai, null],
+    ['Comparar modelos', 'A mesma pergunta para até quatro IAs, lado a lado', '', () => ICONS.sparkles || I.ai, () => AiUI.go('compare')],
+    ['Biblioteca da IA', 'Prompts com campos, mensagens favoritas, uso e lixeira de 30 dias', '', () => ICONS.book, () => AiUI.go('library', 'prompts')],
+    ['Modo leitura', 'Só o texto, com fonte, fundo e leitura em voz alta', 'F9', () => ICONS.bookOpen, null],
+    ['Ler depois', 'Guarda a página para outra hora', 'Ctrl+Shift+L', () => ICONS.bookmark, () => Later.panel()],
+    ['Atalhos do seu jeito', 'Troque a tecla de cada ação', '', () => ICONS.keyboard, () => SettingsUI.open('atalhos')],
+    ['Backup', 'Favoritos, abas, ajustes e Área de IA num arquivo, sem senhas', '', () => ICONS.archive, () => Backup.panel()],
+    ['Página inicial', 'Sua foto de fundo, seu nome e o que aparece nela', '', () => ICONS.image, () => Home.panel()],
+  ],
+  seen() { if (settings.news !== this.v) { settings.news = this.v; save('settings'); } document.querySelector('.h-news')?.remove(); },
+  card() {
+    if (BOOT.incognito || settings.news === this.v || !settings.onboarded && !history.length) return '';
+    return h('div.h-news', { role: 'status' }, svg(ICONS.sparkles || I.star), h('span', null, `Novidades do Solas ${this.v}`),
+      UI.button('Ver', { size: 'sm', onClick: () => this.panel() }), h('button.ib.sm', { type: 'button', 'aria-label': 'Dispensar', onclick: () => this.seen() }, svg(I.x)));
+  },
+  panel() {
+    this.seen();
+    sheet(`Novidades do Solas ${this.v}`, this.items.map(([n, d, k, icon, run]) => h('div.row.nw', null, h('span.nw-i', null, svg(icon())),
+      h('div.rl', null, h('b', null, n), h('small', null, d, k ? ' ' : '', k ? h('kbd', null, Keys.label(k)) : '')),
+      run ? UI.button('Abrir', { size: 'sm', onClick: () => { Pop.hide({ silent: true }); setTimeout(run, 160); } }) : '')), { width: 560 });
+  },
+};

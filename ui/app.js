@@ -1174,6 +1174,7 @@ const COMMANDS = [
   { n: 'Ler depois (abrir a lista)', i: ICONS.bookmark, run: () => Later.panel() },
   { n: 'Personalizar a página inicial', i: ICONS.image, run: () => Home.panel() },
   { n: 'Atalhos de teclado', i: ICONS.keyboard, run: () => SettingsUI.open('atalhos') },
+  { n: 'Novidades desta versão', i: I.star, run: () => News.panel() },
   { n: 'Salvar um backup', i: ICONS.archive, run: () => Backup.panel() },
   { n: 'Restaurar um backup', i: ICONS.archive, run: () => Backup.pick() },
   { n: 'Histórico', k: 'Ctrl+H', i: I.hist, run: () => historyPanel() },
@@ -1413,6 +1414,7 @@ function renderHome() {
       h('span', null, h('kbd', null, 'Ctrl Tab'), ' trocar aba'),
       h('span', null, h('kbd', null, 'Alt 1-9'), ' espaços'),
       h('span', null, h('kbd', null, Keys.label('Ctrl+B').replace(/\+/g, ' ')), ' abas na lateral')) : '',
+    News.card(),
     BOOT.incognito ? '' : h('button.ib.h-edit', { type: 'button', 'aria-label': 'Personalizar a página inicial', title: 'Personalizar a página inicial', onclick: () => Home.panel() }, svg(ICONS.pencil)),
   ].filter((x) => x !== ''));
   clearInterval(clockTimer);

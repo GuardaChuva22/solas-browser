@@ -27,6 +27,10 @@ O Solas nasceu como uma moldura fina de vidro em volta da web e evoluiu para um 
 ### Navegação, espaços e vidro real
 - **Espaços de trabalho.** Listas de abas independentes na barra lateral, com nome e ícone. Mova abas entre espaços sem recarregar a página.
 - **Abas no topo ou na lateral.** Alterne a qualquer momento com `Ctrl+B` sem perder nada. Arraste para reordenar, fixe, silencie ou reabra abas fechadas (`Ctrl+Shift+T`).
+- **Tela dividida (`Ctrl+Shift+E`).** Duas páginas lado a lado: arraste uma aba para a metade da página e ajuste a divisão no meio.
+- **Grupos de abas (`Ctrl+Shift+G`).** Com nome e cor, recolhem num clique. Ao parar o mouse numa aba, uma prévia mostra a página.
+- **Modo leitura (`F9`) e Ler depois (`Ctrl+Shift+L`).** Só o texto, com fonte, largura e fundo à escolha e leitura em voz alta, e uma lista do que ficou para depois.
+- **Do seu jeito.** Troque a tecla de cada atalho, escolha fundo, saudação e listas da página inicial e guarde tudo num arquivo de **backup** (sem senhas nem logins).
 - **Paleta de comandos (`Ctrl+L` / `Ctrl+K`).** Busque em abas abertas, favoritos, histórico e comandos do navegador no mesmo lugar. Use `@` para pesquisar em todos os espaços.
 - **Proteção embutida.** O [uBlock Origin](https://github.com/gorhill/uBlock) vem instalado e atualizado sozinho, com painel de filtros e sites liberados. O SmartScreen avisa sobre páginas e downloads perigosos (dá para desligar).
 - **Painel do site e limpeza de dados.** Permissões, cookies e certificado de cada site num clique, limpeza por período, barra de favoritos e buscas com atalho.
@@ -44,6 +48,9 @@ Uma central completa de assistentes e agentes de IA integrada ao navegador — u
 
 - **Múltiplas contas e provedores:** conecte quantas assinaturas quiser de **Claude Code**, **OpenAI Codex** e **Antigravity (`agy`)**, com importação em 1 clique das sessões já logadas no PC ou perfis isolados por conta.
 - **Medidor de quota ao vivo:** acompanhe na barra lateral quanto resta da janela de uso de cada conta e troque de conta, modelo ou nível de esforço (**Rápido**, **Médio**, **Alto**, etc.) antes ou durante qualquer conversa.
+- **Perguntar sobre a página (`Ctrl+Shift+Q`):** leve a página aberta ou o texto selecionado para a conversa, também pelo botão direito. Páginas de banco e de login são recusadas.
+- **Tentar de novo, ramificar e comparar:** refaça uma resposta com outro modelo sem perder a anterior, continue de qualquer ponto em outra conversa ou mande a mesma pergunta para até quatro modelos lado a lado.
+- **Biblioteca:** prompts com campos para preencher, mensagens favoritas, painel de uso por modelo e conta, e lixeira de 30 dias. As conversas têm busca no texto e saem em Markdown, HTML ou PDF.
 - **Projetos, pastas e anexos:** organize conversas por projeto/pasta de trabalho e anexe imagens ou arquivos arrastando, colando (`Ctrl+V`) ou pelo seletor. Imagens geradas aparecem direto no chat com visualizador em tela cheia.
 - **Equipe de Agentes Especializados (`Braço Direito`):** crie um agente principal (**Braço Direito**) e especialistas dedicados, cada um com seu próprio cérebro (conta + modelo), personalidade (`SOUL.md`), memória persistente (`MEMORY.md`), habilidades (`SKILLS.md`), memória compartilhada da equipe e conversa privada.
 - **Cérebro dos agentes:** ative em **Cérebro → Memória** (baixa 332 MB uma vez) e cada agente passa a buscar **por sentido** em memórias, conversas e documentos, num motor que roda no seu PC, sem gastar tokens. Ele lembra sozinho do que importa para a mensagem, mostra o que lembrou (com 👍/👎), guarda o histórico do que mudou e desenha tudo num **mapa 3D**.
@@ -190,7 +197,7 @@ Acompanhe o consumo real por processo em **Menu ⋯ → Desempenho e memória**.
 
 ## Instalação
 
-1. Baixe **`Solas-v0.5.7-windows-x64.zip`** (recomendado) ou **`solas.exe`** na [página de versões](https://github.com/GuardaChuva22/solas-browser/releases/latest).
+1. Baixe **`Solas-v0.6.0-windows-x64.zip`** (recomendado) ou **`solas.exe`** na [página de versões](https://github.com/GuardaChuva22/solas-browser/releases/latest).
 2. Extraia (se baixou o `.zip`) e abra o `solas.exe`. Na primeira vez ele cria os atalhos no Menu Iniciar (aparece na pesquisa do Windows) e na Área de Trabalho. Aberto direto do `.zip` ou da pasta Downloads, ele antes se copia para `%LOCALAPPDATA%\Programs\Solas`.
 
 Feito e testado no **Windows 11 (x64)**; o Windows 10 também funciona. Requer o [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), que já vem instalado no Windows 11.
@@ -216,6 +223,11 @@ Feito e testado no **Windows 11 (x64)**; o Windows 10 também funciona. Requer o
 | `Ctrl+F` | Localizar na página (ou na conversa no Discord/WhatsApp/IA) |
 | `Ctrl+H` / `Ctrl+J` | Histórico / Downloads |
 | `Ctrl+B` | Abas no topo ↔ na lateral |
+| `Ctrl+Shift+E` | Dividir a tela / separar |
+| `Ctrl+Shift+G` | Agrupar a aba / tirar do grupo |
+| `F9` | Modo leitura |
+| `Ctrl+Shift+L` | Guardar em Ler depois |
+| `Ctrl+Shift+Q` | Perguntar à IA sobre a página |
 | `Ctrl+Shift+S` | Modo foco |
 | `Ctrl+Shift+M` | Silenciar aba (ou mutar mic no Discord, configurável) |
 | `Ctrl+Shift+K` | Ensurdecer áudio no Discord (atalho global) |

@@ -191,6 +191,7 @@ const SettingsUI = (() => {
         toggle('autoUpdate', 'Atualizar automaticamente', 'Baixa em segundo plano e aplica ao reiniciar, sem interromper você', {}, 'versão'),
       ] },
       { title: 'Mais', note: 'Motor WebView2 (Chromium do sistema). Seus dados ficam em %LOCALAPPDATA%\\Solas.', rows: [
+        link('Novidades', 'O que chegou nesta versão', 'Ver', () => News.panel(), 'versão mudanças'),
         link('Boas-vindas', 'Refaça a apresentação e a importação inicial', 'Rever', () => Onboarding.open(), 'tutorial'),
       ] },
     ] },

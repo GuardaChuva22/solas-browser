@@ -32,7 +32,8 @@
 .seg { position: relative; isolation: isolate; gap: 0; }
 .seg button { position: relative; z-index: 1; height: 26px; font-size: 12.5px; transition: color .2s var(--ease); }
 .seg button:hover:not(.on) { color: var(--text); }
-.seg button.on { background: transparent; box-shadow: none; }
+.seg button.on { background: transparent; }
+.seg button.on:not(:focus-visible) { box-shadow: none; }
 .seg-thumb {
   position: absolute; z-index: 0; left: 2px; top: 2px; bottom: 2px; width: 0; border-radius: 6px;
   background: var(--tab-active); box-shadow: 0 1px 2px rgba(0, 0, 0, .22), inset 0 0 0 1px var(--glass-hi);

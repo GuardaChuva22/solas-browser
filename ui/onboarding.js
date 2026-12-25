@@ -130,7 +130,7 @@ const Onboarding = (() => {
     if (shown && shown.step.leave) shown.step.leave(shown.body);
     shown = null;
     const old = el; el = null;
-    settings.onboarded = true; save('settings', 0);
+    settings.onboarded = true; settings.news = News.v; save('settings', 0);
     $('#app').inert = false;
     old.classList.remove('in'); old.classList.add('out');
     setTimeout(() => old.remove(), 420);

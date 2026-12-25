@@ -37,3 +37,11 @@
 .hb-pick { display: flex; gap: 8px; align-items: center; }
 #layers > .tab-card { pointer-events: none; }
 #b-reader[hidden] { display: none; }
+
+/* novidades */
+.h-news { position: absolute !important; left: 50%; top: 18px; translate: -50% 0; display: flex; align-items: center; gap: 9px; height: 40px; padding: 0 7px 0 14px; border-radius: 20px; background: var(--field); border: 1px solid var(--line); color: var(--text); font-size: 13px; animation: rise .8s var(--ease); }
+.h-news > svg { width: 16px; height: 16px; color: var(--accent); }
+.nw { gap: 13px; }
+.nw-i { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 10px; background: var(--hover); color: var(--text2); }
+.nw-i svg { width: 17px; height: 17px; }
+.nw kbd { font-size: 11px; }
