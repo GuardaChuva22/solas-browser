@@ -83,7 +83,7 @@ const Keys = {
 /* ── backup ── */
 const BACKUP_PARTS = [
   ['settings', 'Configurações', 'Tema, atalhos, buscas e página inicial'], ['bookmarks', 'Favoritos', null], ['readlater', 'Ler depois', null], ['history', 'Histórico', null],
-  ['session', 'Espaços e abas abertas', 'Na restauração, troca as abas de agora'], ['ai', 'Agentes, prompts, Documentos e cérebro', null], ['convs', 'Conversas da Área de IA', null],
+  ['session', 'Espaços e abas abertas', 'Na restauração, troca as abas de agora'], ['ai', 'Agentes, memórias, prompts, tarefas e Documentos', null], ['convs', 'Conversas da Área de IA', null],
 ];
 const Backup = {
   picks(on, sub) {
@@ -119,7 +119,7 @@ const Backup = {
     const go = UI.button('Restaurar e reiniciar', { variant: 'primary', onClick: () => { const parts = p.get(); if (!parts.length) { toast('Escolha pelo menos um item'); return; } go.disabled = true; send({ t: 'backupRestore', path, parts }); } });
     sheet('Restaurar um backup', [
       h('div.bk-info', null, h('b', null, `Backup de ${new Date(info.date * 1000).toLocaleString('pt-BR', { dateStyle: 'long', timeStyle: 'short' })}`), h('span', null, `Feito no Solas ${info.version}`)),
-      ...p.rows, UI.note('O que você já tem continua: a restauração acrescenta o que falta. O Solas reinicia para terminar.'), UI.actions(UI.button('Cancelar', { onClick: () => Pop.hide() }), go)], { width: 500 });
+      ...p.rows, UI.note(`O que você já tem continua: a restauração acrescenta o que falta.${info.schedules ? ' As tarefas agendadas voltam desligadas.' : ''} O Solas reinicia para terminar.`), UI.actions(UI.button('Cancelar', { onClick: () => Pop.hide() }), go)], { width: 500 });
   },
 };
 

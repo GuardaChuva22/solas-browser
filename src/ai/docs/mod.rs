@@ -89,6 +89,32 @@ fn open(base: &Path) -> rusqlite::Result<Connection> {
     Ok(db)
 }
 
+/// Foto do banco para o backup. `false` quando ainda não há documentos.
+pub(crate) fn snapshot(base: &Path, to: &Path) -> Result<bool, String> {
+    if !home(base).join("docs.db").exists() { return Ok(false); }
+    let _ = std::fs::remove_file(to);
+    let db = open(base).map_err(|e| e.to_string())?;
+    db.execute("VACUUM INTO ?1", [to.to_string_lossy()]).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// Junta os documentos de outro banco: entra o que não existe aqui, com as versões. Devolve quantos entraram.
+pub(crate) fn absorb(base: &Path, from: &Path) -> Result<usize, String> {
+    let run = || -> rusqlite::Result<usize> {
+        // Um banco de versão antiga ganha as tabelas que faltarem antes de ser lido.
+        Connection::open(from)?.execute_batch(SCHEMA)?;
+        let mut db = open(base)?;
+        db.execute("ATTACH ?1 AS b", [from.to_string_lossy()])?;
+        let tx = db.transaction()?;
+        tx.execute("INSERT OR IGNORE INTO ver(doc,rev,title,body,author,since,ts) SELECT doc,rev,title,body,author,since,ts FROM b.ver WHERE doc NOT IN (SELECT id FROM main.doc)", [])?;
+        let n = tx.execute(&format!("INSERT OR IGNORE INTO doc({COLS}) SELECT {COLS} FROM b.doc"), [])?;
+        tx.commit()?;
+        db.execute("DETACH b", [])?;
+        Ok(n)
+    };
+    run().map_err(|e| format!("Documentos: {e}"))
+}
+
 const COLS: &str = "id,kind,title,body,text,agents,url,conv,file,size,pinned,created,updated,author,rev,gone";
 
 fn row(base: &Path, r: &Row) -> rusqlite::Result<Doc> {

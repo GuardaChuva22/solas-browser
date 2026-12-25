@@ -157,3 +157,17 @@ fn windows_le_imagem_e_pdf() {
         assert!(!s.trim().is_empty());
     }
 }
+
+#[test]
+fn backup_leva_documentos_e_junta_sem_repetir() {
+    let (a, b) = (tmp("bk-a"), tmp("bk-b"));
+    let snap = a.0.join("foto.db");
+    assert!(!snapshot(&b.0, &snap).unwrap(), "sem documentos não há foto");
+    let d = note(&a.0, "Contrato", "linha um");
+    note(&b.0, "Daqui", "fica");
+    assert!(snapshot(&a.0, &snap).unwrap());
+    assert_eq!(absorb(&b.0, &snap).unwrap(), 1);
+    assert_eq!(absorb(&b.0, &snap).unwrap(), 0);
+    assert_eq!(get(&b.0, &d.id).unwrap().body, d.body);
+    assert_eq!(all(&b.0, "gone=0").len(), 2);
+}

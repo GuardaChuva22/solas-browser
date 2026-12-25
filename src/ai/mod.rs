@@ -25,7 +25,7 @@ mod autonomy;
 mod brain;
 mod changes;
 mod docs;
-pub(crate) use docs::{page_for_chat, save_capture};
+pub(crate) use docs::{absorb as docs_absorb, page_for_chat, save_capture, snapshot as docs_snapshot};
 pub(crate) use media::pick_files_native as pick_files;
 mod guard;
 mod jobs;
