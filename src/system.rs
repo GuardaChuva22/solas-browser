@@ -620,6 +620,10 @@ pub fn file_name(title: &str, fallback: &str) -> String {
 
 /// Pasta Downloads do usuário (respeita a mudança de local feita no Explorer).
 pub fn downloads_dir() -> PathBuf {
+    // Cópia de teste (só em desenvolvimento): nada vai para a pasta Downloads de verdade.
+    if cfg!(debug_assertions) && std::env::var_os("SOLAS_TEST").is_some() {
+        if let Some(d) = std::env::var_os("SOLAS_DOWNLOADS") { return PathBuf::from(d); }
+    }
     use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
     unsafe {
         if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None) {

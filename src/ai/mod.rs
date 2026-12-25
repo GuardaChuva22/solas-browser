@@ -25,7 +25,8 @@ mod autonomy;
 mod brain;
 mod changes;
 mod docs;
-pub(crate) use docs::save_capture;
+pub(crate) use docs::{page_for_chat, save_capture};
+pub(crate) use media::pick_files_native as pick_files;
 mod guard;
 mod jobs;
 mod missions;
@@ -5058,7 +5059,7 @@ impl AiClient {
                         .as_ref()
                         .map(|a| a.name.clone())
                         .unwrap_or_default(),
-                    title_pending: Some(agent_opt.is_none() && parent_id.is_empty()),
+                    title_pending: Some(agent_opt.is_none() && parent_id.is_empty() && !conv_id.starts_with("cmp_")),
                     project_id: eff_project_id.clone(),
                     agent_id: eff_agent_id.clone(),
                     account_id: acc.id.clone(),

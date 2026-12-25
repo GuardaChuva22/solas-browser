@@ -41,6 +41,8 @@ mod popup;
 mod power;
 mod shield;
 mod site;
+mod backup;
+mod page;
 mod store;
 mod system;
 mod default_browser;
@@ -150,6 +152,10 @@ enum Ev {
     /// eventos da Área de IA Agêntica em Rust
     Ai(Value),
     WinActive(bool),
+    /// recado pronto para a interface, vindo de outra thread
+    Ui(Value),
+    /// clique numa das páginas da tela dividida (`true` = a da direita)
+    Pane(bool),
     /// resultados das senhas/importação (rodam fora da thread da interface)
     Pw(Value),
     /// cookies (contas logadas) trazidos de outro navegador, para injetar na sessão do WebView2
@@ -194,6 +200,10 @@ enum TabEv {
     ExtAdd(String),
     /// campo de endereço em foco, ou endereço escolhido
     Addr(Value, String),
+    /// ação do Solas escolhida no menu do botão direito
+    Menu(&'static str, Value),
+    /// modo leitura: preferência mudada na barra dele, ou fechado
+    Reader(Value),
 }
 
 /// Popup de extensão: mede o conteúdo (como o Chrome faz) e fecha com Esc.
@@ -251,7 +261,7 @@ fn incognito() -> bool {
     INCOGNITO.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-const SAVE_KEYS: &[&str] = &["session", "history", "bookmarks", "settings", "downloads"];
+const SAVE_KEYS: &[&str] = &["session", "history", "bookmarks", "settings", "downloads", "readlater"];
 
 // ───────────────────────────── estado ─────────────────────────────
 
@@ -344,6 +354,8 @@ struct App {
     /// zoom salvo por site; ausente = 100%
     zooms: HashMap<String, f64>,
     shown: Option<String>,
+    /// tela dividida em volta da aba da frente
+    split: Option<Split>,
     insets: [f64; 4],
     overlay: bool,
     fullscreen: bool,
@@ -496,6 +508,33 @@ struct WfSite {
     queue: Vec<webfetch::Req>,
 }
 
+/// Retângulo em px físicos: esquerda, topo, largura, altura.
+type Rect4 = (i32, i32, i32, i32);
+
+/// Duas abas lado a lado; `ratio` é a fatia da esquerda.
+#[derive(Clone, Debug, PartialEq)]
+struct Split {
+    left: String,
+    right: String,
+    ratio: f64,
+}
+
+impl Split {
+    fn parse(v: &Value) -> Option<Self> {
+        let id = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(str::to_string);
+        Some(Self { left: id("l")?, right: id("r")?, ratio: v["k"].as_f64().unwrap_or(0.5).clamp(0.15, 0.85) })
+    }
+}
+
+#[test]
+fn split_needs_two_tabs_and_a_sane_ratio() {
+    let p = |v: Value| Split::parse(&v);
+    assert_eq!(p(json!(null)), None);
+    assert_eq!(p(json!({"l":"t1","r":""})), None);
+    assert_eq!(p(json!({"l":"t1","r":"t2"})).unwrap().ratio, 0.5);
+    assert_eq!(p(json!({"l":"t1","r":"t2","k":3})).unwrap().ratio, 0.85);
+}
+
 /// Um link de vídeo detectado (do aviso até o arquivo salvo).
 struct DlJob {
     link: media::Link,
@@ -579,10 +618,11 @@ fn accel_combo(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<String> {
     let key = match vk {
         0x41..=0x5A => ((vk as u8) as char).to_ascii_lowercase().to_string(),
         0x31..=0x39 => ((vk as u8) as char).to_string(),
+        0x30 => "0".into(),
         0x09 => "tab".into(),
-        0x75 => "f6".into(),
-        0x7A => "f11".into(),
+        0x70..=0x7B => format!("f{}", vk - 0x6F),
         0xBC => ",".into(),
+        0xBE => ".".into(),
         _ => return None,
     };
     let combo = format!(
@@ -600,8 +640,15 @@ fn accel_combo(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<String> {
         "ctrl+shift+o", "ctrl+shift+b", "alt+d", "alt+1", "alt+2", "alt+3",
         "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9",
     ];
-    HANDLED.contains(&combo.as_str()).then_some(combo)
+    let on = match ACCELS.read().ok().as_ref().and_then(|a| a.as_ref()) {
+        Some((keys, _)) => keys.contains(&combo),
+        None => HANDLED.contains(&combo.as_str()),
+    };
+    on.then_some(combo)
 }
+
+/// Atalhos em uso (todos, e os que abrem algo na moldura), enviados pela interface: o usuário pode trocá-los.
+static ACCELS: std::sync::RwLock<Option<(HashSet<String>, HashSet<String>)>> = std::sync::RwLock::new(None);
 
 #[test]
 fn private_window_shortcut_from_page() {
@@ -613,6 +660,9 @@ fn private_window_shortcut_from_page() {
 
 /// Atalhos que abrem algo na moldura: o foco do teclado precisa ir para a UI.
 fn accel_wants_ui(k: &str) -> bool {
+    if let Some((_, ui)) = ACCELS.read().ok().as_ref().and_then(|a| a.as_ref()) {
+        return ui.contains(k);
+    }
     matches!(
         k,
         "ctrl+t" | "ctrl+l" | "ctrl+k" | "ctrl+e" | "ctrl+tab" | "ctrl+shift+tab" | "ctrl+f"
@@ -1257,15 +1307,64 @@ impl App {
         let size = self.window.inner_size();
         let (ww, wh) = (size.width as i32, size.height as i32);
         let sf = self.window.scale_factor();
-        let (l, t, w, h) = self.stage_phys();
+        let ((l, t, w, h), right) = self.panes();
         let radius = if self.fullscreen { 0.0 } else { (10.0 * sf) as f32 };
         let resizable = !self.window.is_maximized() && !self.fullscreen;
         self.comp.set_layout(ww, wh, l, t, w, h, radius, sf, resizable);
         self.ui.set_bounds(0, 0, ww, wh);
-        if let Some(tab) = self.shown_tab() {
+        self.place_tabs(right, radius);
+        self.wa_place();
+    }
+
+    /// Lugar da página da esquerda (ou única) e, na tela dividida, da direita (px físicos).
+    /// Em tela cheia só a página da frente aparece.
+    fn panes(&self) -> (Rect4, Option<Rect4>) {
+        let (l, t, w, h) = self.stage_phys();
+        let Some(s) = self.split.as_ref().filter(|_| !self.fullscreen) else { return ((l, t, w, h), None) };
+        let gap = (8.0 * self.window.scale_factor()).round() as i32;
+        let left = (((w - gap) as f64 * s.ratio).round() as i32).max(1);
+        ((l, t, left, h), Some((l + left + gap, t, (w - gap - left).max(1), h)))
+    }
+
+    /// Encaixa as páginas visíveis nos lugares calculados por `panes`.
+    fn place_tabs(&self, right: Option<Rect4>, radius: f32) {
+        let ((l, t, w, h), _) = self.panes();
+        let get = |id: &str| self.tabs.get(id);
+        if let (Some(s), Some(r)) = (&self.split, right) {
+            if let (Some(a), Some(b)) = (get(&s.left), get(&s.right)) {
+                a.wv.set_bounds(l, t, w, h);
+                b.wv.set_bounds(r.0, r.1, r.2, r.3);
+                self.comp.set_panes(Some(&a.wv), Some((&b.wv, r, radius)));
+                return;
+            }
+        }
+        let one = self.shown_tab();
+        if let Some(tab) = one {
             tab.wv.set_bounds(l, t, w, h);
         }
-        self.wa_place();
+        self.comp.set_active_tab(one.map(|t| &t.wv));
+    }
+
+    /// Está na tela: é a aba da frente ou a vizinha dela na tela dividida.
+    fn on_stage(&self, id: &str) -> bool {
+        self.shown.as_deref() == Some(id) || self.split.as_ref().is_some_and(|s| s.left == id || s.right == id)
+    }
+
+    fn stage_ids(&self) -> Vec<String> {
+        match (&self.split, &self.shown) {
+            (Some(s), _) => vec![s.left.clone(), s.right.clone()],
+            (None, Some(i)) => vec![i.clone()],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Clicou na outra metade: ela passa a ser a aba da frente.
+    fn pane_focus(&mut self, right: bool) {
+        let Some(id) = self.split.as_ref().map(|s| if right { s.right.clone() } else { s.left.clone() }) else { return };
+        if self.shown.as_ref() != Some(&id) {
+            self.shown = Some(id.clone());
+            self.emit(json!({"t":"pane","id":id}));
+        }
     }
 
     /// Junta os favoritos mudados nas janelas anônimas.
@@ -1449,6 +1548,12 @@ impl App {
         let core = tab.wv.webview();
         let ext_page = url.filter(|u| u.starts_with("chrome-extension://"));
         unsafe {
+            {
+                let (p, tid) = (self.proxy.clone(), id.to_string());
+                let _ = page::hook_menu(&core, &self.env, move |act, v| {
+                    let _ = p.send_event(Ev::Tab(tid.clone(), TabEv::Menu(act, v)));
+                });
+            }
             add_volume_js(&core);
             if let Some(v) = self.vols.get(id) {
                 set_tab_volume(&core, &tab.sh, *v, true);
@@ -1617,6 +1722,8 @@ impl App {
                             send(TabEv::Pw(m, src));
                         } else if m.get("solasAddr").is_some() {
                             send(TabEv::Addr(m, src));
+                        } else if m["solasReader"].is_object() {
+                            send(TabEv::Reader(m["solasReader"].clone()));
                         } else if m["solasExt"] == "add" && src.starts_with("https://chromewebstore.google.com/") {
                             send(TabEv::ExtAdd(m["id"].as_str().unwrap_or("").to_string()));
                         }
@@ -2587,9 +2694,16 @@ impl App {
         }
     }
 
-    fn show(&mut self, id: Option<String>) {
-        if self.shown != id {
-            if let Some(prev) = self.shown.as_ref().and_then(|p| self.tabs.get(p)) {
+    fn show(&mut self, id: Option<String>, split: Option<Split>) {
+        let before = self.stage_ids();
+        self.split = split.filter(|s| {
+            s.left != s.right && id.as_ref().is_some_and(|i| *i == s.left || *i == s.right)
+                && self.tabs.contains_key(&s.left) && self.tabs.contains_key(&s.right)
+        });
+        self.shown = id;
+        let now = self.stage_ids();
+        for gone in before.iter().filter(|i| !now.contains(i)) {
+            if let Some(prev) = self.tabs.get(gone) {
                 // Aba em que a IA está trabalhando segue renderizando fora da tela.
                 if !prev.sh.access.busy() {
                     prev.wv.set_visible(false);
@@ -2598,9 +2712,7 @@ impl App {
                 prev.sh.hidden_at.set(Some(Instant::now()));
             }
         }
-        self.shown = id.clone();
-        let (l, top, w, h) = self.stage_phys();
-        if let Some(t) = id.as_ref().and_then(|i| self.tabs.get(i)) {
+        for t in now.iter().filter_map(|i| self.tabs.get(i)) {
             t.sh.hidden_at.set(None);
             resume_tab(t);
             if !t.sh.access.restricted() {
@@ -2610,15 +2722,15 @@ impl App {
                 }
             }
             t.wv.set_memory_low(false);
-            t.wv.set_bounds(l, top, w, h);
+        }
+        self.relayout();
+        for t in now.iter().filter_map(|i| self.tabs.get(i)) {
             t.wv.set_visible(true);
-            self.comp.set_active_tab(Some(&t.wv));
-            if !self.overlay {
-                t.wv.focus();
-            }
-        } else {
-            self.comp.set_active_tab(None);
-            self.ui.focus();
+        }
+        match self.shown_tab() {
+            Some(t) if !self.overlay => t.wv.focus(),
+            Some(_) => {}
+            None => self.ui.focus(),
         }
     }
 
@@ -2707,7 +2819,7 @@ impl App {
             if t.sh.audio.get() || t.sh.suspended.get() || t.sh.access.busy() || bdl_ref.has_tab_active(id) {
                 continue;
             }
-            let shown = !self.in_tray && self.shown.as_deref() == Some(id.as_str());
+            let shown = !self.in_tray && self.on_stage(id);
             if shown {
                 // a aba da frente só dorme em economia com a janela minimizada
                 if !(self.eco.is_some() && minimized && !self.fullscreen) {
@@ -2749,15 +2861,13 @@ impl App {
 
     /// A janela voltou: a aba da frente acorda e reaparece.
     fn wake_shown(&mut self) {
-        let (l, top, w, h) = self.stage_phys();
-        if let Some(t) = self.shown_tab() {
+        self.relayout();
+        for id in self.stage_ids() {
+            let Some(t) = self.tabs.get(&id) else { continue };
             let was = t.sh.suspended.get();
             resume_tab(t);
-            t.wv.set_bounds(l, top, w, h);
             t.wv.set_visible(true);
-            self.comp.set_active_tab(Some(&t.wv));
             if was {
-                let id = self.shown.clone();
                 self.emit(json!({"t":"suspended","id":id,"v":false}));
             }
         }
@@ -2780,7 +2890,7 @@ impl App {
         if self.fullscreen {
             self.set_fullscreen(false);
         }
-        if let Some(t) = self.shown_tab() {
+        for t in self.stage_ids().iter().filter_map(|i| self.tabs.get(i)) {
             t.wv.set_visible(false);
             t.wv.set_memory_low(true);
             t.sh.hidden_at.set(Some(Instant::now()));
@@ -2805,7 +2915,7 @@ impl App {
             self.in_tray = false;
             self.ui.set_visible(true);
             self.window.set_visible(true);
-            if let Some(t) = self.shown_tab() {
+            for t in self.stage_ids().iter().filter_map(|i| self.tabs.get(i)) {
                 t.sh.hidden_at.set(None);
                 t.wv.set_memory_low(false);
             }
@@ -4209,7 +4319,7 @@ impl App {
         if !matches!(t, "close" | "mute" | "save") {
             if let Some(tab) = self.tabs.get(&id) {
                 resume_tab(tab);
-                if self.shown.as_deref() != Some(id.as_str()) {
+                if !self.on_stage(&id) {
                     tab.sh.hidden_at.set(Some(Instant::now()));
                 }
             }
@@ -4241,20 +4351,34 @@ impl App {
             }
             "show" => {
                 if id.is_empty() {
-                    self.show(None);
+                    self.show(None, None);
                     return;
                 }
                 if !self.tabs.contains_key(&id) {
                     let url = s("url");
                     if url.is_empty() {
-                        self.show(None);
+                        self.show(None, None);
                         return;
                     }
                     if self.build_tab(&id, Some(&url), false).is_err() {
                         return;
                     }
                 }
-                self.show(Some(id));
+                let split = Split::parse(&v["split"]);
+                if let Some(sp) = &split {
+                    let other = if sp.left == id { &sp.right } else { &sp.left };
+                    let url = v["split"]["url"].as_str().unwrap_or("");
+                    if !self.tabs.contains_key(other) && !url.is_empty() {
+                        let _ = self.build_tab(other, Some(url), false);
+                    }
+                }
+                self.show(Some(id), split);
+            }
+            "splitRatio" => {
+                if let (Some(s), Some(k)) = (&mut self.split, v["k"].as_f64()) {
+                    s.ratio = k.clamp(0.15, 0.85);
+                    self.relayout();
+                }
             }
             "nav" => {
                 let url = s("url");
@@ -4264,7 +4388,8 @@ impl App {
                         t.wv.focus();
                     }
                 } else if self.build_tab(&id, Some(&url), false).is_ok() && v["show"].as_bool().unwrap_or(true) {
-                    self.show(Some(id));
+                    let split = self.split.clone().filter(|s| s.left == id || s.right == id);
+                    self.show(Some(id), split);
                 }
             }
             "close" => {
@@ -4275,9 +4400,11 @@ impl App {
                 self.pw_sent.remove(&id);
                 self.pw_last.remove(&id);
                 self.vols.remove(&id);
-                if self.shown.as_deref() == Some(&id) {
-                    self.shown = None;
-                    self.comp.set_active_tab(None);
+                if self.on_stage(&id) {
+                    // Fechou uma metade: a outra ocupa o palco até a interface escolher a próxima aba.
+                    let rest = self.split.take().map(|s| if s.left == id { s.right } else { s.left });
+                    self.shown = rest;
+                    self.relayout();
                 }
                 if let Some(tab) = self.tabs.remove(&id) {
                     if self.bdl.borrow().has_tab_active(&id) {
@@ -4302,6 +4429,69 @@ impl App {
                         })));
                     }
                 }
+            }
+            // Miniatura, texto e modo leitura da página: a resposta volta direto para a interface.
+            "thumb" | "askPage" | "reader" => {
+                let Some(tab) = self.tabs.get(&id).filter(|t| !t.sh.access.restricted()) else { return };
+                let (ui, core, what) = (self.ui.webview(), tab.wv.webview(), t.to_string());
+                let post = move |m: Value| unsafe {
+                    let _ = ui.PostWebMessageAsJson(&HSTRING::from(m.to_string()));
+                };
+                unsafe {
+                    match what.as_str() {
+                        "thumb" if self.on_stage(&id) => {
+                            let _ = page::thumb(&core, move |b64| post(json!({"t":"thumb","id":id,"v":b64})));
+                        }
+                        "askPage" => page::read(&core, move |p| post(ai::page_for_chat(&id, &p))),
+                        "reader" => {
+                            let mode = s("mode");
+                            page::reader(&core, &mode.clone(), &v["cfg"], move |r| post(json!({"t":"reader","id":id,"mode":mode,"v":r})));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "backupSave" if !incognito() => {
+                let parts: Vec<String> = v["parts"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
+                let (data, ui, p) = (self.dirs.data.clone(), v["data"].clone(), self.proxy.clone());
+                std::thread::spawn(move || {
+                    let dir = system::downloads_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    let day = ui["day"].as_str().unwrap_or("hoje").chars().filter(|c| c.is_ascii_digit() || *c == '-').collect::<String>();
+                    let to = (1..500).map(|i| dir.join(if i == 1 { format!("Backup do Solas {day}.solas") } else { format!("Backup do Solas {day} ({i}).solas") })).find(|p| !p.exists());
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    let r = to.ok_or("Há backups demais em Downloads.".to_string()).and_then(|to| backup::save(&data, &to, &ui, &parts, env!("CARGO_PKG_VERSION"), now).map(|n| (to, n)));
+                    if let Ok((to, _)) = &r {
+                        let card = json!({ "title": "Backup salvo", "sub": to.file_name().unwrap_or_default().to_string_lossy(), "icon": "check", "clickCmd": "reveal", "clickArg": to.to_string_lossy(), "sound": "star", "ms": 6500 });
+                        let _ = p.send_event(Ev::Toast(card.to_string()));
+                    }
+                    let _ = p.send_event(Ev::Ui(match r {
+                        Ok((to, n)) => json!({"t":"backup","ev":"saved","path":to,"skipped":n}),
+                        Err(e) => json!({"t":"backup","ev":"error","msg":e}),
+                    }));
+                });
+            }
+            "backupPick" if !incognito() => {
+                let p = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let Some(f) = ai::pick_files(&system::downloads_dir().to_string_lossy()).into_iter().next() else { return };
+                    let _ = p.send_event(Ev::Ui(match backup::open(std::path::Path::new(&f)) {
+                        Ok(b) => json!({"t":"backup","ev":"picked","path":f,"info":backup::summary(&b)}),
+                        Err(e) => json!({"t":"backup","ev":"error","msg":e}),
+                    }));
+                });
+            }
+            "backupRestore" if !incognito() => {
+                let parts: Vec<String> = v["parts"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
+                match backup::stage(&self.dirs.data, std::path::Path::new(&s("path")), &parts) {
+                    Ok(()) if install::relaunch(&self.dirs.data, false) => self.request_quit(),
+                    Ok(()) => self.emit(json!({"t":"backup","ev":"staged"})),
+                    Err(e) => self.emit(json!({"t":"backup","ev":"error","msg":e})),
+                }
+            }
+            "accels" => {
+                let set = |k: &str| v[k].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect::<HashSet<_>>();
+                if let Ok(mut a) = ACCELS.write() { *a = Some((set("keys"), set("ui"))); }
             }
             "back" | "fwd" | "reload" | "stop" | "devtools" | "print" => {
                 if let Some(tab) = self.tabs.get(&id) {
@@ -5206,6 +5396,11 @@ fn asset(path: &str) -> Option<(Cow<'static, [u8]>, &'static str)> {
         "settings.js" => include_bytes!("../ui/settings.js"),
         "browse.css" => include_bytes!("../ui/browse.css"),
         "browse.js" => include_bytes!("../ui/browse.js"),
+        "tabs.css" => include_bytes!("../ui/tabs.css"),
+        "tabs.js" => include_bytes!("../ui/tabs.js"),
+        "pages.css" => include_bytes!("../ui/pages.css"),
+        "pages.js" => include_bytes!("../ui/pages.js"),
+        "personal.js" => include_bytes!("../ui/personal.js"),
         "devtools.js" => include_bytes!("../ui/devtools.js"),
         "geo.css" => include_bytes!("../ui/geo.css"),
         "geo.js" => include_bytes!("../ui/geo.js"),
@@ -5416,6 +5611,8 @@ fn main() {
     };
     let start_in_tray = !inc && std::env::args().nth(1).as_deref() == Some("--tray");
     let dirs = Rc::new(Dirs::new());
+    // Antes de ler qualquer dado: a restauração pedida na sessão anterior.
+    let restored = if inc { None } else { backup::apply_pending(&dirs.data) };
     if !inc {
         install::watch_crashes(&dirs.data);
         install::save_pid(&dirs.data);
@@ -5541,6 +5738,12 @@ fn main() {
             let _ = proxy.send_event(Ev::WinActive(on));
         });
     }
+    {
+        let proxy = proxy.clone();
+        comp.set_pane_handler(move |right| {
+            let _ = proxy.send_event(Ev::Pane(right));
+        });
+    }
 
     let geo = Rc::new(RefCell::new(geo::GeoStore::load(dirs.data.join("geo.json"), !inc)));
 
@@ -5549,6 +5752,8 @@ fn main() {
         "session": if inc { Value::Null } else { dirs.read("session") },
         "history": if inc { json!([]) } else { dirs.read("history") },
         "bookmarks": dirs.read("bookmarks"),
+        "restored": match &restored { Some(Ok(m)) => json!({"ok": true, "msg": m}), Some(Err(m)) => json!({"ok": false, "msg": m}), None => Value::Null },
+        "readlater": if inc { json!([]) } else { dirs.read("readlater") },
         "downloads": if inc { json!([]) } else { dirs.read("downloads") },
         "geo": geo.borrow().snapshot(),
         "settings": settings,
@@ -5692,6 +5897,7 @@ fn main() {
             .map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_f64()?.clamp(0.25, 5.0)))).collect())
             .unwrap_or_default(),
         shown: None,
+        split: None,
         insets: [52.0, 88.0, 8.0, 8.0],
         overlay: false,
         fullscreen: false,
@@ -6025,6 +6231,8 @@ fn main() {
                     app.float_show(target, "toast", v["d"].clone(), None);
                 }
                 Ev::Ai(v) => app.emit(v),
+                Ev::Pane(right) => app.pane_focus(right),
+                Ev::Ui(m) => app.emit(m),
                 Ev::WinActive(v) => app.emit(json!({"t":"focus","v":v})),
                 Ev::Pw(v) => app.emit(v),
                 Ev::ImportCookies(list) => {
@@ -6084,7 +6292,7 @@ fn main() {
                 },
                 Ev::Suspended(id, ok) => {
                     let should_resume = if let Some(t) = app.tabs.get(&id) {
-                        let shown_live = app.shown.as_deref() == Some(id.as_str())
+                        let shown_live = app.on_stage(&id)
                             && !app.in_tray
                             && !app.window.is_minimized();
                         ok && (shown_live
@@ -6099,11 +6307,9 @@ fn main() {
                         if let Some(t) = app.tabs.get(&id) {
                             t.sh.suspended.set(true);
                             resume_tab(t);
-                            if app.shown.as_deref() == Some(id.as_str()) && !app.in_tray {
-                                let (l, top, w, h) = app.stage_phys();
-                                t.wv.set_bounds(l, top, w, h);
+                            if app.on_stage(&id) && !app.in_tray {
                                 t.wv.set_visible(true);
-                                app.comp.set_active_tab(Some(&t.wv));
+                                app.relayout();
                             }
                         }
                         app.emit(json!({"t":"suspended","id":id,"v":false}));
@@ -6115,7 +6321,7 @@ fn main() {
                         } else {
                             // não deu (ex.: mídia/WebRTC ativo): reseta contagem sem deixar presa
                             t.sh.suspended.set(false);
-                            if app.shown.as_deref() != Some(id.as_str()) {
+                            if !app.on_stage(&id) {
                                 t.sh.hidden_at.set(Some(Instant::now()));
                             } else if !app.in_tray && !app.window.is_minimized() {
                                 t.wv.set_visible(true);
@@ -6177,7 +6383,7 @@ fn main() {
                     if let TabEv::Url(ref url, _) = e {
                         if access.changed(url) { app.browser_revoke(&id); }
                     }
-                    if access.restricted() && matches!(e, TabEv::Fullscreen(_) | TabEv::CloseReq | TabEv::Pw(..) | TabEv::Addr(..) | TabEv::ExtAdd(_)) {
+                    if access.restricted() && matches!(e, TabEv::Fullscreen(_) | TabEv::CloseReq | TabEv::Pw(..) | TabEv::Addr(..) | TabEv::ExtAdd(_) | TabEv::Menu(..) | TabEv::Reader(_)) {
                         return;
                     }
                     if matches!(e, TabEv::Crashed(_)) {
@@ -6218,7 +6424,7 @@ fn main() {
                             let t = &app.tabs[&id];
                             t.sh.audio.set(v);
                             // o som parou numa aba escondida: a contagem recomeça agora
-                            if !v && app.shown.as_deref() != Some(id.as_str()) {
+                            if !v && !app.on_stage(&id) {
                                 t.sh.hidden_at.set(Some(Instant::now()));
                             }
                             json!({"t":"audio","id":id,"v":v})
@@ -6228,8 +6434,9 @@ fn main() {
                             return;
                         }
                         TabEv::Crashed(k) => {
-                            if app.shown.as_deref() == Some(&id) {
+                            if app.on_stage(&id) {
                                 app.tabs[&id].wv.set_visible(false);
+                                app.split = None;
                                 app.comp.set_active_tab(None);
                             }
                             json!({"t":"crashed","id":id,"kind":k})
@@ -6259,6 +6466,8 @@ fn main() {
                             app.ext_fetch(xid);
                             return;
                         }
+                        TabEv::Menu(act, v) => json!({"t":"pageMenu","id":id,"act":act,"v":v}),
+                        TabEv::Reader(v) => json!({"t":"readerCfg","id":id,"v":v}),
                         TabEv::Pw(m, src) => {
                             app.on_tab_pw(&id, &m, &src);
                             return;

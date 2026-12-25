@@ -490,6 +490,8 @@ impl CompWebView {
 enum Target {
     Ui,
     Tab,
+    /// segunda página da tela dividida (à direita)
+    Split,
     /// webview da gaveta lateral (WhatsApp Web)
     Side,
 }
@@ -512,6 +514,8 @@ struct RouterState {
     hwnd: HWND,
     ui: Option<TargetRef>,
     tab: Option<TargetRef>,
+    split: Option<TargetRef>,
+    split_rect: RECT,
     side: Option<TargetRef>,
     side_rect: RECT,
     /// um painel da moldura está por cima da gaveta: o mouse vai para a UI
@@ -537,6 +541,8 @@ struct RouterState {
     on_ai_drag: Option<Rc<dyn Fn(AiDrag)>>,
     /// Janela ativada/desativada (`WM_ACTIVATE`).
     on_activate: Option<Rc<dyn Fn(bool)>>,
+    /// Clique numa das páginas da tela dividida (`true` = a da direita).
+    on_pane: Option<Rc<dyn Fn(bool)>>,
 }
 
 impl RouterState {
@@ -544,6 +550,7 @@ impl RouterState {
         match t {
             Target::Ui => self.ui.clone(),
             Target::Tab => self.tab.clone(),
+            Target::Split => self.split.clone(),
             Target::Side => self.side.clone(),
         }
     }
@@ -579,16 +586,20 @@ impl RouterState {
             && pt.y >= self.stage_rect.top
             && pt.y < self.stage_rect.bottom
         {
-            Target::Tab
-        } else {
-            Target::Ui
+            return Target::Tab;
         }
+        let s = &self.split_rect;
+        if self.split.is_some() && pt.x >= s.left && pt.x < s.right && pt.y >= s.top && pt.y < s.bottom {
+            return Target::Split;
+        }
+        Target::Ui
     }
 
     fn to_local(&self, t: Target, pt: POINT) -> POINT {
         match t {
             Target::Ui => pt,
             Target::Side => POINT { x: pt.x - self.side_rect.left, y: pt.y - self.side_rect.top },
+            Target::Split => POINT { x: pt.x - self.split_rect.left, y: pt.y - self.split_rect.top },
             Target::Tab => POINT {
                 x: pt.x - self.stage_rect.left,
                 y: pt.y - self.stage_rect.top,
@@ -652,10 +663,13 @@ unsafe extern "system" fn subclass_proc(
         }
 
         WM_MOVE | WM_MOVING => {
-            let (ui, tab, side) = {
+            let (ui, tab, split, side) = {
                 let r = (*rc_ptr).borrow();
-                (r.ui.clone(), r.tab.clone(), r.side.clone())
+                (r.ui.clone(), r.tab.clone(), r.split.clone(), r.side.clone())
             };
+            if let Some(s) = split {
+                let _ = s.ctrl.NotifyParentWindowPositionChanged();
+            }
             if let Some(s) = side {
                 let _ = s.ctrl.NotifyParentWindowPositionChanged();
             }
@@ -790,6 +804,7 @@ unsafe extern "system" fn subclass_proc(
             };
             let vkeys = COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS((wp.0 & 0xFFFF) as i32);
 
+            let mut pane = None;
             let (leave_prev, target_ref, local_pt, need_focus, need_capture, need_release) = {
                 let mut r = (*rc_ptr).borrow_mut();
                 if msg == WM_MOUSEMOVE && !r.tracking_leave {
@@ -828,6 +843,9 @@ unsafe extern "system" fn subclass_proc(
 
                 if is_down {
                     r.captured = Some(t);
+                    if r.split.is_some() && matches!(t, Target::Tab | Target::Split) {
+                        pane = r.on_pane.clone().map(|cb| (cb, t == Target::Split));
+                    }
                     need_capture = GetCapture() != hwnd;
                     if r.focused != t {
                         r.focused = t;
@@ -845,6 +863,9 @@ unsafe extern "system" fn subclass_proc(
                 (leave_prev, r.get(t), local, need_focus, need_capture, need_release)
             };
 
+            if let Some((cb, right)) = pane {
+                cb(right);
+            }
             if let Some(old) = leave_prev {
                 let _ = old.comp.SendMouseInput(
                     COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE,
@@ -1253,6 +1274,9 @@ pub struct CompHost {
     root: ContainerVisual,
     tab_slot: ContainerVisual,
     tab_clip_geom: CompositionRoundedRectangleGeometry,
+    /// segunda página da tela dividida, na mesma camada da aba
+    split_slot: ContainerVisual,
+    split_clip: CompositionRoundedRectangleGeometry,
     blur_slot: ContainerVisual,
     /// um pincel por intensidade (px inteiros)
     blur_brushes: RefCell<HashMap<u32, CompositionBrush>>,
@@ -1297,6 +1321,11 @@ impl CompHost {
         // Camada 3 (topo): moldura HTML transparente — SEMPRE por cima
         let ui_slot = compositor.CreateContainerVisual()?;
 
+        let split_slot = compositor.CreateContainerVisual()?;
+        let split_clip = compositor.CreateRoundedRectangleGeometry()?;
+        let sc: CompositionGeometricClip = compositor.CreateGeometricClipWithGeometry(&split_clip)?;
+        split_slot.SetClip(&sc)?;
+
         let side_slot = compositor.CreateContainerVisual()?;
         let side_clip = compositor.CreateRoundedRectangleGeometry()?;
         let sc: CompositionGeometricClip = compositor.CreateGeometricClipWithGeometry(&side_clip)?;
@@ -1304,6 +1333,7 @@ impl CompHost {
 
         let children = root.Children()?;
         children.InsertAtTop(&tab_slot)?;
+        children.InsertAtTop(&split_slot)?;
         children.InsertAtTop(&blur_slot)?;
         children.InsertAtTop(&ui_slot)?;
         children.InsertAtTop(&side_slot)?;
@@ -1313,6 +1343,8 @@ impl CompHost {
             ui: None,
             tab: None,
             side: None,
+            split: None,
+            split_rect: RECT::default(),
             side_rect: RECT::default(),
             side_below: false,
             side_input: None,
@@ -1330,6 +1362,7 @@ impl CompHost {
             ui_card_rect: None,
             on_ai_drag: None,
             on_activate: None,
+            on_pane: None,
         }));
 
         // Garante CS_DBLCLKS na janela para que duplo clique selecione palavras em páginas.
@@ -1370,6 +1403,8 @@ impl CompHost {
             root,
             tab_slot,
             tab_clip_geom,
+            split_slot,
+            split_clip,
             blur_slot,
             blur_brushes: RefCell::new(HashMap::new()),
             blur_pool: RefCell::new(Vec::new()),
@@ -1589,27 +1624,65 @@ impl CompHost {
 
     /// Conecta a aba ativa na camada de baixo (ou limpa quando estamos na página inicial).
     pub fn set_active_tab(&self, tab: Option<&CompWebView>) {
-        if let Ok(children) = self.tab_slot.Children() {
-            let _ = children.RemoveAll();
-            if let Some(t) = tab {
-                let _ = children.InsertAtTop(&t.visual);
+        self.set_panes(tab, None);
+    }
+
+    /// Página da esquerda (ou única) e, na tela dividida, a da direita. A posição da primeira vem de `set_layout`.
+    pub fn set_panes(&self, tab: Option<&CompWebView>, split: Option<(&CompWebView, (i32, i32, i32, i32), f32)>) {
+        if let Some((_, (l, t, w, h), radius)) = split {
+            let size = Vector2 { X: w.max(1) as f32, Y: h.max(1) as f32 };
+            let _ = self.split_slot.SetOffset(Vector3 { X: l as f32, Y: t as f32, Z: 0.0 });
+            let _ = self.split_slot.SetSize(size);
+            let _ = self.split_clip.SetSize(size);
+            let _ = self.split_clip.SetCornerRadius(Vector2 { X: radius, Y: radius });
+            self.router.borrow_mut().split_rect = RECT { left: l, top: t, right: l + w.max(1), bottom: t + h.max(1) };
+        }
+        let split = split.map(|s| s.0);
+        let same = |cur: &Option<TargetRef>, new: Option<&CompWebView>| match (cur, new) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.ctrl == b.ctrl,
+            _ => false,
+        };
+        {
+            let r = self.router.borrow();
+            if same(&r.tab, tab) && same(&r.split, split) {
+                return;
             }
+        }
+        // Um visual só pode ter um pai: esvazia as duas camadas antes de repor.
+        let (a, b) = (self.tab_slot.Children(), self.split_slot.Children());
+        for c in [&a, &b].into_iter().flatten() {
+            let _ = c.RemoveAll();
+        }
+        if let (Ok(c), Some(t)) = (&a, tab) {
+            t.which.set(Target::Tab);
+            let _ = c.InsertAtTop(&t.visual);
+        }
+        if let (Ok(c), Some(t)) = (&b, split) {
+            t.which.set(Target::Split);
+            let _ = c.InsertAtTop(&t.visual);
         }
         let mut r = self.router.borrow_mut();
         r.tab = tab.map(|t| t.target_ref());
-        if tab.is_none() {
-            if r.hovered == Some(Target::Tab) {
-                r.hovered = Some(Target::Ui);
+        r.split = split.map(|t| t.target_ref());
+        for gone in [(Target::Tab, r.tab.is_none()), (Target::Split, r.split.is_none())].iter().filter(|g| g.1).map(|g| g.0) {
+            if r.hovered == Some(gone) {
+                r.hovered = None;
             }
-            if r.captured == Some(Target::Tab) {
+            if r.captured == Some(gone) {
                 r.captured = None;
             }
-            if r.focused == Target::Tab {
-                r.focused = Target::Ui;
+            if r.focused == gone {
+                r.focused = if gone == Target::Split && r.tab.is_some() { Target::Tab } else { Target::Ui };
             }
         }
         drop(r);
         self.sync_blur_layer();
+    }
+
+    /// Avisa em qual página da tela dividida o usuário clicou (`true` = a da direita).
+    pub fn set_pane_handler(&self, cb: impl Fn(bool) + 'static) {
+        self.router.borrow_mut().on_pane = Some(Rc::new(cb));
     }
 
     /// Só há o que desfocar aqui com uma página ao vivo por baixo da moldura; o resto é HTML (backdrop-filter).
@@ -1749,11 +1822,12 @@ impl CompHost {
             r.overlay = on;
             if on {
                 r.captured = None;
-                let prev = if r.hovered == Some(Target::Tab) {
-                    r.hovered = Some(Target::Ui);
-                    r.tab.clone()
-                } else {
-                    None
+                let prev = match r.hovered {
+                    Some(t @ (Target::Tab | Target::Split)) => {
+                        r.hovered = Some(Target::Ui);
+                        r.get(t)
+                    }
+                    _ => None,
                 };
                 r.focused = Target::Ui;
                 prev

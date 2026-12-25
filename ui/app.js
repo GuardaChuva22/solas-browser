@@ -52,7 +52,7 @@ const I = {
 const DEFAULT_SETTINGS = {
   orientation: 'top', vcollapsed: false, railHidden: false, theme: 'auto', glass: true, material: BOOT.material || 'acrylic',
   sounds: true, volume: 0.55, search: 'google', shield: true, exceptions: [], ultraLight: false,
-  reduceMotion: false, focus: false, asciiBg: true, suspendBg: true, autoEco: true,
+  reduceMotion: false, focus: false, asciiBg: true, tabCards: true, reader: {}, keys: {}, home: {}, suspendBg: true, autoEco: true,
   bgRun: true, trayHinted: false, capPrtSc: true, capSave: true, colorKey: true, dlWatch: true, dlFx: true, dlQ: 1080, autoUpdate: true, siteZoom: {}, suggest: true, bmBar: false, smartScreen: true,
   engines: [
     { k: 'yt', n: 'YouTube', u: 'https://www.youtube.com/results?search_query=%s' },
@@ -97,13 +97,15 @@ function loadSession() {
   for (const [id, t] of Object.entries(raw.tabs || {})) {
     const nid = id.startsWith('t') ? id : 't' + (s.seq++);
     remap[id] = nid;
-    s.tabs[nid] = { id: nid, url: t.url || '', title: t.title || '', fav: t.fav || '', pinned: !!t.pinned, ws: t.ws, vol: normVol(t.vol) };
+    s.tabs[nid] = { id: nid, url: t.url || '', title: t.title || '', fav: t.fav || '', pinned: !!t.pinned, ws: t.ws, vol: normVol(t.vol), group: t.group || undefined };
   }
   for (const w of s.ws) {
     w.tabs = (w.tabs || []).map((i) => remap[i]).filter((i) => s.tabs[i]);
     w.mru = (w.mru || []).map((i) => remap[i]).filter((i) => s.tabs[i]);
     w.active = remap[w.active] && s.tabs[remap[w.active]] ? remap[w.active] : (w.tabs[0] || null);
     for (const i of w.tabs) s.tabs[i].ws = w.id;
+    w.groups = (Array.isArray(w.groups) ? w.groups : []).filter((g) => g && g.id);
+    w.splits = (Array.isArray(w.splits) ? w.splits : []).map((x) => ({ l: remap[x?.l], r: remap[x?.r], k: clamp(+x?.k || 0.5, 0.15, 0.85) })).filter((x) => s.tabs[x.l] && s.tabs[x.r]);
   }
   for (const [id, t] of Object.entries(s.tabs)) if (!s.ws.some((w) => w.id === t.ws)) delete s.tabs[id];
   for (const n of Object.keys(s.tabs).map((i) => +i.slice(1))) if (n >= s.seq) s.seq = n + 1;
@@ -192,12 +194,13 @@ const saveTimers = {};
 function serialize(key) {
   if (key === 'session') {
     const tabs = {};
-    for (const [id, t] of Object.entries(S.tabs)) if (!t.aiPrivate) tabs[id] = { id, url: t.url, title: t.title, fav: t.fav, pinned: t.pinned, ws: t.ws, vol: t.vol };
+    for (const [id, t] of Object.entries(S.tabs)) if (!t.aiPrivate) tabs[id] = { id, url: t.url, title: t.title, fav: t.fav, pinned: t.pinned, ws: t.ws, vol: t.vol, group: t.group };
     const keep = id => !!tabs[id];
-    return { v: 1, seq: S.seq, wseq: S.wseq, activeWs: S.activeWs, ws: S.ws.map((w) => ({ id: w.id, name: w.name, icon: w.icon, aiSpace: w.aiSpace, active: keep(w.active) ? w.active : null, mru: w.mru.filter(keep), tabs: w.tabs.filter(keep) })), tabs, closed: S.closed };
+    return { v: 1, seq: S.seq, wseq: S.wseq, activeWs: S.activeWs, ws: S.ws.map((w) => ({ id: w.id, name: w.name, icon: w.icon, aiSpace: w.aiSpace, groups: w.groups, splits: w.splits, active: keep(w.active) ? w.active : null, mru: w.mru.filter(keep), tabs: w.tabs.filter(keep) })), tabs, closed: S.closed };
   }
   if (key === 'history') return history.slice(0, HIST_MAX);
   if (key === 'bookmarks') return bookmarks;
+  if (key === 'readlater') return readlater;
   if (key === 'settings') return settings;
   if (key === 'downloads') return typeof DownloadsUI !== 'undefined' ? DownloadsUI.serialize() : [];
 }
@@ -555,6 +558,7 @@ function newTab(url = '', { activate = true, after = null, ws = null, silent = f
   const internal = isInternalUrl(url);
   const t = { id, url: url || '', title: internal ? internalTitle(url) : (url ? hostOf(url) : 'Nova aba'), fav: '', pinned: false, ws: w.id, vol: normVol(vol) };
   S.tabs[id] = t;
+  if (after && S.tabs[after]?.group && S.tabs[after].ws === w.id) t.group = S.tabs[after].group;
   let idx = after ? w.tabs.indexOf(after) + 1 : w.tabs.length;
   idx = Math.max(idx, pinnedCount(w));
   if (idx <= 0 || idx > w.tabs.length) idx = after ? w.tabs.length : w.tabs.length;
@@ -571,6 +575,7 @@ function activate_(id, { sound = false } = {}) {
   if (t.ws !== S.activeWs) return switchWs(t.ws, id);
   const ws = curWs();
   if (ws.active !== id && sound) Sound.play('tick');
+  if (ws.active !== id) $('#status').classList.remove('on');
   ws.active = id;
   rt(t).zz = false; // o motor acorda a aba ao mostrá-la
   touchMru(ws, id);
@@ -589,6 +594,7 @@ function closeTab(id, { sound = true } = {}) {
   const t = S.tabs[id]; if (!t) return;
   const ws = wsOf(t);
   rememberClosed(t);
+  Split.drop(id); Thumbs.forget(id); if (TabCard.id === id) TabCard.hide();
   if (rt(t).live) send({ t: 'close', id });
   const pos = ws.tabs.indexOf(id);
   ws.tabs = ws.tabs.filter((x) => x !== id);
@@ -639,12 +645,14 @@ function togglePin(id) {
   const t = S.tabs[id]; const ws = wsOf(t);
   ws.tabs = ws.tabs.filter((x) => x !== id);
   t.pinned = !t.pinned;
+  delete t.group;
   ws.tabs.splice(t.pinned ? pinnedCount(ws) : pinnedCount(ws), 0, id);
   Sound.play('toggle'); render(); save('session');
 }
 
-function moveTabToWs(id, wsId) {
+function moveTabToWs(id, wsId, { quiet = false } = {}) {
   const t = S.tabs[id]; if (!t || t.ws === wsId) return;
+  Split.drop(id); delete t.group;
   revokeBrowser(t);
   const from = wsOf(t), to = S.ws.find((w) => w.id === wsId);
   from.tabs = from.tabs.filter((x) => x !== id);
@@ -657,6 +665,7 @@ function moveTabToWs(id, wsId) {
     if (!from.tabs.length) newTab('', { silent: true });
     else syncStage();
   }
+  if (quiet) return;
   Sound.play('whoosh');
   toast(`Aba movida para ${to.icon} ${to.name}`);
   render(); save('session');
@@ -761,9 +770,17 @@ function syncStage() {
   const entered = isSet && !body.classList.contains('settings-view');
   body.classList.toggle('settings-view', isSet);
   $('#crash').hidden = !(r && r.crashed && !internal);
+  const pair = !t || home || internal || r.crashed ? null : Split.live(t);
+  Split.frame(pair, t);
   let msg;
   if (!t || home || internal || r.crashed) msg = { t: 'show', id: '' };
   else { msg = { t: 'show', id: t.id, url: t.url, vol: t.vol }; r.live = true; }
+  if (pair) {
+    const o = rt(pair.o);
+    msg.split = { l: pair.l, r: pair.r, k: pair.k, url: pair.o.url };
+    if (!o.live) { o.live = true; if (pair.o.vol !== undefined) setTimeout(() => send({ t: 'volume', id: pair.o.id, v: pair.o.vol, keep: true })); }
+    o.zz = false;
+  }
   const key = msg.id + '|' + (msg.url || '');
   if (key !== lastShow || msg.id) { lastShow = key; send(msg); }
   body.classList.toggle('loading', !!(r && r.loading && !home && !internal));
@@ -771,6 +788,7 @@ function syncStage() {
   else { Ascii.pause?.(); }
   if (isDl && typeof DownloadsUI !== 'undefined') DownloadsUI.renderPage();
   if (isSet) entered ? SettingsUI.enter() : SettingsUI.renderPage();
+  Reader.check(t);
   renderAddress();
 }
 
@@ -789,8 +807,8 @@ function buildTabEl(t, vertical) {
   el.addEventListener('pointerdown', (e) => onTabPointerDown(e, el, vertical));
   el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); closeTabAnimated(el.dataset.id, true); } });
   el.addEventListener('contextmenu', (e) => { e.preventDefault(); tabMenu(el.dataset.id, { x: e.clientX, y: e.clientY }); });
-  el.addEventListener('mouseenter', () => { const tt = S.tabs[el.dataset.id]; if (tt && (tt.pinned || vertical && settings.vcollapsed || el.querySelector('.t-title').scrollWidth > el.querySelector('.t-title').clientWidth)) Tip.show(el, tt.title || tt.url, vertical ? 'side' : 'below'); });
-  el.addEventListener('mouseleave', () => Tip.hide());
+  el.addEventListener('mouseenter', () => TabCard.over(el, vertical));
+  el.addEventListener('mouseleave', () => TabCard.hide());
   return el;
 }
 
@@ -799,6 +817,11 @@ function updateTabEl(el, t) {
   const ws = wsOf(t);
   el.classList.toggle('active', ws && ws.active === t.id);
   el.classList.toggle('pinned', !!t.pinned && !el.classList.contains('vtab'));
+  const g = Groups.of(t), sp = Split.of(t.id);
+  if (g) el.dataset.gc = g.color; else delete el.dataset.gc;
+  el.classList.toggle('shut', !!g?.shut && ws.active !== t.id);
+  const near = sp && Math.abs(ws.tabs.indexOf(sp.l) - ws.tabs.indexOf(sp.r)) === 1;
+  el.classList.toggle('sp-l', !!near && sp.l === t.id); el.classList.toggle('sp-r', !!near && sp.r === t.id);
   el.classList.toggle('audible', r.audio && !r.muted);
   const quiet = !!t.url && t.vol !== undefined && !r.managed;
   el.classList.toggle('muted', r.muted || quiet);
@@ -865,6 +888,7 @@ function renderTabs() {
   }
   const list = vertical ? $('#vtab-list') : $('#tabstrip');
   const ws = curWs();
+  Groups.tidy(ws);
   const ids = ws.tabs.filter((i) => S.tabs[i]);
   const keep = new Set(ids);
   for (const [id, el] of tabEls) if (!keep.has(id)) { el.remove(); tabEls.delete(id); }
@@ -872,9 +896,16 @@ function renderTabs() {
   // Abas saindo ficam no lugar enquanto encolhem; não contam na ordem.
   const skip = (n) => { while (n?.classList?.contains('leaving')) n = n.nextSibling; return n; };
   if (ids.some((id) => !tabEls.has(id))) unfreezeTabs();
-  const pins = pinnedCount(ws);
+  const pins = pinnedCount(ws), heads = new Set();
   ids.forEach((id, i) => {
     const t = S.tabs[id];
+    const g = Groups.of(t);
+    if (g && !heads.has(g.id)) {
+      heads.add(g.id);
+      const head = groupEl(ws, g, vertical), at = skip(prev ? prev.nextSibling : list.firstChild);
+      if (at !== head) list.insertBefore(head, at);
+      prev = head;
+    }
     let el = tabEls.get(id);
     const fresh = !el;
     if (fresh) { el = buildTabEl(t, vertical); tabEls.set(id, el); }
@@ -892,6 +923,7 @@ function renderTabs() {
       requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove('entering')));
     }
   });
+  for (const [gid, el] of groupEls) if (!heads.has(gid)) { el.remove(); groupEls.delete(gid); }
   // remove separadores órfãos
   for (const s of $$('.vsep', list)) if (s !== vsep) s.remove();
   if (!vertical) {
@@ -920,7 +952,10 @@ function onTabPointerDown(e, el, vertical) {
   const list = el.parentElement;
   const rect0 = el.getBoundingClientRect();
   const grab = start - (vertical ? rect0.top : rect0.left);
+  TabCard.hide();
+  Thumbs.grab(activeTab());
   activate_(id, { sound: true });
+  let half = null;
   const move = (ev) => {
     const p = vertical ? ev.clientY : ev.clientX;
     if (!dragging) {
@@ -957,6 +992,7 @@ function onTabPointerDown(e, el, vertical) {
     const nat2 = vertical ? el.offsetTop - list.scrollTop + list.getBoundingClientRect().top : el.offsetLeft - list.scrollLeft + list.getBoundingClientRect().left;
     el.style.transform = `translate${vertical ? 'Y' : 'X'}(${pos - nat2}px)`;
     void natural;
+    half = Split.drag(id, ev.clientX, ev.clientY);
     // sobre um espaço?
     const hit = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.ws');
     if (hit !== overWs) { overWs?.classList.remove('drop'); overWs = hit && hit.dataset.id !== S.tabs[id].ws ? hit : null; overWs?.classList.add('drop'); }
@@ -966,8 +1002,10 @@ function onTabPointerDown(e, el, vertical) {
     if (!dragging) return;
     el.classList.remove('dragging');
     el.style.transform = '';
+    if (half) { Split.dropAt(id, half); return; }
     if (overWs) { overWs.classList.remove('drop'); moveTabToWs(id, overWs.dataset.id); return; }
     const ws = curWs();
+    Groups.settle(id, el);
     const order = [...list.children].filter((x) => x.dataset?.id && S.tabs[x.dataset.id]).map((x) => x.dataset.id);
     ws.tabs = order.concat(ws.tabs.filter((x) => !order.includes(x)));
     Sound.play('tick');
@@ -1037,6 +1075,7 @@ function renderAddress() {
   badge.textContent = n > 99 ? '99+' : n;
   badge.classList.toggle('show', false);
   if (typeof GeoUI !== 'undefined') GeoUI.syncButton();
+  Reader.paint(t);
   if (omni.classList.contains('editing')) return;
   const d = $('#o-display');
   if (!t || !t.url) { omni.classList.add('blank'); d.innerHTML = '<span class="ph">Pesquise ou digite um endereço</span>'; return; }
@@ -1113,6 +1152,18 @@ const COMMANDS = [
   { n: 'Novo espaço', i: I.space, run: () => wsDialog() },
   { n: 'Reabrir aba fechada', k: 'Ctrl+Shift+T', i: I.undo, run: reopenClosed },
   { n: 'Fechar aba', k: 'Ctrl+W', i: I.x, run: () => activeTab() && closeTabAnimated(activeTab().id) },
+  { n: 'Dividir a tela / separar', k: 'Ctrl+Shift+E', i: ICONS.columns, run: () => Split.toggle() },
+  { n: 'Agrupar a aba / tirar do grupo', k: 'Ctrl+Shift+G', i: ICONS.folderPlus, run: () => handleCombo(Keys.now('group') || 'ctrl+shift+g') },
+  { n: 'Agrupar as abas por site', i: ICONS.folder, run: () => Groups.bySite() },
+  { n: 'Modo leitura', k: 'F9', i: ICONS.bookOpen, run: () => Reader.toggle() },
+  { n: 'Perguntar à IA sobre esta página', k: 'Ctrl+Shift+Q', i: I.ai, run: () => Page.ask() },
+  { n: 'Resumir esta página com IA', i: I.ai, run: () => Page.ask(activeTab(), 'summary') },
+  { n: 'Guardar em Ler depois', k: 'Ctrl+Shift+L', i: ICONS.bookmark, run: () => activeTab() && Later.add(activeTab().url, activeTab().title, activeTab().fav) },
+  { n: 'Ler depois (abrir a lista)', i: ICONS.bookmark, run: () => Later.panel() },
+  { n: 'Personalizar a página inicial', i: ICONS.image, run: () => Home.panel() },
+  { n: 'Atalhos de teclado', i: ICONS.keyboard, run: () => SettingsUI.open('atalhos') },
+  { n: 'Salvar um backup', i: ICONS.archive, run: () => Backup.panel() },
+  { n: 'Restaurar um backup', i: ICONS.archive, run: () => Backup.pick() },
   { n: 'Histórico', k: 'Ctrl+H', i: I.hist, run: () => historyPanel() },
   { n: 'Favoritos', k: 'Ctrl+Shift+O', i: I.star, run: () => bookmarksPanel() },
   { n: 'Extensões', i: ICONS.puzzle, run: () => ExtUI.panel() },
@@ -1204,6 +1255,7 @@ function updatePalette(event) {
     if (eng) out.push(eng);
     if (!ql.startsWith('@')) out.push(direct ? { kind: 'go', url } : { kind: 'search', q: q.trim() });
     Suggest.ask(q, direct);
+    if (!direct && !ql.startsWith('@') && !BOOT.incognito && /\S\s+\S/.test(q)) out.push({ kind: 'ask', q: q.trim() });
     if (Suggest.q === q.trim()) for (const s of Suggest.list.filter((s) => s.toLowerCase() !== ql).slice(0, 5)) out.push({ kind: 'search', q: s, sug: true });
     const tabs = tabsPool.filter((x) => m(x.title) || m(x.url)).slice(0, 5);
     for (const x of tabs) { out.push({ kind: 'tab', tab: x }); seen.add(x.url); }
@@ -1246,6 +1298,7 @@ function drawPalette() {
     if (it.kind === 'go') { icon = svg(I.globe); title = it.url.replace(/^https:\/\//, ''); tag = 'Abrir'; }
     else if (it.kind === 'eng') { icon = svg(I.search); title = it.q; sub = '— ' + it.e.n; tag = it.e.k; }
     else if (it.kind === 'search') { icon = svg(I.search); title = it.q; sub = it.sug ? '' : '— ' + (SEARCH[settings.search] || SEARCH.google).name; tag = it.sug ? '' : 'Pesquisar'; }
+    else if (it.kind === 'ask') { icon = svg(I.ai); title = it.q; sub = '— perguntar à IA'; tag = 'Área de IA'; }
     else if (it.kind === 'tab') {
       icon = favEl(it.tab.fav, it.tab.url, it.tab.title); title = it.tab.title || hostOf(it.tab.url); sub = hostOf(it.tab.url);
       const w = wsOf(it.tab); tag = w && w.id !== S.activeWs ? `${w.icon} ${w.name}` : 'Ir para a aba';
@@ -1279,11 +1332,12 @@ function choosePalette(it, e = {}) {
   }
   const inNew = e.altKey || e.ctrlKey && e.key === 'Enter';
   const open = (url) => { if (inNew) newTab(url); else go(url); };
-  closeOmni({ instant: true, focusPage: it.kind !== 'cmd' });
+  closeOmni({ instant: true, focusPage: it.kind !== 'cmd' && it.kind !== 'ask' });
   switch (it.kind) {
     case 'go': open(it.url); break;
     case 'search': open(searchUrl(it.q)); break;
     case 'eng': open(engineUrl(it.e, it.q)); break;
+    case 'ask': AiUI.ask({ text: it.q, now: true }); break;
     case 'tab': activate_(it.tab.id, { sound: true }); break;
     case 'bm': open(it.b.u); break;
     case 'hist': open(it.e.u); break;
@@ -1327,30 +1381,28 @@ function renderHome() {
   const now = new Date();
   const hr = now.getHours();
   const greet = hr < 5 ? 'Boa madrugada' : hr < 12 ? 'Bom dia' : hr < 18 ? 'Boa tarde' : 'Boa noite';
-  let tiles = bookmarks.slice(0, 12).map((b) => ({ u: b.u, t: b.t, f: b.f }));
-  if (tiles.length < 4) {
-    const seen = new Set(tiles.map((x) => hostOf(x.u)));
-    const top = [...history].sort((a, b) => (b.n || 1) - (a.n || 1)).filter((e) => { const k = hostOf(e.u); if (seen.has(k) || isSearchUrl(e.u)) return false; seen.add(k); return true; }).slice(0, 8 - tiles.length);
-    tiles = tiles.concat(top.map((e) => ({ u: new URL(e.u).origin, t: hostOf(e.u), f: e.f })));
-  }
+  const tiles = Home.tiles();
   const clock = h('div.h-clock', null, now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }));
-  home.replaceChildren(
+  home.replaceChildren(...[
     Ascii.mount(home),
-    clock,
+    Home.bg(home),
+    Home.get('clock') ? clock : '',
     BOOT.incognito ? h('div.h-inc', null,
       h('div.h-inc-ico', { html: I.incognito }),
       h('div.h-inc-t', null, 'Você está em uma janela anônima'),
       h('div.h-inc-s', null, 'Histórico, cookies, logins e dados de sites somem quando esta janela fechar. Favoritos e downloads salvos continuam. Sites, sua rede e seu provedor ainda podem ver o que você acessa.'))
-      : h('div.h-greet', null, `${greet}.`),
-    h('div.h-search', { onmousedown: (e) => { e.preventDefault(); openOmni(''); } }, svg(I.search), 'Pesquise ou digite um endereço', h('kbd', null, 'Ctrl L')),
+      : Home.get('greet') ? h('div.h-greet', null, Home.get('name') ? `${greet}, ${Home.get('name')}.` : `${greet}.`) : h('div', { style: 'height:28px' }),
+    h('div.h-search', { onmousedown: (e) => { e.preventDefault(); openOmni(''); } }, svg(I.search), 'Pesquise ou digite um endereço', h('kbd', null, Keys.label('Ctrl+L').replace(/\+/g, ' '))),
     tiles.length ? h('div.h-grid', null, tiles.map((x) => h('button.h-tile', { onclick: () => go(x.u), title: x.u },
       h('span.ti', null, favEl(x.f, x.u, x.t)), h('span.tl', null, x.t || hostOf(x.u))))) : '',
-    h('div.h-hint', null,
-      h('span', null, h('kbd', null, 'Ctrl K'), ' comandos'),
+    Home.lists(),
+    Home.get('hints') ? h('div.h-hint', null,
+      h('span', null, h('kbd', null, Keys.label('Ctrl+K').replace(/\+/g, ' ')), ' comandos'),
       h('span', null, h('kbd', null, 'Ctrl Tab'), ' trocar aba'),
       h('span', null, h('kbd', null, 'Alt 1-9'), ' espaços'),
-      h('span', null, h('kbd', null, 'Ctrl B'), ' abas na lateral')),
-  );
+      h('span', null, h('kbd', null, Keys.label('Ctrl+B').replace(/\+/g, ' ')), ' abas na lateral')) : '',
+    BOOT.incognito ? '' : h('button.ib.h-edit', { type: 'button', 'aria-label': 'Personalizar a página inicial', title: 'Personalizar a página inicial', onclick: () => Home.panel() }, svg(ICONS.pencil)),
+  ].filter((x) => x !== ''));
   clearInterval(clockTimer);
   clockTimer = setInterval(() => {
     if (!body.classList.contains('home')) { clearInterval(clockTimer); return; }
@@ -1368,7 +1420,7 @@ function menu(items, anchor, { align = 'left', mode = 'dim' } = {}) {
     if (it === '-') { el.append(h('div.msep')); continue; }
     if (it.el) { el.append(it.el); continue; }
     const mi = h('div.mi' + (it.danger ? '.danger' : ''), { role: 'menuitem', tabindex: '-1' },
-      it.icon ? svg(it.icon) : h('span', { style: 'width:16px' }), h('span', null, it.label), it.key ? h('span.mk', null, it.key) : null);
+      it.icon ? svg(it.icon) : h('span', { style: 'width:16px' }), h('span', null, it.label), it.key && Keys.label(it.key) ? h('span.mk', null, Keys.label(it.key)) : null);
     mi.addEventListener('click', () => { Sound.play('click'); if (it.keep) { it.run(); return; } Pop.hide({ instant: !!it.instant }); setTimeout(() => it.run(), it.instant ? 0 : 10); });
     mi.addEventListener('mousemove', () => { actionable.forEach((x) => x.classList.toggle('sel', x === mi)); });
     actionable.push(mi);
@@ -1399,7 +1451,12 @@ function tabMenu(id, at) {
     t.url && { label: 'Duplicar', icon: I.dup, run: () => newTab(t.url, { after: id }) },
     { label: t.pinned ? 'Desafixar' : 'Fixar aba', icon: I.pin, run: () => togglePin(id) },
     !r.managed && { label: r.muted ? 'Ativar som' : 'Silenciar aba', icon: r.muted ? I.vol : I.mute, run: () => toggleMute(id) },
+    Split.of(id) ? { label: 'Separar a tela dividida', icon: ICONS.columns, run: () => Split.undo(id) }
+      : Split.can(t) && (wsOf(t).active !== id && Split.can(S.tabs[wsOf(t).active]) ? { label: 'Dividir a tela com esta aba', icon: ICONS.columns, run: () => Split.make(wsOf(t).active, id) } : { label: 'Dividir a tela…', icon: ICONS.columns, run: () => Split.pick(t) }),
+    t.group ? { label: 'Tirar do grupo', icon: ICONS.undo, run: () => Groups.remove(id) } : { label: 'Novo grupo com esta aba', icon: ICONS.folderPlus, run: () => Groups.create([id]) },
+    (wsOf(t).groups || []).some((g) => g.id !== t.group) && { label: 'Mover para um grupo…', icon: ICONS.folder, run: () => menu(wsOf(t).groups.filter((g) => g.id !== t.group).map((g) => ({ label: g.name || `Grupo ${GROUP_COLORS[g.color].toLowerCase()}`, icon: ICONS.folder, run: () => Groups.add(id, g.id) })), at) },
     { label: 'Mover para outro espaço…', icon: I.move, run: () => moveMenu(id, at) },
+    /^https?:/.test(t.url || '') && { label: 'Ler depois', icon: ICONS.bookmark, run: () => Later.add(t.url, t.title, t.fav) },
     t.url && { label: 'Copiar endereço', icon: I.copy, run: () => { navigator.clipboard.writeText(t.url); toast('Endereço copiado'); } },
     /^https?:/.test(t.url || '') && { label: 'Guardar nos Documentos', icon: ICONS.book, run: () => send({ t: 'docPage', id }) },
     '-',
@@ -1454,10 +1511,14 @@ function mainMenu() {
     t && t.url && { label: 'Localizar na página', icon: I.find, key: 'Ctrl+F', run: openFind },
     t && t.url && { label: 'Imprimir…', icon: I.print, key: 'Ctrl+P', run: () => send({ t: 'print', id: t.id }) },
     t && /^https?:/.test(t.url) && { label: 'Traduzir para português', icon: I.globe, run: () => translatePage(t) },
+    t && /^https?:/.test(t.url) && { label: 'Modo leitura', icon: ICONS.bookOpen, key: 'F9', run: () => Reader.toggle(t) },
+    t && /^https?:/.test(t.url) && !BOOT.incognito && { label: 'Perguntar à IA sobre a página', icon: I.ai, key: 'Ctrl+Shift+Q', run: () => Page.ask(t) },
+    t && t.url && { label: Split.of(t.id) ? 'Separar a tela dividida' : 'Dividir a tela…', icon: ICONS.columns, key: 'Ctrl+Shift+E', run: () => Split.toggle() },
     t && t.url && { label: 'Vídeo em janela flutuante', icon: I.full, run: () => send({ t: 'pip', id: t.id }) },
     t && t.url && '-',
     { label: 'Histórico', icon: I.hist, key: 'Ctrl+H', run: historyPanel },
     { label: 'Favoritos', icon: I.star, key: 'Ctrl+Shift+O', run: () => bookmarksPanel() },
+    !BOOT.incognito && { label: 'Ler depois', icon: ICONS.bookmark, run: () => Later.panel() },
     !BOOT.incognito && { label: settings.bmBar ? 'Esconder barra de favoritos' : 'Mostrar barra de favoritos', icon: I.star, key: 'Ctrl+Shift+B', run: () => BmBar.toggle() },
     { label: 'Limpar dados…', icon: I.trash, run: clearDataPanel },
     { label: 'Extensões', icon: ICONS.puzzle, run: () => ExtUI.panel() },
@@ -1750,6 +1811,8 @@ function comboOf(e) {
 
 function handleCombo(k) {
   if (Onboarding.isOpen()) return !['f12', 'ctrl+shift+i'].includes(k);
+  k = Keys.resolve(k);
+  if (k === null) return false;
   const t = activeTab();
   if (/^ctrl\+[1-9]$/.test(k)) {
     const ws = curWs(); const n = +k.slice(-1);
@@ -1784,6 +1847,11 @@ function handleCombo(k) {
       }
       if (SettingsUI.visible()) { SettingsUI.focusSearch(); return true; }
       openFind(); return true;
+    case 'ctrl+shift+e': Split.toggle(); return true;
+    case 'ctrl+shift+g': if (t) { if (t.group) Groups.remove(t.id); else Groups.create([t.id]); } return true;
+    case 'f9': Reader.toggle(); return true;
+    case 'ctrl+shift+q': Page.ask(); return true;
+    case 'ctrl+shift+l': if (t) Later.add(t.url, t.title, t.fav); return true;
     case 'ctrl+h': historyPanel(); return true;
     case 'ctrl+shift+o': bookmarksPanel(); return true;
     case 'ctrl+shift+b': BmBar.toggle(); return true;
@@ -1805,6 +1873,7 @@ function handleCombo(k) {
 }
 
 addEventListener('keydown', (e) => {
+  if (Keys.rec) { Keys.capture(e); return; }
   if (UI._dd && UI._dd.key(e)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
   if (Pop.cur && Pop.cur.onKey && Pop.cur.onKey(e)) { e.preventDefault(); return; }
   if (e.key === 'Escape') {
@@ -1842,6 +1911,7 @@ $$('.wc').forEach((b) => b.addEventListener('click', () => { if (b.dataset.a ===
 
 $('#b-back').onclick = () => { const t = activeTab(); t && send({ t: 'back', id: t.id }); };
 $('#b-fwd').onclick = () => { const t = activeTab(); t && send({ t: 'fwd', id: t.id }); };
+$('#b-reader').onclick = () => Reader.toggle();
 $('#b-reload').onclick = () => { const t = activeTab(); if (!t) return; send({ t: rt(t).loading ? 'stop' : 'reload', id: t.id }); };
 $('#b-star').onclick = toggleBookmark;
 $('#b-geo').onclick = () => typeof GeoUI !== 'undefined' && GeoUI.open();
@@ -1936,6 +2006,7 @@ window.solas = {
       case 'loading':
         if (!t) return;
         r.loading = m.v;
+        if (m.v) { r.reading = ''; r.readFor = ''; r.article = false; } else if (isActive) Reader.check(t);
         if (isActive) body.classList.toggle('loading', m.v);
         refreshTab();
         break;
@@ -1968,7 +2039,7 @@ window.solas = {
         if (!t) return;
         r.crashed = true;
         $('#crash-msg').textContent = m.kind === 'hung' ? 'A página parou de responder.' : 'O processo da página foi encerrado.';
-        if (isActive) syncStage();
+        if (isActive || Split.other(activeTab()?.id) === t.id) syncStage();
         if (!t.aiPrivate) Sound.play('error');
         break;
       case 'blocked':
@@ -1997,6 +2068,13 @@ window.solas = {
         settings.siteZoom = z; save('settings');
         break;
       }
+      case 'pane': if (t && t.ws === S.activeWs) activate_(t.id); break;
+      case 'thumb': Thumbs.put(m.id, m.v); break;
+      case 'pageMenu': if (t) Page.menu(t, m.act, m.v); break;
+      case 'pageText': Page.text(m); break;
+      case 'reader': if (t) Reader.recv(t, m); break;
+      case 'readerCfg': if (t) Reader.cfg(t, m.v); break;
+      case 'backup': Backup.recv(m); break;
       case 'closeReq':
         if (t) closeTabAnimated(t.id);
         break;
@@ -2004,7 +2082,7 @@ window.solas = {
         const opener = S.tabs[m.opener];
         const wsId = opener ? opener.ws : S.activeWs;
         const w = S.ws.find((x) => x.id === wsId);
-        const nt = { id: m.id, url: m.url || '', title: hostOf(m.url || ''), fav: '', pinned: false, ws: wsId };
+        const nt = { id: m.id, url: m.url || '', title: hostOf(m.url || ''), fav: '', pinned: false, ws: wsId, group: opener && !opener.pinned ? opener.group : undefined };
         S.tabs[m.id] = nt; rt(nt).live = true; rt(nt).loading = true;
         const idx = opener ? w.tabs.indexOf(opener.id) + 1 : w.tabs.length;
         w.tabs.splice(Math.max(idx, pinnedCount(w)), 0, m.id);
@@ -2094,4 +2172,6 @@ if (typeof WhatsappUI !== 'undefined') WhatsappUI.init();
 if (typeof AiUI !== 'undefined') AiUI.init();
 if (typeof DownloadsUI !== 'undefined') DownloadsUI.init();
 ExtUI.init();
+Keys.sync();
 Onboarding.init();
+if (BOOT.restored) setTimeout(() => { toast(BOOT.restored.msg); Sound.play(BOOT.restored.ok ? 'star' : 'error'); }, 900);

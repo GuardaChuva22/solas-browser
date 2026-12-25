@@ -2936,9 +2936,9 @@ void main() {
     refs.searchFilter.title = filter === 'all' ? 'Filtrar conversas' : 'Filtro ativo · ' + refs.searchFilter.querySelector('.sel-v').textContent;
     refs.searchFilter.setAttribute('aria-label', refs.searchFilter.title);
     refs.searchInput.placeholder = filter === 'all' ? 'Buscar…' : refs.searchFilter.querySelector('.sel-v').textContent;
+    const inside = filter === 'all' ? Chat.hitsSection() : null;
     refs.searchCount.textContent = AI.searchOpen && q ? String(total + (inside ? Chat.hits().length : 0)) : '';
     refs.searchCount.setAttribute('aria-label', total === 1 ? '1 resultado' : total + ' resultados');
-    const inside = filter === 'all' ? Chat.hitsSection() : null;
     if (q && !total && filter === 'all' && Chat.pending()) { L.append(h('div.ai-set-loading', null, h('span.ai-spinner'))); return; }
     if (q && !total && !inside) {
       L.append(UI.empty('Nenhum resultado'), UI.button('Limpar filtros', {
@@ -3138,6 +3138,8 @@ void main() {
         skills: ['Skills', count((AI.skills || []).filter((x) => x.enabled).length, 'ativa', 'ativas')],
         connections: ['Conexões', count(AI.connections.filter((c) => c.connected && c.enabled && !isGoogleApp(c)).length, 'ativa', 'ativas')],
         work: ['Quadro', ''],
+        library: ['Biblioteca', ''],
+        compare: ['Comparar modelos', ''],
         docs: ['Documentos', count(Docs.count(), 'guardado', 'guardados')],
         settings: ['Configurações da IA', ''],
         server: ['Servidor', ''],
@@ -10735,8 +10737,7 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
       for (const sk of proj) out.push({ type: 'skill', group: 'project', groupLabel: 'Skills deste projeto', item: sk });
       for (const sk of active) out.push({ type: 'skill', group: 'active', groupLabel: 'Skills ativas', item: sk });
       const saved = Chat.matchPrompts(q);
-      for (const p of q ? saved : saved.slice(0, 4)) out.unshift({ type: 'prompt', group: 'prompts', groupLabel: 'Seus prompts', item: p });
-      out.sort((a, b) => (b.type === 'prompt') - (a.type === 'prompt'));
+      out.unshift(...(q ? saved : saved.slice(0, 4)).map((p) => ({ type: 'prompt', group: 'prompts', groupLabel: 'Seus prompts', item: p })));
       for (const sk of paused) out.push({ type: 'skill', group: 'paused', groupLabel: 'Pausadas · clique para ativar', item: sk });
     }
     return out;
@@ -12559,6 +12560,21 @@ Entregar pesquisa estruturada, verificada e orientada a decisão.
     init, toggle, open, close, recv, syncLayoutVars, handleEscape, openSearch,
     isOpen: () => AI.open,
     go: (view, tab) => { open(); setView(view); if (tab) Chat.enter(tab); },
+    /** Conversa nova com texto e arquivo prontos; `now` envia assim que o anexo termina de subir. */
+    ask({ file = null, text = '', now = false } = {}) {
+      open(); startNewChat();
+      if (file) stageDroppedFile(file);
+      if (text) { setComposerText(text); syncInputEmptyClass(); updateSendButtonState(); saveDraftSoon(); }
+      placeCaretAtEnd(refs.input);
+      if (!now) return;
+      const t0 = Date.now();
+      const go = () => {
+        if (AI.activeConvId || AI.view !== 'chat') return;
+        if (AI.pendingAttachments.some((a) => a.uploading) || !composerReady()) { if (Date.now() - t0 < 12000) setTimeout(go, 120); return; }
+        handleSubmit();
+      };
+      setTimeout(go, 60);
+    },
     isFloatingOpen: () => AI.open && !isDocked(),
     isDockedOpen: () => AI.open && isDocked(),
     isLightboxOpen: () => !!AI.lightbox,

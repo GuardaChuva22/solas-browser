@@ -1,0 +1,39 @@
+/* ───────── ler depois ───────── */
+.rl-top { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
+.rl-top .field { flex: 1; }
+.rl-list { max-height: min(460px, 56vh); overflow: auto; }
+.rl-it { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 6px 6px 6px 10px; border-radius: 10px; }
+.rl-it:hover { background: var(--hover); }
+.rl-x { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.rl-x b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rl-x span { color: var(--text3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rl-it .ib { opacity: 0; transition: opacity .12s; }
+.rl-it:hover .ib, .rl-it:focus-within .ib { opacity: 1; }
+#b-reader.on { color: var(--accent); }
+
+/* ───────── atalhos ───────── */
+.ks-btn { display: inline-flex; align-items: center; justify-content: flex-end; min-width: 132px; min-height: 30px; padding: 3px 8px; border-radius: 9px; border: 1px solid transparent; transition: background-color .15s var(--ease), border-color .15s; }
+.ks-btn:hover { background: var(--hover); }
+.ks-btn.rec { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--text2); font-size: 12px; justify-content: center; }
+.ks-btn .none { color: var(--text3); font-size: 12px; }
+.ks { display: inline-flex; align-items: center; gap: 2px; }
+
+/* ───────── backup ───────── */
+.bk-info { display: grid; gap: 2px; padding: 10px 12px; border-radius: 10px; background: var(--field); margin-bottom: 8px; }
+.bk-info b { font-weight: 600; } .bk-info span { color: var(--text2); font-size: 12px; }
+
+/* ───────── página inicial ───────── */
+#home .h-bg { position: absolute; inset: 0; z-index: 0; background: center / cover no-repeat; animation: ascii-in .5s var(--ease); }
+#home .h-bg::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0, 0, 0, .42), rgba(0, 0, 0, .28) 45%, rgba(0, 0, 0, .5)); }
+#home.has-img { --text: #fff; --text2: rgba(255, 255, 255, .86); --text3: rgba(255, 255, 255, .72); --hover: rgba(255, 255, 255, .14); --field: rgba(255, 255, 255, .1); --glass: rgba(24, 24, 26, .5); --line: rgba(255, 255, 255, .14); --line-strong: rgba(255, 255, 255, .22); --plate: linear-gradient(180deg, #333, #262626); color: var(--text); }
+.h-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 24px; width: min(720px, 90%); margin-top: 34px; animation: rise .75s var(--ease); }
+.h-col h3 { margin: 0 0 6px 10px; font-size: 12px; font-weight: 600; color: var(--text2); }
+.h-line { display: flex; align-items: center; gap: 10px; width: 100%; height: 34px; padding: 0 10px; border-radius: 9px; text-align: left; }
+.h-line:hover { background: var(--hover); }
+.h-line span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h-more { margin: 2px 0 0 10px; color: var(--text3); font-size: 12px; } .h-more:hover { color: var(--text); }
+.h-edit { position: absolute !important; right: 14px; bottom: 14px; opacity: .6; transition: opacity .15s; }
+.h-edit:hover, .h-edit:focus-visible { opacity: 1; }
+.hb-pick { display: flex; gap: 8px; align-items: center; }
+#layers > .tab-card { pointer-events: none; }
+#b-reader[hidden] { display: none; }

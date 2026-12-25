@@ -284,7 +284,7 @@ fn full(base: &Path, id: &str) -> Value {
 // ───────────────────────────── entradas ─────────────────────────────
 
 /// Banco e login não entram: nem inteiros, nem pela metade.
-fn private_site(url: &str) -> bool {
+pub(crate) fn private_site(url: &str) -> bool {
     const BANKS: &[&str] = &["nubank", "itau", "bradesco", "santander", "bb.com.br", "bancobrasil", "caixa.gov", "bancointer", "inter.co", "c6bank", "btgpactual", "sicoob", "sicredi", "banrisul", "safra", "picpay", "mercadopago", "pagbank", "pagseguro", "paypal", "wise.com", "neon.com", "banco", "bank", "binance", "meupluggy"];
     let Ok(u) = url::Url::parse(url) else { return false };
     let host = u.host_str().unwrap_or("").to_lowercase();
@@ -586,4 +586,23 @@ fn export(d: &Doc) -> Result<String, String> {
     let to = (1..500).map(|i| dir.join(if i == 1 { format!("{name}.{ext}") } else { format!("{name} ({i}).{ext}") })).find(|p| !p.exists()).ok_or("Muitos arquivos com esse nome em Downloads.")?;
     if d.file.is_empty() { std::fs::write(&to, &d.body).map_err(|e| e.to_string())?; } else { std::fs::copy(&d.file, &to).map_err(|e| e.to_string())?; }
     Ok(to.to_string_lossy().into_owned())
+}
+
+/// Texto da página aberta para a conversa. Banco e tela de login ficam de fora; segredos saem mascarados.
+pub(crate) fn page_for_chat(id: &str, p: &Value) -> Value {
+    let s = |k: &str| p[k].as_str().unwrap_or("");
+    let err = if private_site(s("url")) || p["login"].as_bool() == Some(true) {
+        "Página de banco ou de login: o texto dela não vai para a IA."
+    } else if s("body").trim().is_empty() {
+        "Não achei texto nesta página."
+    } else { "" };
+    let body = if err.is_empty() { hide_secrets(s("body").trim()).chars().take(200_000).collect() } else { String::new() };
+    json!({ "t": "pageText", "id": id, "title": s("title"), "url": s("url"), "body": body, "err": err })
+}
+
+#[test]
+fn page_text_keeps_banks_and_logins_out() {
+    let p = |u: &str, login: bool| page_for_chat("t1", &json!({"url": u, "title": "T", "body": " texto ", "login": login}));
+    assert_eq!(p("https://exemplo.com/a", false)["body"], "texto");
+    assert!(p("https://www.nubank.com.br/x", false)["body"] == "" && p("https://exemplo.com", true)["err"] != "");
 }

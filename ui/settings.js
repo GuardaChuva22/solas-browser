@@ -63,6 +63,8 @@ const SettingsUI = (() => {
         toggle('bgRun', 'Continuar na bandeja ao fechar', 'O que está tocando segue tocando e a captura fica à mão', {}, 'segundo plano'),
       ] },
       { title: 'Seus dados', rows: [
+        link('Backup', 'Um arquivo com favoritos, abas, configurações e a Área de IA, sem senhas', 'Salvar…', () => Backup.panel(), 'exportar cópia segurança'),
+        link('Restaurar um backup', 'Traz de volta o que estiver faltando', 'Escolher arquivo…', () => Backup.pick(), 'importar recuperar'),
         link('Importar de outro navegador', 'Favoritos, histórico, senhas, abas, endereços e extensões', 'Importar', () => ImportUI.panel(), 'chrome brave edge firefox migrar'),
         link('Limpar dados de navegação', 'Histórico, cookies e cache, por período', 'Limpar…', () => clearDataPanel(), 'apagar privacidade'),
       ] },
@@ -78,16 +80,24 @@ const SettingsUI = (() => {
       { title: 'Layout', rows: [
         seg('orientation', 'Posição das abas', 'Vale para todos os espaços', [['top', 'No topo'], ['side', 'Na lateral']], look, 'vertical horizontal'),
         row('Barra de espaços', 'Mostra os espaços na lateral esquerda', UI.toggle(!settings.railHidden, (v) => put('railHidden', !v, look)), 'lateral'),
+        toggle('tabCards', 'Prévia ao passar o mouse nas abas', 'Mostra uma miniatura da página', {}, 'cartão miniatura'),
         toggle('bmBar', 'Barra de favoritos', 'Abaixo do endereço · Ctrl+Shift+B', { after: () => layout() }),
       ] },
+      { title: 'Página inicial', rows: [
+        link('Personalizar a página inicial', 'Fundo, saudação, atalhos de sites e listas', 'Personalizar', () => Home.panel(), 'fundo imagem papel de parede relógio nome ascii'),
+      ] },
       { title: 'Movimento', rows: [
-        toggle('asciiBg', 'Fundo animado na página inicial', 'Arte ASCII que reage ao mouse · pausa fora da página inicial', look),
         row('Reduzir movimento', 'Corta as animações da interface', UI.toggle(settings.reduceMotion, (v) => put('reduceMotion', v, look)), 'acessibilidade animação'),
       ] },
       { title: 'Som', rows: [
         toggle('sounds', 'Sons da interface', 'Cliques, abas e transições', {}, 'áudio'),
         when(() => settings.sounds, row('Volume', null, UI.slider({ min: 0, max: 1, step: 0.05, value: settings.volume, label: 'Volume', onInput: (v) => put('volume', v), onChange: () => Sound.play('star') }), 'som áudio')),
       ] },
+    ] },
+
+    { id: 'atalhos', name: 'Atalhos de teclado', icon: ICONS.keyboard, groups: () => [
+      ...Keys.groups(row),
+      { title: 'Todos', rows: [link('Atalhos originais', 'Desfaz todas as trocas desta página', 'Restaurar', () => Keys.reset(), 'padrão')] },
     ] },
 
     { id: 'senhas', name: 'Senhas e preenchimento', icon: ICONS.lock, groups: () => [
@@ -219,7 +229,7 @@ const SettingsUI = (() => {
   // Tudo que a página mostra e que também muda fora dela (menus, atalhos, Rust).
   const KEYS = ['theme', 'material', 'orientation', 'railHidden', 'asciiBg', 'reduceMotion', 'sounds', 'volume', 'search', 'shield', 'bgRun',
     'capPrtSc', 'capSave', 'colorKey', 'dlWatch', 'dlQ', 'dlFx', 'pwOffer', 'pwFill', 'pwAuto', 'dcTheme', 'dcAutoConnect', 'waAutoConnect',
-    'suspendBg', 'autoEco', 'ultraLight', 'autoUpdate', 'suggest', 'bmBar', 'smartScreen'];
+    'suspendBg', 'autoEco', 'ultraLight', 'autoUpdate', 'suggest', 'bmBar', 'smartScreen', 'tabCards', 'keys'];
   const signature = () => JSON.stringify([KEYS.map((k) => settings[k]), shieldReady, sysStatus.autostart, sysStatus.prt, sysStatus.defaultBrowser]);
 
   const fold = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -286,7 +296,7 @@ const SettingsUI = (() => {
   }
 
   return {
-    open, renderPage,
+    open, renderPage, redraw: () => draw(),
     /* a página entrou na tela: o navegador padrão pode ter mudado no Windows */
     enter() { send({ t: 'defaultBrowser' }); renderPage(); },
     /* algo mudou fora da página */

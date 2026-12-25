@@ -32,6 +32,7 @@ const createAiChat = (d) => {
   const hits = () => (C.q.length >= 3 && C.hits?.q === C.q ? C.hits.hits : []);
   const pending = () => C.q.length >= 3 && C.hits?.q !== C.q;
 
+  const bare = (t) => String(t || '').replace(/\*\*|__|`/g, '');
   function hitsSection() {
     const l = hits();
     if (!l.length) return null;
@@ -39,7 +40,7 @@ const createAiChat = (d) => {
       h('div.ai-sec-hd', null, h('span.ai-sec-lbl', null, 'Nas mensagens')),
       ...l.map((x) => h('button.ai-hit', { type: 'button', title: x.title, onclick: () => openAt(x.convId, x.msgId) },
         h('span.ai-hit-top', null, provIcon(x.provider), h('b', null, x.title || 'Nova conversa'), x.count > 1 ? h('small', null, String(x.count)) : null),
-        h('span.ai-hit-txt', null, x.text[0], h('mark', null, x.text[1]), x.text[2]))));
+        h('span.ai-hit-txt', null, bare(x.text[0]), h('mark', null, x.text[1]), bare(x.text[2])))));
   }
 
   /** Abre a conversa e para na mensagem. */
@@ -361,7 +362,7 @@ const createAiChat = (d) => {
     const ta = d.fmArea({ value: c.text, placeholder: 'O que você quer perguntar a todos?', cls: '.cp-ask', onInput: (v) => { c.text = v; } });
     ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy) runCompare(); } });
     const add = h('button.cp-side.add', { type: 'button', onclick: () => pick(-1, add) }, svg(ICONS.plus), h('span', null, 'Modelo'));
-    inner.replaceChildren(
+    inner.replaceChildren(...[
       h('div.ai-conn-head', null, h('div.ai-conn-head-txt', null, h('h1', null, 'Comparar modelos'),
         h('p', null, 'A mesma pergunta para até quatro modelos ao mesmo tempo. Eles só leem, não mudam arquivos, e cada um gasta a cota da própria assinatura.'))),
       h('div.cp-form', null, ta, h('div.cp-bar', null,
@@ -371,7 +372,7 @@ const createAiChat = (d) => {
         c.sides.length < 4 && !busy ? add : null, h('span.cp-gap'),
         busy ? UI.button('Parar', { icon: ICONS.stopSquare, onClick: () => { for (const r of c.runs) if (!r.done) aiSend('stopTurn', { convId: r.id }); } })
           : UI.button(c.runs.length ? 'Comparar de novo' : 'Comparar', { variant: 'primary', onClick: runCompare }))),
-      c.runs.length ? h('div.cp-cols', { style: `--n:${c.runs.length}` }, ...c.runs.map((r) => { r.el = h('article.cp-col'); paintRun(r); return r.el; })) : null);
+      c.runs.length ? h('div.cp-cols', { style: `--n:${c.runs.length}` }, ...c.runs.map((r) => { r.el = h('article.cp-col'); paintRun(r); return r.el; })) : null].filter(Boolean));
     if (!c.runs.length) setTimeout(() => ta.focus(), 40);
   }
 
@@ -381,13 +382,13 @@ const createAiChat = (d) => {
     const m = r.msg, md = h('div.ai-md');
     if (m?.content) { md.innerHTML = d.renderMarkdown(m.content); if (r.done) d.wireMarkdown(md); }
     const top = r.el.querySelector('.cp-out')?.scrollTop || 0;
-    r.el.replaceChildren(
+    r.el.replaceChildren(...[
       h('header', null, provIcon(d.findAccount(r.accountId)?.provider), h('b', null, modelName(r.accountId, r.model)),
         r.done ? h('small', null, r.err ? 'Falhou' : [m?.durationMs ? d.fmtWorked(m.durationMs) : '', m?.tokensOut ? `${compact(m.tokensOut)} tokens` : ''].filter(Boolean).join(' · ')) : h('span.ai-spinner', { role: 'img', 'aria-label': 'Respondendo' })),
       h('div.cp-out', { tabindex: '0' }, m?.content ? md : r.err ? h('div.ai-err-box', null, r.err) : h('span.cp-wait', null, m?.tools?.length ? 'Pesquisando…' : 'Pensando…')),
       r.done && m?.content && !r.err ? h('footer', null,
         UI.button('Continuar com este', { size: 'sm', variant: 'primary', onClick: () => aiSend('convFork', { convId: r.id, msgId: '' }) }),
-        act(ICONS.copy, 'Copiar resposta', () => { navigator.clipboard?.writeText(m.content); toast('Copiado'); })) : null);
+        act(ICONS.copy, 'Copiar resposta', () => { navigator.clipboard?.writeText(m.content); toast('Copiado'); })) : null].filter(Boolean));
     const out = r.el.querySelector('.cp-out');
     if (out) out.scrollTop = top;
   }
