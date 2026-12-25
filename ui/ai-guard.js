@@ -81,22 +81,33 @@ const createAiGuard = (d) => {
     );
   }
 
-  /** Cartões que nasceram na execução desta mensagem (ou nesta conversa, embaixo da última resposta). */
+  /** A resposta a que o cartão pertence: o que espera decisão fica na última; o resolvido, naquela em que foi resolvido. */
+  function owner(a) {
+    const l = (AI.activeConv?.messages || []).filter((m) => m.role === 'assistant' && !m.origin);
+    if (a.status === 'pending' || a.status === 'running') return l.at(-1)?.id;
+    const at = a.status === 'expired' ? a.createdAt : a.decidedAt || a.createdAt;
+    return l.findLast((m) => m.ts <= at)?.id;
+  }
+  /** Cartões que nasceram na execução desta mensagem ou que pertencem a ela nesta conversa. */
   function slotCards(msg) {
     const conv = msg.origin?.convId || (msg.origin ? '' : AI.activeConvId);
     if (!conv || !G.data) return [];
-    if (!msg.origin && [...(AI.activeConv?.messages || [])].reverse().find((m) => m.role === 'assistant')?.id !== msg.id) return [];
-    return G.data.approvals.filter((a) => a.convId === conv && a.status !== 'auto').sort((x, y) => x.createdAt - y.createdAt);
+    return G.data.approvals.filter((a) => a.convId === conv && a.status !== 'auto' && (msg.origin || owner(a) === msg.id)).sort((x, y) => x.createdAt - y.createdAt);
   }
   function inline(msg) {
     if (!G.data && !G.asked) { G.asked = true; aiSend('guardGet'); }
     const el = h('div.gd-slot');
-    el._fill = () => {
+    el._fill = (soft) => {
+      const l = slotCards(msg), key = l.map((a) => a.id + a.status).join();
+      if (soft && key === el._key) return;
       // Quem está digitando num cartão não pode perder o texto por causa de um evento.
       if (el.contains(document.activeElement) && /TEXTAREA|INPUT/.test(document.activeElement.tagName)) return;
-      el.replaceChildren(...slotCards(msg).map(card));
+      el._key = key;
+      el.replaceChildren(...l.map(card));
     };
     el._fill();
+    // Chegou resposta nova: o cartão à espera desce para ela e sai da anterior.
+    queueMicrotask(() => { for (const x of document.querySelectorAll('.gd-slot')) x._fill?.(true); });
     return el;
   }
 
