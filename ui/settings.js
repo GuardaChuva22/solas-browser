@@ -131,6 +131,7 @@ const SettingsUI = (() => {
       { title: 'Arquivos', rows: [
         link('Gerenciador de downloads', 'Tudo o que você baixou no Solas', 'Abrir', () => DownloadsUI.openManager()),
         link('Pasta de downloads', null, 'Abrir pasta', () => send({ t: 'dlFolder' })),
+        link('Velocidade, torrents e pastas', 'Acelerador, limites, fila, magnets do Windows', 'Ajustar', () => DlPage.settings(), 'torrent magnet acelerador conexões limite velocidade semear pasta por tipo'),
       ] },
       { title: 'Vídeos de links copiados', note: 'Se o post pedir login, entre no site pelo Solas uma vez: o download usa a sua sessão daqui.', rows: [
         toggle('dlWatch', 'Oferecer download ao copiar um link', 'YouTube, X, Instagram, TikTok, Facebook, Reddit, Twitch e outros', { now: true }, 'pinterest vimeo threads bluesky vídeo'),

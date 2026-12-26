@@ -92,7 +92,10 @@ pub fn file_size_if_ready(path: &str) -> Option<u64> {
         return None;
     }
     let md = std::fs::metadata(path).ok()?;
-    if md.is_file() {
+    // Torrent com vários arquivos é uma pasta: basta ela estar lá.
+    if md.is_dir() {
+        Some(0)
+    } else if md.is_file() {
         Some(md.len())
     } else {
         None
@@ -173,6 +176,8 @@ pub struct ActiveDownload {
     pub last_total: i64,
     pub last_reason: String,
     pub last_can_resume: bool,
+    /// o acelerador assumiu: este fica pausado, calado, até ele confirmar ou devolver
+    pub taken: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -283,6 +288,9 @@ impl DownloadRegistry {
 
         for id in ids {
             let Some(entry) = self.active.get_mut(&id) else { continue };
+            if entry.taken {
+                continue;
+            }
             let snap = match inspect_op(&entry.op, &entry.path, &entry.url) {
                 Some(s) => s,
                 None => {
@@ -372,7 +380,7 @@ impl DownloadRegistry {
     }
 
     pub unsafe fn apply_state_event(&mut self, id: &str) -> (Option<Value>, Option<String>) {
-        let Some(entry) = self.active.get_mut(id) else {
+        let Some(entry) = self.active.get_mut(id).filter(|e| !e.taken) else {
             return (None, None);
         };
         let Some(snap) = inspect_op(&entry.op, &entry.path, &entry.url) else {
@@ -421,7 +429,7 @@ impl DownloadRegistry {
     /// Snapshot de todos os downloads realmente ativos agora (para sincronizar UI no boot/reload).
     pub unsafe fn live_snapshots(&mut self) -> Vec<Value> {
         let mut out = Vec::new();
-        for (id, entry) in &mut self.active {
+        for (id, entry) in self.active.iter_mut().filter(|(_, e)| !e.taken) {
             if let Some(snap) = inspect_op(&entry.op, &entry.path, &entry.url) {
                 entry.last_state = snap.state.to_string();
                 entry.last_recv = snap.received;
@@ -599,10 +607,10 @@ pub fn reconcile_disk(items: Vec<ReconcileInput>, active_ids: HashSet<String>) -
                 }));
             }
         } else if it.state == "completed" {
-            let ok = !it.path.is_empty() && Path::new(&it.path).is_file();
+            let ok = !it.path.is_empty() && Path::new(&it.path).exists();
             exists_map.insert(it.id.clone(), Value::Bool(ok));
             if ok && (it.total <= 0 || it.received <= 0) {
-                if let Ok(md) = std::fs::metadata(&it.path) {
+                if let Some(md) = std::fs::metadata(&it.path).ok().filter(|m| m.is_file()) {
                     let sz = md.len() as i64;
                     if sz > 0 {
                         updates.push(json!({

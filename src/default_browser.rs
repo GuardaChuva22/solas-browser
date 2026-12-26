@@ -94,8 +94,11 @@ fn target(raw: &str) -> Option<String> {
     }
     let path = Path::new(raw);
     if path.is_absolute() {
-        let ext = path.extension()?.to_str()?;
-        if !matches!(ext.to_ascii_lowercase().as_str(), "html" | "htm")
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        if ext == "torrent" && !raw.starts_with(['\\', '/']) && path.is_file() {
+            return Some(raw.into());
+        }
+        if !matches!(ext.as_str(), "html" | "htm")
             || raw.starts_with(['\\', '/'])
             || !path.is_file()
         {
@@ -103,8 +106,63 @@ fn target(raw: &str) -> Option<String> {
         }
         return url::Url::from_file_path(path).ok().map(Into::into);
     }
+    if crate::torrents::is_magnet(raw) {
+        return Some(raw.into());
+    }
     let url = url::Url::parse(raw).ok()?;
     (matches!(url.scheme(), "http" | "https") && url.has_host()).then(|| url.into())
+}
+
+const TORRENT: &str = "SolasTorrent";
+const MAGNET_CMD: &str = r"Software\Classes\magnet\shell\open\command";
+
+fn read(path: &str) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    let mut len = std::mem::size_of_val(&buf) as u32;
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(path), PCWSTR::null(), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len)) }.ok().ok()?;
+    Some(String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())]))
+}
+
+/// Links magnet e arquivos .torrent abrem no Solas (só para este usuário, só quando ele pede).
+pub fn register_torrents() -> windows::core::Result<()> {
+    let exe = std::env::current_exe().map_err(|_| windows::core::Error::from_thread())?;
+    let quoted = format!(r#""{}""#, exe.display());
+    let (icon, open) = (format!("{quoted},0"), format!(r#"{quoted} --open "%1""#));
+    // Guarda quem cuidava dos .torrent, para devolver se a pessoa desligar.
+    let before = read(r"Software\Classes\.torrent").filter(|p| p != TORRENT).unwrap_or_default();
+    let class = format!(r"Software\Classes\{TORRENT}");
+    set(&class, "", "Arquivo torrent")?;
+    if !before.is_empty() {
+        set(&format!(r"{class}\Antes"), "", &before)?;
+    }
+    if let Some(m) = read(MAGNET_CMD).filter(|m| !m.eq_ignore_ascii_case(&open)) {
+        set(&format!(r"{class}\AntesMagnet"), "", &m)?;
+    }
+    set(&format!(r"{class}\DefaultIcon"), "", &icon)?;
+    set(&format!(r"{class}\shell\open\command"), "", &open)?;
+    set(r"Software\Classes\.torrent", "", TORRENT)?;
+    set(r"Software\Classes\magnet", "", "Link magnet")?;
+    set(r"Software\Classes\magnet", "URL Protocol", "")?;
+    set(MAGNET_CMD, "", &open)?;
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+    Ok(())
+}
+
+pub fn unregister_torrents() -> windows::core::Result<()> {
+    let class = format!(r"Software\Classes\{TORRENT}");
+    set(r"Software\Classes\.torrent", "", &read(&format!(r"{class}\Antes")).unwrap_or_default())?;
+    match read(&format!(r"{class}\AntesMagnet")) {
+        Some(cmd) => set(MAGNET_CMD, "", &cmd)?,
+        None => unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(r"Software\Classes\magnet")) }.ok()?,
+    }
+    let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(class)) };
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+    Ok(())
+}
+
+pub fn torrents_ours() -> bool {
+    let exe = std::env::current_exe().map(|e| e.display().to_string().to_lowercase()).unwrap_or_default();
+    !exe.is_empty() && read(MAGNET_CMD).is_some_and(|c| c.to_lowercase().contains(&exe)) && read(r"Software\Classes\.torrent").as_deref() == Some(TORRENT)
 }
 
 // A publicação por rename evita ler um link parcial em lançamentos simultâneos.
@@ -151,6 +209,8 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let page = dir.join("página #1.HTML");
         fs::write(&page, "").unwrap();
+        let tor = dir.join("a.torrent");
+        fs::write(&tor, "").unwrap();
         for raw in [
             "javascript:alert(1)",
             "file:///C:/secret",
@@ -158,6 +218,9 @@ mod tests {
             "data:text/html,abc",
             "https://",
             "https://example.org/\n",
+            "magnet:x",
+            "magnet:?xt=a\nb",
+            "C:/nao-existe.torrent",
         ] {
             assert!(target(raw).is_none());
         }
@@ -165,6 +228,8 @@ mod tests {
             "https://example.org/a?x=1&y=2#b",
             "http://example.com",
             page.to_str().unwrap(),
+            tor.to_str().unwrap(),
+            "magnet:?xt=urn:btih:cab507494d02ebb1178b38f2e9d7be299c86b862",
         ] {
             enqueue(&dir, raw).unwrap();
         }
@@ -173,6 +238,9 @@ mod tests {
         assert_eq!(urls[1], "http://example.com/");
         assert!(urls[2].ends_with("p%C3%A1gina%20%231.HTML"));
         assert!(drain(&dir).is_empty());
+        assert_eq!(urls[3], tor.to_str().unwrap());
+        assert!(urls[4].starts_with("magnet:?"));
+        fs::remove_file(tor).unwrap();
         fs::remove_file(page).unwrap();
         fs::remove_dir(dir.join("open-links")).unwrap();
         fs::remove_dir(dir).unwrap();

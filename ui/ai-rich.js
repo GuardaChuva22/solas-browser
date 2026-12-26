@@ -1428,6 +1428,8 @@ const AiRich = (() => {
     enhanceTableWrap,
     createSpreadsheetCard,
     openRichModal,
+    videoCard: createVideoCard,
+    audioCard: createAudioCard,
     onFrameCrashed,
     onGpuRestarted,
   };

@@ -1416,6 +1416,32 @@ impl CompHost {
         })
     }
 
+    /// Devolve o mouse à interface depois de um arrasto do Windows: ela viu o botão descer, mas
+    /// quem recebeu o soltar foi o arrasto.
+    pub fn ui_releaser(&self) -> impl FnOnce() + 'static {
+        let (router, hwnd) = (self.router.clone(), self.hwnd);
+        // Já solta a captura: o arrasto precisa dela.
+        router.borrow_mut().captured = None;
+        move || unsafe {
+            let ui = {
+                let mut r = router.borrow_mut();
+                r.captured = None;
+                r.get(Target::Ui).map(|t| t.comp.clone())
+            };
+            if GetCapture() == hwnd {
+                let _ = ReleaseCapture();
+            }
+            if let Some(ui) = ui {
+                let _ = ui.SendMouseInput(
+                    COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_UP,
+                    COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE,
+                    0,
+                    POINT { x: -1, y: -1 },
+                );
+            }
+        }
+    }
+
     /// Agenda um closure para rodar no laço principal (evita reentrância em callbacks COM).
     pub fn dispatch(&self, f: impl FnOnce() + 'static) {
         self.router.borrow_mut().dispatch_queue.push_back(Box::new(f));

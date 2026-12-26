@@ -25,7 +25,11 @@ mod browser;
 mod comp;
 mod ai;
 mod discord;
+mod dlhub;
 mod downloads;
+mod fastdl;
+mod shellfx;
+mod torrents;
 mod extensions;
 mod importer;
 mod cookies;
@@ -107,6 +111,10 @@ enum Ev {
     Popup,
     /// a faixa do endereço de um pop-up carregou
     PopBar,
+    /// download grande no navegador: dá para acelerar? (id, origem, tamanho)
+    FastTry(String, fastdl::Origin, u64),
+    FastGo(String, fastdl::Origin, fastdl::Probe),
+    FastOut(fastdl::Out),
     /// endereço, aba de origem, em segundo plano
     OpenUrl(String, Option<String>, bool),
     Tick,
@@ -460,6 +468,12 @@ struct App {
     auto_update: bool,
     // ── downloads do navegador (WebView2) ──
     bdl: Rc<RefCell<downloads::DownloadRegistry>>,
+    /// downloads em várias conexões e torrents (ver `dlhub.rs`)
+    fast: Arc<fastdl::Fast>,
+    tor: Option<Arc<torrents::Torrents>>,
+    dl_booted: bool,
+    /// segurando a suspensão do Windows
+    dl_holds: bool,
     /// abas fechadas pelo usuário ou por window.close() enquanto ainda há download ativo nelas
     draining_tabs: HashMap<String, Drain>,
     // ── cliente Discord nativo em Rust ──
@@ -1066,6 +1080,7 @@ unsafe fn setup_ui_webview(
 
 impl App {
     fn shutdown_clients(&self) {
+        self.dl_shutdown();
         self.discord.shutdown();
         if let Some(ai) = LazyCell::get(&self.ai) { ai.shutdown(); }
     }
@@ -2045,6 +2060,30 @@ impl App {
             )?;
         }
 
+        // Link magnet: é o Solas que abre, sem perguntar por outro programa.
+        if let Ok(c18) = core.cast::<ICoreWebView2_18>() {
+            let proxy = self.proxy.clone();
+            let sh = sh.clone();
+            c18.add_LaunchingExternalUriScheme(
+                &LaunchingExternalUriSchemeEventHandler::create(Box::new(move |_, args| {
+                    let Some(a) = args else { return Ok(()) };
+                    let uri = pw(|p| a.Uri(p));
+                    if !torrents::is_magnet(&uri) || incognito() {
+                        return Ok(());
+                    }
+                    a.SetCancel(true)?;
+                    let mut asked = windows::core::BOOL::default();
+                    a.IsUserInitiated(&mut asked)?;
+                    // Página que dispara sozinha não abre janela nenhuma.
+                    if asked.as_bool() && !sh.access.restricted() {
+                        let _ = proxy.send_event(Ev::OpenUrl(uri, None, false));
+                    }
+                    Ok(())
+                })),
+                &mut tok,
+            )?;
+        }
+
         // Downloads nativos do WebView2: escondemos o popup padrão do Chromium e gerenciamos no Solas.
         if let Ok(c4) = core.cast::<ICoreWebView2_4>() {
             let proxy = self.proxy.clone();
@@ -2055,6 +2094,9 @@ impl App {
                 &DownloadStartingEventHandler::create(Box::new(move |sender, args| {
                     let Some(args) = args else { return Ok(()) };
                     let _ = args.SetHandled(true);
+                    // Quem pediu: o servidor pode conferir a página de origem e o navegador.
+                    let page = sender.as_ref().map(|w| pw(|p| w.Source(p))).filter(|s| s.starts_with("http")).unwrap_or_default();
+                    let sender_agent = sender.as_ref().and_then(|w| Some(pw(|p| w.Settings().and_then(|s| s.cast::<ICoreWebView2Settings2>()).and_then(|s| s.UserAgent(p)))));
                     if let Some(wv) = sender {
                         if let Ok(w9) = wv.cast::<ICoreWebView2_9>() {
                             let _ = w9.CloseDefaultDownloadDialog();
@@ -2072,7 +2114,13 @@ impl App {
                     let mut recv: i64 = 0;
                     let _ = op.TotalBytesToReceive(&mut total);
                     let _ = op.BytesReceived(&mut recv);
-                    let name = downloads::filename_from(&path, &url);
+                    let mut name = downloads::filename_from(&path, &url);
+                    if let Some(to) = dlhub::reroute(&path, &name) {
+                        if args.SetResultFilePath(&HSTRING::from(to.as_os_str())).is_ok() {
+                            path = to.to_string_lossy().into_owned();
+                            name = downloads::filename_from(&path, &url);
+                        }
+                    }
                     let (id, ts) = {
                         let mut reg = bdl.borrow_mut();
                         let (id, ts) = reg.next_id("dl");
@@ -2091,6 +2139,7 @@ impl App {
                                 last_total: total.max(0),
                                 last_reason: String::new(),
                                 last_can_resume: false,
+                                taken: false,
                             },
                         );
                         let p_poll = proxy.clone();
@@ -2100,6 +2149,8 @@ impl App {
                     let _ = proxy.send_event(Ev::BrowserDl(json!({
                         "t": "bdl",
                         "ev": "start",
+                        "tab": tab_id,
+                        "blank": page.is_empty(),
                         "id": id,
                         "name": name,
                         "path": path,
@@ -2111,6 +2162,12 @@ impl App {
                         "ts": ts,
                         "source": "browser",
                     })));
+
+                    if url.starts_with("http") && total > 0 {
+                        let ua = sender_agent.unwrap_or_default();
+                        let origin = fastdl::Origin { url: url.clone(), referrer: page, ua, cookies: String::new() };
+                        let _ = proxy.send_event(Ev::FastTry(id.clone(), origin, total as u64));
+                    }
 
                     // Progresso (throttle ~150 ms → reconcilia no loop principal sem duplicação)
                     {
@@ -2793,6 +2850,7 @@ impl App {
     fn housekeep(&mut self) {
         use tao::platform::windows::WindowExtWindows;
         self.poll_downloads();
+        self.dl_awake();
         self.wa_tick();
         self.release_held();
         for tab in self.tabs.values() { tab.sh.access.maintenance(tab); }
@@ -3067,7 +3125,7 @@ impl App {
             "prt": self.hk_prt, "alt": self.hk_alt, "snip": system::prtsc_snipping(),
             "autostart": system::autostart_get(),
             "dir": system::pictures_dir().join("Solas").to_string_lossy(),
-            "dlDir": system::downloads_dir().to_string_lossy()}));
+            "dlDir": dlhub::base_dir().to_string_lossy()}));
     }
 
     // ───── janelas auxiliares ─────
@@ -4950,6 +5008,7 @@ impl App {
                 let ck = v["colorKey"].as_bool().unwrap_or(true);
                 self.dl_on = v["dlWatch"].as_bool().unwrap_or(true);
                 self.dl_fx = v["dlFx"].as_bool().unwrap_or(true);
+                self.dl_settings(&v["dl"]);
                 self.auto_update = v["autoUpdate"].as_bool() != Some(false);
                 if let Some(q) = v["dlQ"].as_u64() {
                     self.dl_q = q;
@@ -4973,6 +5032,7 @@ impl App {
                 self.bookmark_inbox();
                 self.browser_sync();
                 self.open_external_links();
+                self.dl_boot();
             }
             "defaultBrowser" => {
                 if v["open"] == true {
@@ -5002,7 +5062,7 @@ impl App {
                     let _ = p.send_event(Ev::Toast(json!({"title":title,"sub":sub,"icon":"download","sound":"pop"}).to_string()));
                 });
             }
-            "dlFolder" => system::open_path(&system::downloads_dir().to_string_lossy()),
+            t if (t.starts_with("dl") || t.starts_with("tor") || t.starts_with("bdl")) && self.dl_op(t, &v) => {}
             "bdlPause" => {
                 let ev = unsafe { self.bdl.borrow_mut().pause(&s("id")) };
                 if let Some(ev) = ev {
@@ -5031,7 +5091,8 @@ impl App {
             "bdlCheckFiles" | "bdlSync" => {
                 self.poll_downloads();
                 if t == "bdlSync" {
-                    let live = unsafe { self.bdl.borrow_mut().live_snapshots() };
+                    let mut live = unsafe { self.bdl.borrow_mut().live_snapshots() };
+                    live.extend(self.fast.live());
                     if !live.is_empty() {
                         self.emit(json!({ "t": "bdl", "ev": "live", "items": live }));
                     }
@@ -5052,7 +5113,8 @@ impl App {
                             .collect()
                     })
                     .unwrap_or_default();
-                let active_ids = self.bdl.borrow().active_ids();
+                let mut active_ids = self.bdl.borrow().active_ids();
+                active_ids.extend(items.iter().filter(|i| self.fast.has(&i.id)).map(|i| i.id.clone()));
                 let proxy = self.proxy.clone();
                 std::thread::spawn(move || {
                     let res = downloads::reconcile_disk(items, active_ids);
@@ -5401,6 +5463,8 @@ fn asset(path: &str) -> Option<(Cow<'static, [u8]>, &'static str)> {
         "app.css" => include_bytes!("../ui/app.css"),
         "passwords.js" => include_bytes!("../ui/passwords.js"),
         "downloads.js" => include_bytes!("../ui/downloads.js"),
+        "downloads-page.js" => include_bytes!("../ui/downloads-page.js"),
+        "downloads.css" => include_bytes!("../ui/downloads.css"),
         "settings.css" => include_bytes!("../ui/settings.css"),
         "settings.js" => include_bytes!("../ui/settings.js"),
         "browse.css" => include_bytes!("../ui/browse.css"),
@@ -5893,6 +5957,7 @@ fn main() {
     };
     let ext_root = dirs.data.with_file_name("extensions");
     let app_rc: Rc<RefCell<Option<App>>> = Rc::new(RefCell::new(None));
+    let dl_proxy = proxy.clone();
     *app_rc.borrow_mut() = Some(App {
         me: Rc::downgrade(&app_rc),
         window: window.clone(),
@@ -5983,6 +6048,20 @@ fn main() {
         dl_skip_setup: false,
         dl_recent: Vec::new(),
         bdl: Rc::new(RefCell::new(downloads::DownloadRegistry::default())),
+        fast: fastdl::Fast::new(Dirs::new().data.join("acelerador"), fastdl::Cfg::from(&settings["dl"]), {
+            let p = dl_proxy.clone();
+            Arc::new(move |o| {
+                let _ = p.send_event(Ev::FastOut(o));
+            })
+        }),
+        tor: (!inc).then(|| {
+            let p = dl_proxy.clone();
+            torrents::Torrents::new(Dirs::new().data.join("torrents"), dlhub::base_dir(), Arc::new(move |v| {
+                let _ = p.send_event(Ev::BrowserDl(v));
+            }))
+        }).flatten(),
+        dl_booted: false,
+        dl_holds: false,
         draining_tabs: HashMap::new(),
         discord,
         wa,
@@ -6264,6 +6343,9 @@ fn main() {
                     ));
                 }
                 Ev::BrowserDl(v) => app.emit(v),
+                Ev::FastTry(id, o, total) => app.fast_try(id, o, total),
+                Ev::FastGo(id, o, p) => app.fast_go(id, o, p),
+                Ev::FastOut(o) => app.fast_out(o),
                 Ev::BrowserDlPoll => app.poll_downloads(),
                 Ev::BrowserDlState(id) => app.on_download_state(&id),
                 Ev::UiProcessFailed(kind) => match kind {

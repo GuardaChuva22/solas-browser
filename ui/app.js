@@ -233,7 +233,7 @@ function searchUrl(q) { return (SEARCH[settings.search] || SEARCH.google).url + 
 function resolveInput(q) {
   q = q.trim();
   if (!q) return null;
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(q) || /^(about|data|view-source|mailto|edge):/i.test(q)) return q;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(q) || /^(about|data|view-source|mailto|edge|magnet):/i.test(q)) return q;
   if (/^localhost(:\d+)?(\/|$)/i.test(q) || /^\d{1,3}(\.\d{1,3}){3}(:\d+)?(\/|$)/.test(q)) return 'http://' + q;
   if (!/\s/.test(q) && /^[^\s/]+\.[a-z][a-z0-9-]{1,62}(:\d+)?([/?#].*)?$/i.test(q)) return 'https://' + q;
   return searchUrl(q);
@@ -574,7 +574,7 @@ function newTab(url = '', { activate = true, after = null, ws = null, silent = f
   idx = Math.max(idx, pinnedCount(w));
   if (idx <= 0 || idx > w.tabs.length) idx = after ? w.tabs.length : w.tabs.length;
   w.tabs.splice(idx, 0, id);
-  if (url && !internal) { rt(t).live = true; rt(t).loading = true; send({ t: 'nav', id, url, show: false, vol: t.vol }); }
+  if (url && !internal) { rt(t).live = true; rt(t).born = true; rt(t).loading = true; send({ t: 'nav', id, url, show: false, vol: t.vol }); }
   if (!silent) Sound.play('pop');
   if (activate) activate_(id); else { touchMru(w, id); w.mru.push(w.mru.shift()); render(); }
   save('session');
@@ -601,10 +601,16 @@ function rememberClosed(t, max = 25) {
   S.closed.unshift({ url: t.url, title: t.title, fav: t.fav, ws: t.ws, vol: t.vol });
   S.closed.length = Math.min(S.closed.length, max);
 }
-function closeTab(id, { sound = true } = {}) {
+/** Aba aberta só para um link que virou download: não tem página para mostrar. O download continua sem ela. */
+function dropEmptyTab(id) {
+  const t = S.tabs[id];
+  if (t && rt(t).born && !t.pinned && !t.aiPrivate) closeTab(id, { sound: false, keep: false });
+}
+
+function closeTab(id, { sound = true, keep = true } = {}) {
   const t = S.tabs[id]; if (!t) return;
   const ws = wsOf(t);
-  rememberClosed(t);
+  if (keep) rememberClosed(t);
   Split.drop(id); Thumbs.forget(id); if (TabCard.id === id) TabCard.hide();
   if (rt(t).live) send({ t: 'close', id });
   const pos = ws.tabs.indexOf(id);
@@ -628,6 +634,8 @@ function reopenClosed() {
 
 function go(url, t = activeTab()) {
   if (!url) return;
+  // Magnet não é página: abre a janela do torrent e a aba fica onde estava.
+  if (/^magnet:/i.test(url)) { DownloadsUI.add(url); return; }
   if (!t) t = newTab('', { silent: true });
   revokeBrowser(t);
   t.url = url;
@@ -1576,7 +1584,7 @@ const sysStatus = { prt: null, alt: true, autostart: !!BOOT.autostart, dir: '' }
 function syncSys() {
   send({ t: 'sys', bgRun: settings.bgRun, capPrtSc: settings.capPrtSc, capSave: settings.capSave, colorKey: settings.colorKey,
     dlWatch: settings.dlWatch, dlFx: settings.dlFx, dlQ: settings.dlQ, autoUpdate: settings.autoUpdate !== false,
-    sounds: settings.sounds, volume: settings.volume, dark: !body.classList.contains('light') });
+    dl: settings.dl || {}, sounds: settings.sounds, volume: settings.volume, dark: !body.classList.contains('light') });
 }
 function syncPower() { send({ t: 'power', suspend: settings.suspendBg, eco: settings.autoEco }); }
 
@@ -2105,6 +2113,7 @@ window.solas = {
         break;
       }
       case 'openUrl': {
+        if (DownloadsUI.isTorrentRef(m.url) && !/^https?:/i.test(m.url)) { DownloadsUI.add(m.url); break; }
         const opener = S.tabs[m.opener];
         newTab(m.url, { after: opener ? opener.id : null, ws: opener ? opener.ws : null, activate: !m.bg });
         break;
@@ -2157,7 +2166,7 @@ window.solas = {
       case 'ai': typeof AiUI !== 'undefined' && AiUI.recv(m.ev, m.d); break;
       case 'uiFrameCrashed': typeof AiRich !== 'undefined' && AiRich.onFrameCrashed?.(); break;
       case 'gpuRestarted': typeof AiRich !== 'undefined' && AiRich.onGpuRestarted?.(); break;
-      case 'bdl': typeof DownloadsUI !== 'undefined' && DownloadsUI.recv(m); break;
+      case 'bdl': case 'tor': case 'dlAdd': case 'dlThumb': case 'dlDragEnd': case 'dlCopied': case 'dlTrashed': case 'dlRenamed': case 'dlHash': case 'dlInfo': case 'dlPicked': DownloadsUI.recv(m); break;
     }
   },
 };
