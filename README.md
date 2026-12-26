@@ -4,7 +4,7 @@
 
 **Seu navegador e espaço de trabalho tudo-em-um para Windows: moldura de vidro na GPU, espaços de trabalho, Área de IA Agêntica, Discord nativo, WhatsApp Web na gaveta, senhas, extensões do Chrome, captura de tela e bloqueio de anúncios.**
 
-Rust · WebView2 · Windows.UI.Composition · ~19 MB
+Rust · WebView2 · Windows.UI.Composition · ~22 MB
 
 [Baixar a última versão](https://github.com/GuardaChuva22/solas-browser/releases/latest)
 
