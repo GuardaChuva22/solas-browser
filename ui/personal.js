@@ -204,18 +204,14 @@ const Home = {
 
 /* ── novidades da versão ── um cartão na página inicial, até a pessoa abrir ou dispensar. settings.news = última versão vista */
 const News = {
-  v: '0.6',
+  v: '0.7',
   items: [
-    ['Tela dividida', 'Duas páginas lado a lado. Arraste uma aba para a metade da página ou use', 'Ctrl+Shift+E', () => ICONS.columns, () => Split.toggle()],
-    ['Grupos de abas', 'Nome, cor e um clique para recolher', 'Ctrl+Shift+G', () => ICONS.folderPlus, null],
-    ['Perguntar à IA sobre a página', 'No botão direito, na barra de endereço ou por', 'Ctrl+Shift+Q', () => I.ai, null],
-    ['Comparar modelos', 'A mesma pergunta para até quatro IAs, lado a lado', '', () => ICONS.sparkles || I.ai, () => AiUI.go('compare')],
-    ['Biblioteca da IA', 'Prompts com campos, mensagens favoritas, uso e lixeira de 30 dias', '', () => ICONS.book, () => AiUI.go('library', 'prompts')],
-    ['Modo leitura', 'Só o texto, com fonte, fundo e leitura em voz alta', 'F9', () => ICONS.bookOpen, null],
-    ['Ler depois', 'Guarda a página para outra hora', 'Ctrl+Shift+L', () => ICONS.bookmark, () => Later.panel()],
-    ['Atalhos do seu jeito', 'Troque a tecla de cada ação', '', () => ICONS.keyboard, () => SettingsUI.open('atalhos')],
-    ['Backup', 'Favoritos, abas, ajustes e Área de IA num arquivo, sem senhas', '', () => ICONS.archive, () => Backup.panel()],
-    ['Página inicial', 'Sua foto de fundo, seu nome e o que aparece nela', '', () => ICONS.image, () => Home.panel()],
+    ['Downloads de cara nova', 'Fotos e ícones de verdade, lista ou grade, detalhes ao lado e o resto no botão direito', 'Ctrl+J', () => ICONS.download, () => DownloadsUI.openManager()],
+    ['Arraste para o site', 'Puxe um download da lista e solte numa página, numa pasta ou em outro programa', '', () => ICONS.externalLink, null],
+    ['Torrents no Solas', 'Clique num magnet ou abra um .torrent, escolha os arquivos e pronto', '', () => ICONS.magnet, () => { DownloadsUI.openManager(); setTimeout(() => DlPage.addSheet(), 400); }],
+    ['Assista enquanto baixa', 'O vídeo do torrent toca antes de terminar, e dá para pular para qualquer ponto', '', () => ICONS.play, null],
+    ['Acelerador', 'Arquivos grandes vêm em várias conexões e continuam de onde pararam', '', () => ICONS.zap, () => { DownloadsUI.openManager(); setTimeout(() => DlPage.settings(), 400); }],
+    ['Ver sem abrir', 'Selecione um download e aperte Espaço: imagem, vídeo, áudio e PDF', '', () => ICONS.eye, null],
   ],
   seen() { if (settings.news !== this.v) { settings.news = this.v; save('settings'); } document.querySelector('.h-news')?.remove(); },
   card() {

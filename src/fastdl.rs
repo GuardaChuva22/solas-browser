@@ -609,6 +609,9 @@ impl Fast {
     }
 
     fn save(&self, j: &Job, clean: bool) {
+        // Quem baixa e quem pausa gravam o mesmo arquivo.
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock();
         let s = Saved {
             id: j.id.clone(),
             origin: j.origin.lock().unwrap().clone(),
@@ -1036,11 +1039,9 @@ impl Fast {
         j.order.store(PAUSE, Ordering::Relaxed);
         self.wake.1.notify_all();
         self.queue.lock().unwrap().retain(|q| q != id);
-        if j.idle.load(Ordering::Relaxed) {
-            self.save(&j, true);
-        }
-        // A tela responde na hora; gravar o que está na memória pode levar segundos num disco lento.
+        // A tela responde na hora; levar ao disco o que está na memória pode custar segundos, e isso fica para quem está baixando.
         if !j.trial.load(Ordering::Relaxed) {
+            self.save(&j, j.idle.load(Ordering::Relaxed));
             self.ui(self.state_event(&j, "paused", "Pausado", true));
         }
     }
@@ -1092,7 +1093,12 @@ impl Fast {
     /// Ao fechar: guarda o ponto exato. Quem estava baixando continua sozinho ao reabrir.
     pub fn shutdown(&self) {
         let jobs: Vec<_> = self.jobs.lock().unwrap().values().cloned().collect();
+        // Quem acabou de pausar está levando ao disco o que baixou: um instante aqui evita baixar o final de novo.
+        let end = Instant::now() + Duration::from_secs(2);
         for j in jobs {
+            while j.order.load(Ordering::Relaxed) == PAUSE && !j.idle.load(Ordering::Relaxed) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(20));
+            }
             if !j.trial.load(Ordering::Relaxed) {
                 self.save(&j, j.idle.load(Ordering::Relaxed));
             }

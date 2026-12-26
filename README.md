@@ -101,7 +101,9 @@ Na primeira execução, uma tela guiada ajuda a deixar tudo pronto: **importar**
 - **Cofre de senhas local:** ao entrar em um site, o Solas oferece salvar sua senha criptografada com **Windows DPAPI** e exibe as contas salvas ao clicar no campo de login (só preenche quando você clica). Gerencie, revele, copie ou apague em **Configurações → Senhas salvas**.
 - **Importação completa em 1 clique:** traga **favoritos (com pastas), histórico, abas abertas, buscador padrão, endereços e senhas** do **Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, Arc** e **Firefox**, além de senhas via **CSV**. As extensões também podem vir junto.
 - **Migrar contas logadas:** o Solas traz as **sessões abertas (cookies)** do Chrome, Edge, Brave e Vivaldi **sem precisar da senha** — útil para contas que você só tem logadas em outro navegador. Sem burlar nenhuma chave: o próprio navegador de origem é aberto por alguns segundos, sem janela, sobre uma cópia do perfil, e entrega as sessões já decriptadas (inclusive os cookies novos com *App-Bound Encryption*). Tudo no **mesmo PC e usuário do Windows**.
-- **Gerenciador de Downloads (`Ctrl+J` ou `solas://downloads`):** botão na barra superior com anel de progresso ao vivo, popover rápido dos downloads recentes e página completa com busca, filtros por tipo (imagens, vídeos, áudios, documentos, arquivos compactados), pausar/retomar/cancelar e atalho para abrir o arquivo ou a pasta.
+- **Downloads (`Ctrl+J` ou `solas://downloads`):** miniaturas e ícones reais do Windows, lista ou grade, categorias, busca, gráfico de velocidade, prévia com `Espaço` (imagem, vídeo, áudio e PDF), seleção múltipla, renomear, SHA-256 e Lixeira. **Arraste qualquer download para dentro de um site**, para uma pasta ou para outro programa, também a partir do painel do botão na barra superior.
+- **Torrents:** clique num link magnet ou abra um `.torrent`, escolha os arquivos e a pasta e baixe sem outro programa. Tem fila, limites de velocidade, modo econômico com horário, detalhes de peças, arquivos e pares, conferência, troca de pasta, proxy SOCKS5 e regra para parar de compartilhar. O vídeo toca **enquanto baixa**, no Solas ou no seu player. O motor é o [librqbit](https://github.com/ikatson/rqbit), em Rust; ainda não há suporte a torrents só v2, web seeds e criptografia de protocolo.
+- **Acelerador:** arquivos a partir de 16 MB são baixados em várias conexões quando o servidor permite, com pausa e retomada mesmo depois de fechar o Solas. Se o servidor recusar, o download comum continua.
 
 ---
 
@@ -197,7 +199,7 @@ Acompanhe o consumo real por processo em **Menu ⋯ → Desempenho e memória**.
 
 ## Instalação
 
-1. Baixe **`Solas-v0.6.0-windows-x64.zip`** (recomendado) ou **`solas.exe`** na [página de versões](https://github.com/GuardaChuva22/solas-browser/releases/latest).
+1. Baixe **`Solas-v0.7.0-windows-x64.zip`** (recomendado) ou **`solas.exe`** na [página de versões](https://github.com/GuardaChuva22/solas-browser/releases/latest).
 2. Extraia (se baixou o `.zip`) e abra o `solas.exe`. Na primeira vez ele cria os atalhos no Menu Iniciar (aparece na pesquisa do Windows) e na Área de Trabalho. Aberto direto do `.zip` ou da pasta Downloads, ele antes se copia para `%LOCALAPPDATA%\Programs\Solas`.
 
 Feito e testado no **Windows 11 (x64)**; o Windows 10 também funciona. Requer o [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), que já vem instalado no Windows 11.
@@ -274,6 +276,10 @@ src/
   system.rs     instância única, iniciar com o Windows, área de transferência, monitores
   capture.rs    congela a tela (GDI), copia e salva o PNG
   eyedrop.rs    conta-gotas ao vivo: lê pixels em volta do cursor com ganchos globais
+  dlhub.rs      área de downloads: pastas, preferências e ordens da tela
+  fastdl.rs     acelerador: várias conexões, pausa, retomada e limite de velocidade
+  torrents/     cliente de torrent sobre o librqbit, nomes seguros no Windows e player durante o download
+  shellfx.rs    miniaturas, copiar, arrastar e Lixeira pelo próprio Windows
   media.rs      vídeos copiados: detecção, yt-dlp/FFmpeg/Deno, cookies da sessão
   passwords.rs  cofre de senhas com Windows DPAPI (salvar/preencher ao clicar)
   importer.rs   importa favoritos, histórico, abas, buscador, endereços e senhas de outros navegadores
@@ -303,7 +309,7 @@ ui/
   import.js     tela de importação de outro navegador (dados, contas logadas, extensões) e painel de favoritos
   onboarding.*  tela de boas-vindas da primeira execução
   extensions.js gerenciador de extensões do Chrome
-  downloads.js  popover de downloads e página solas://downloads
+  downloads*    painel do botão, página solas://downloads, torrents e arrastar para fora
   capture.*     editor de captura de tela (recorte e anotações)
   float.*       cards de vidro por cima do Windows (notificações, confirmações e menu da bandeja)
   lens.*        lente do conta-gotas ao vivo
