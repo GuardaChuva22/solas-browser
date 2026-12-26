@@ -3028,6 +3028,12 @@ impl App {
         if !manual && !self.auto_update {
             return;
         }
+        if updater::downloading() {
+            if manual {
+                let _ = self.proxy.send_event(Ev::Toast(json!({"app":"solas","appLabel":"Atualização","title":"A atualização já está sendo baixada","sub":"O Solas avisa quando estiver pronta","icon":"download","sound":"pop"}).to_string()));
+            }
+            return;
+        }
         let p = self.proxy.clone();
         std::thread::spawn(move || match updater::check() {
             Ok(Some(u)) => match updater::download_and_stage(&u) {

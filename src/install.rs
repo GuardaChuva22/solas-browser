@@ -43,7 +43,10 @@ fn marker(data: &Path) -> Value {
 fn put(src: &Path, dst: &Path) -> std::io::Result<()> {
     let bytes = std::fs::read(src)?;
     let new = dst.with_extension("new");
-    std::fs::write(&new, bytes)?;
+    let mut f = std::fs::File::create(&new)?;
+    f.write_all(&bytes)?;
+    f.sync_all()?;
+    drop(f);
     let old = PathBuf::from(format!("{}.old", dst.display()));
     if dst.exists() {
         let _ = std::fs::remove_file(&old);
@@ -62,7 +65,8 @@ pub fn settle(base: &Path, data: &Path) -> bool {
     }
     // Reabrir um download antigo não pode rebaixar a versão instalada.
     let m = marker(data);
-    let kept = dst.is_file() && m["exe"].as_str().is_some_and(|e| Path::new(e) == dst)
+    // Uma cópia instalada que não abre é sempre substituída.
+    let kept = crate::updater::valid_exe(&dst) && m["exe"].as_str().is_some_and(|e| Path::new(e) == dst)
         && !crate::updater::is_newer(VERSION, m["version"].as_str().unwrap_or("0"));
     if !kept {
         if std::fs::create_dir_all(&dir).is_err() || put(&exe, &dst).is_err() { return false; }
