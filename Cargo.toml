@@ -1,6 +1,6 @@
 [package]
 name = "solas"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 description = "Navegador e espaço de trabalho leve para Windows com moldura de vidro GPU, Área de IA Agêntica, Discord, WhatsApp, captura de tela e bloqueio de anúncios"
 repository = "https://github.com/GuardaChuva22/solas-browser"
