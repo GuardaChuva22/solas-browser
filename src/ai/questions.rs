@@ -134,14 +134,21 @@ pub(super) fn request_personal_tab(channel: &str) -> Result<(), String> {
     Err(result["content"][0]["text"].as_str().unwrap_or("Não foi possível compartilhar a aba.").to_owned())
 }
 
+/// Segundos que um cartão de permissão do navegador espera pela resposta.
+const CARD_WAIT: u64 = 90;
+
 pub(super) fn browser_call(channel: &str, args: &Value) -> Value {
     let exchange = || -> Option<Value> {
         let (port, key) = channel.split_once(':')?;
         let addr = ([127, 0, 0, 1], port.parse::<u16>().ok()?).into();
         let mut socket = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
-        socket.set_read_timeout(Some(Duration::from_secs(if args["action"] == "request_tab" { 105 } else { 45 }))).ok()?;
+        // Quem roda código pode esperar a permissão do usuário e um script demorado.
+        let wait = if args["action"] == "request_tab" { 105 } else if args["action"] == "eval" || args["init_script"].is_string() {
+            CARD_WAIT + 25 + args["timeout_ms"].as_u64().unwrap_or(20_000).min(120_000) / 1000
+        } else { 45 };
+        socket.set_read_timeout(Some(Duration::from_secs(wait))).ok()?;
         let req = json!({"key":key,"browser":args}).to_string();
-        if req.len() > 200_000 { return None; }
+        if req.len() > 200_000 { return Some(browser::result(Err("Pedido grande demais. Encurte o código.".into()))); }
         writeln!(socket, "{req}").ok()?;
         let mut data = String::new();
         BufReader::new(socket).take(6_000_000).read_line(&mut data).ok()?;
@@ -333,6 +340,9 @@ struct Pending {
     thread: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     browser_write: Option<bool>,
+    /// código que a IA quer rodar numa aba pessoal, e o site
+    #[serde(skip_serializing_if = "Value::is_null")]
+    browser_script: Value,
     #[serde(skip)]
     choice: Option<std::sync::mpsc::Sender<Value>>,
     #[serde(skip)]
@@ -355,6 +365,8 @@ pub(super) struct Questions {
     // conv_id -> (mensagem do assistente, chave). Agendamentos não têm entrada.
     turns: HashMap<String, (String, String)>,
     pending: HashMap<String, Pending>,
+    /// (conversa, site) em que o usuário já deixou rodar código. Some ao fechar o Solas.
+    scripts: std::collections::HashSet<(String, String)>,
 }
 
 impl Questions {
@@ -529,6 +541,8 @@ impl Questions {
                 let Some(conv) = st.conversations.get(&cid) else { return };
                 if !st.active_runs.contains_key(&cid) || !conv.messages.last().is_some_and(|m| m.id == mid) { return; }
                 let mut approval = None;
+                let turn = mid.clone();
+                let Ok(card_socket) = socket.try_clone() else { return };
                 if args["action"] == "request_tab" {
                     if st.questions.pending.contains_key(&cid) {
                         let _ = writeln!(socket, "{}", browser::result(Err("Já existe uma pergunta pendente.".into())));
@@ -537,38 +551,16 @@ impl Questions {
                     let (tx, rx) = std::sync::mpsc::channel();
                     let p = Pending { id: id.clone(), conv_id: cid.clone(), msg_id: mid,
                         question: "Compartilhar uma aba com esta conversa até o fim da resposta?".into(),
-                        browser_write: Some(scope.write), choice: Some(tx), thread: Value::Null, fallback: None,
+                        browser_write: Some(scope.write), browser_script: Value::Null, choice: Some(tx), thread: Value::Null, fallback: None,
                         options: vec![], socket: writer };
                     st.questions.pending.insert(cid.clone(), p);
                     st.questions.snapshot(emit);
                     approval = Some(rx);
                 }
                 drop(st);
-                let choice = approval.and_then(|rx| {
-                    // A dead MCP peer must not leave an answerable sharing card.
-                    let _ = socket.set_read_timeout(Some(Duration::from_millis(250)));
-                    let start = std::time::Instant::now();
-                    let picked = loop {
-                        match rx.try_recv() {
-                            Ok(v) => break Some(v),
-                            Err(std::sync::mpsc::TryRecvError::Disconnected) => break None,
-                            _ if start.elapsed() >= Duration::from_secs(90) => break None,
-                            _ => {}
-                        }
-                        match socket.read(&mut [0u8]) {
-                            Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => {}
-                            _ => break None,
-                        }
-                    };
-                    if let Ok(mut st) = state.lock() {
-                        if st.questions.is_pending(&cid, &id) {
-                            st.questions.pending.remove(&cid);
-                            st.questions.snapshot(emit);
-                        }
-                    }
-                    picked
-                });
-                let result = browser::run(proxy, scope, args, choice);
+                let choice = approval.and_then(|rx| wait_card(&mut socket, rx, state, emit, &cid, &id));
+                let result = allow_script(&mut socket, card_socket, state, emit, (&cid, &turn, &id), &proxy, &scope, args)
+                    .and_then(|()| browser::run(proxy, scope, args, choice));
                 let _ = socket.set_write_timeout(Some(Duration::from_secs(4)));
                 let _ = writeln!(socket, "{}", browser::result(result));
                 return;
@@ -662,6 +654,7 @@ impl Questions {
                 options,
                 thread,
                 browser_write: None,
+                browser_script: Value::Null,
                 choice: None,
                 fallback: None,
                 socket: writer,
@@ -680,6 +673,84 @@ impl Questions {
                 st.questions.snapshot(emit);
             }
         }
+    }
+}
+
+/// Espera a resposta de um cartão de permissão. Um cliente MCP morto não deixa cartão respondível.
+fn wait_card(
+    socket: &mut TcpStream,
+    rx: std::sync::mpsc::Receiver<Value>,
+    state: &Mutex<InnerState>,
+    emit: &EventCallback,
+    cid: &str,
+    id: &str,
+) -> Option<Value> {
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(250)));
+    let start = std::time::Instant::now();
+    let picked = loop {
+        match rx.try_recv() {
+            Ok(v) => break Some(v),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => break None,
+            _ if start.elapsed() >= Duration::from_secs(CARD_WAIT) => break None,
+            _ => {}
+        }
+        match socket.read(&mut [0u8]) {
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => {}
+            _ => break None,
+        }
+    };
+    if let Ok(mut st) = state.lock() {
+        if st.questions.is_pending(cid, id) {
+            st.questions.pending.remove(cid);
+            st.questions.snapshot(emit);
+        }
+    }
+    picked
+}
+
+/// Código numa aba pessoal pede permissão na primeira vez em cada site da conversa. Abas da IA não pedem.
+#[allow(clippy::too_many_arguments)]
+fn allow_script(
+    socket: &mut TcpStream,
+    writer: TcpStream,
+    state: &Mutex<InnerState>,
+    emit: &EventCallback,
+    (cid, mid, id): (&str, &str, &str),
+    proxy: &tao::event_loop::EventLoopProxy<crate::Ev>,
+    scope: &browser::Scope,
+    args: &Value,
+) -> Result<(), String> {
+    let Some(site) = browser::needs_permission(proxy.clone(), scope.clone(), args)? else { return Ok(()) };
+    let key = (cid.to_owned(), site.clone());
+    let rx = {
+        let mut st = state.lock().map_err(|_| "Estado indisponível.")?;
+        if st.questions.scripts.contains(&key) { return Ok(()); }
+        if st.questions.pending.contains_key(cid) { return Err("Já existe uma pergunta pendente.".into()); }
+        let title = match st.conversations.get(cid) {
+            Some(c) if st.active_runs.contains_key(cid) && c.messages.last().is_some_and(|m| m.id == mid) => truncate_str(&c.title, 90),
+            _ => return Err("Turno encerrado.".into()),
+        };
+        let early = args["action"] != "eval";
+        let code = args[if early { "init_script" } else { "text" }].as_str().unwrap_or_default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        st.questions.pending.insert(cid.to_owned(), Pending {
+            id: id.to_owned(), conv_id: cid.to_owned(), msg_id: mid.to_owned(),
+            question: format!("Rodar código em {site}?"), options: vec![], thread: Value::Null, browser_write: None,
+            browser_script: json!({"site":site,"code":code,"early":early,"file":args["file"]}),
+            choice: Some(tx), fallback: None, socket: writer,
+        });
+        st.questions.snapshot(emit);
+        AiClient::emit_ev_cb(emit, "questionToast", json!({"app":"ai","title":"Aguardando sua resposta",
+            "sub":title,"clickCmd":"openQuestion","clickArg":cid,"ms":6500}));
+        rx
+    };
+    match wait_card(socket, rx, state, emit, cid, id) {
+        Some(v) if v == true => {
+            state.lock().map_err(|_| "Estado indisponível.")?.questions.scripts.insert(key);
+            Ok(())
+        }
+        Some(_) => Err("O usuário não permitiu rodar código neste site. Não repita o pedido.".into()),
+        None => Err("A permissão para rodar código expirou sem resposta. Nada foi executado.".into()),
     }
 }
 

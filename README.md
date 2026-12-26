@@ -150,6 +150,19 @@ Para usar uma página já aberta em outro espaço, peça ao agente para usar a s
 
 Use `list` para recuperar os IDs autorizados, `observe` para obter texto e referências, `accessibility` para a árvore do Chromium e `screenshot` para a imagem. Interaja com `click`, `fill`, `select`, `press` e `scroll`. Verifique o resultado com `wait` e uma nova leitura. Referências expiram ao observar novamente ou trocar o documento. Abas próprias aceitam `navigate`, `back`, `forward`, `reload` e `close`.
 
+### Código na página
+
+`eval` roda o JavaScript de `text` na própria página e devolve o resultado. Aceita `await`, `return` e Promises, com até 100 mil caracteres e 120 segundos em `timeout_ms`.
+
+```json
+{"action":"eval","tab":"b1","text":"return await (await fetch('/modelo.glb')).blob()","file":"meshy/modelo.glb"}
+```
+
+- **`file`** salva o resultado dentro da pasta Downloads e devolve o caminho em `saved`. Blob, ArrayBuffer, arrays tipados e data URLs em base64 viram o arquivo binário, até 64 MB. Texto e objetos são gravados como texto. Nada é sobrescrito e caminhos fora de Downloads são recusados.
+- **`init_script`** em `open`, `navigate` e `reload` roda antes de qualquer script da página e vale para uma carga só. Ele roda dentro de uma função: exponha valores por `window`. A resposta traz `ok` ou o erro.
+- **Downloads** iniciados pela página durante um `eval`, `click` ou `press` da IA vão direto para Downloads. O caminho e o estado aparecem em `downloads`, também em `list`. Fora de uma ação da IA, continuam bloqueados.
+- **Permissão:** numa aba pessoal, é preciso compartilhar com interações, e o Solas mostra o código e pergunta na primeira vez em cada site da conversa. A permissão some ao fechar o Solas. As abas da IA não perguntam, porque não têm as suas contas.
+
 ### DevTools IA
 
 Abra o menu de uma aba do espaço **IA** ou de uma aba compartilhada e escolha **DevTools IA**. O painel indica a permissão e a última ação enquanto está aberto. **Revogar** interrompe o acesso. A ferramenta usa o WebView2 dessa aba. A execução em segundo plano não seleciona a aba nem abre outro navegador.

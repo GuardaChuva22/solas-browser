@@ -84,6 +84,8 @@ async function hub(exe) {
         const schema=rows[0].tools.find(tool=>tool.name==='solas_browser').inputSchema;
         assert.equal(schema.additionalProperties,false);
         for(const a of ['html','styles','rules','trace_start','network','console','storage','performance','responsive','edit','baseline','compare','undo','redo','save_overrides','clear_overrides','export_html','export_css']) assert(schema.properties.action.enum.includes(a),a);
+        for(const k of ['text','file','init_script']) assert.equal(schema.properties[k].type,'string',k);
+        assert(schema.properties.action.enum.includes('eval'));
         for(const a of ['project','confirm_project','undo_project','evaluate','cdp','replay']) assert(!schema.properties.action.enum.includes(a));
         assert.equal(received,actions.length);
         actions.forEach((a,i)=>assert.equal(rows[i+1].content[0].text,'test-'+a.action));

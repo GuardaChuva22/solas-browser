@@ -2127,6 +2127,30 @@ void main() {
       scrollBottomIfPinned();
       return;
     }
+    if (q.browserScript) {
+      stopBeamLoop();
+      closeMentionMenu();
+      const { site, code, early, file } = q.browserScript;
+      const submit = ok => {
+        if (q.busy || pendingQuestion(AI.activeConvId) !== q) return;
+        q.busy = true;
+        aiSend('answerQuestion', { id: q.id, convId: q.convId, answer: ok ? 'Permiti nesta conversa' : 'Não permiti', browserChoice: ok });
+      };
+      const card = h('section.ai-question', { dataset: { id: q.id }, tabindex: -1, 'aria-label': 'Permitir que a IA rode código nesta aba' },
+        h('div.ai-question-body', null,
+          h('div.ai-question-head', null, svg(ICONS.terminal), 'Permissão'),
+          h('div.ai-thread-title', null, `Rodar código em ${site.replace(/^https?:\/\//, '')}?`),
+          UI.note('O código roda com a sua conta neste site e pode ler e fazer o que você faria nele. Se permitir, a IA não pergunta de novo neste site durante esta conversa.'),
+          h('pre.ai-lm-approval', null, code),
+          early || file ? UI.note([early && 'Roda antes de a página carregar.', file && `O resultado vai para Downloads: ${file}`].filter(Boolean).join(' ')) : null),
+        h('div.ai-question-actions', null,
+          UI.button('Recusar', { variant: 'ghost', onClick: () => submit(false) }),
+          UI.button('Permitir', { variant: 'primary', onClick: () => submit(true) })));
+      slot.append(card);
+      if (AI.open && AI.view === 'chat' && !AI.modalEl && (document.activeElement === body || document.activeElement === refs.input)) card.focus({ preventScroll: true });
+      scrollBottomIfPinned();
+      return;
+    }
     if (q.thread) {
       const childId = q.thread.childId;
       if (!childId) { stopBeamLoop(); closeMentionMenu(); }

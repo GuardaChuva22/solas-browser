@@ -9205,7 +9205,7 @@ fn clean_command_display(raw: &str) -> String {
 fn format_tool_display(raw_name: &str, input: &Value) -> (String, String) {
     if raw_name.ends_with("solas_browser") {
         let action = input["action"].as_str().unwrap_or_default();
-        let title = if crate::browser::dev_action(action) { "DevTools IA" } else { "Navegar no Solas" };
+        let title = if action == "eval" { "Rodar código na página" } else if crate::browser::dev_action(action) { "DevTools IA" } else { "Navegar no Solas" };
         return (title.into(), action.into());
     }
     // O link do som é temporário e assinado: só a pasta aparece e fica gravada.

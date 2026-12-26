@@ -13,7 +13,8 @@
   const unique = selector => {
     let nodes;
     try { nodes = document.querySelectorAll(selector); } catch { fail('Seletor inválido.'); }
-    if (nodes.length !== 1) fail('Use um seletor CSS único.');
+    if (!nodes.length) fail('Nenhum elemento corresponde ao seletor. Confira com html ou observe.');
+    if (nodes.length > 1) fail('O seletor encontrou '+nodes.length+' elementos. Use um seletor CSS único.');
     return nodes[0];
   };
   const escape = s => s.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;');

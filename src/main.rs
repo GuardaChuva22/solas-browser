@@ -1820,10 +1820,11 @@ impl App {
             let geo_store = self.geo.clone();
             core.add_PermissionRequested(
                 &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
                     if sh.access.restricted() {
+                        sh.access.permission(&args);
                         return Ok(());
                     }
-                    let Some(args) = args else { return Ok(()) };
                     let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
                     if args.PermissionKind(&mut kind).is_err()
                         || kind != COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION
@@ -2008,14 +2009,14 @@ impl App {
             let send = send.clone();
             let sh = sh.clone();
             core.add_NavigationCompleted(
-                &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                &NavigationCompletedEventHandler::create(Box::new(move |wv, args| {
                     send(TabEv::Loading(false));
                     if let Some(a) = args {
                         let mut ok = windows::core::BOOL::default();
                         a.IsSuccess(&mut ok)?;
                         let mut st = COREWEBVIEW2_WEB_ERROR_STATUS::default();
                         a.WebErrorStatus(&mut st)?;
-                        sh.access.finished(&a, ok.as_bool(), st.0);
+                        sh.access.finished(wv.as_ref(), &a, ok.as_bool(), st.0);
                         send(TabEv::NavDone(ok.as_bool(), st.0));
                     }
                     Ok(())
@@ -2102,7 +2103,9 @@ impl App {
                             let _ = w9.CloseDefaultDownloadDialog();
                         }
                     }
-                    if sh.access.restricted() { return args.SetCancel(true); }
+                    // Numa aba da IA, só baixa o que veio de uma ação dela.
+                    let ia = sh.access.restricted();
+                    if ia && !sh.access.accept_download() { return args.SetCancel(true); }
                     let Ok(op) = args.DownloadOperation() else { return Ok(()) };
                     let mut path = pw(|p| args.ResultFilePath(p));
                     if path.is_empty() {
@@ -2121,6 +2124,7 @@ impl App {
                             name = downloads::filename_from(&path, &url);
                         }
                     }
+                    if ia { sh.access.track_download(&op); }
                     let (id, ts) = {
                         let mut reg = bdl.borrow_mut();
                         let (id, ts) = reg.next_id("dl");
@@ -2150,7 +2154,7 @@ impl App {
                         "t": "bdl",
                         "ev": "start",
                         "tab": tab_id,
-                        "blank": page.is_empty(),
+                        "blank": !ia && page.is_empty(),
                         "id": id,
                         "name": name,
                         "path": path,
@@ -2163,7 +2167,8 @@ impl App {
                         "source": "browser",
                     })));
 
-                    if url.starts_with("http") && total > 0 {
+                    // As abas da IA têm cookies próprios, que o acelerador não enxerga.
+                    if !ia && url.starts_with("http") && total > 0 {
                         let ua = sender_agent.unwrap_or_default();
                         let origin = fastdl::Origin { url: url.clone(), referrer: page, ua, cookies: String::new() };
                         let _ = proxy.send_event(Ev::FastTry(id.clone(), origin, total as u64));
