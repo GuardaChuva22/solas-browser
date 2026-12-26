@@ -259,7 +259,7 @@ const DlPage = (() => {
 
   function emptyState() {
     const any = D.all().length;
-    if (any) return h('div.dlp-empty', null, svg(ICONS.search), h('h3', null, st.q ? 'Nada com esse nome' : 'Nada por aqui'), h('p', null, st.q ? 'Tente outra palavra ou outra categoria.' : 'Esta categoria ainda está vazia.'));
+    if (any) return h('div.dlp-empty', null, svg(ICONS.search), h('h3', null, st.q ? 'Nada com esse nome' : 'Nada por aqui'), h('p', null, st.q ? 'Tente outra palavra ou outra categoria.' : st.cat === 'open' ? 'Nada baixando agora.' : 'Esta categoria ainda está vazia.'));
     return h('div.dlp-empty', null, svg(ICONS.download), h('h3', null, 'Tudo o que você baixar aparece aqui'),
       h('p', null, 'Arraste um .torrent para cá, cole um link ou um magnet. Depois de pronto, dá para arrastar o arquivo direto para um site.'),
       UI.button('Adicionar link ou torrent', { variant: 'primary', icon: ICONS.plus, onClick: () => addSheet() }));
